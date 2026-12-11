@@ -18,7 +18,7 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
     "#side-batch-read": { addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); } },
     "#side-groups": { addEventListener: (type, fn, capture) => { boxListeners.push({ type, fn, capture: !!capture }); }, contains: () => true },
   };
-  const toasts = [], markCalls = [], readRows = [];
+  const toasts = [], markCalls = [], readRows = [], projectArchives = [];
   const shared = {
     store: {
       get: (k, d) => (k in saved ? JSON.parse(JSON.stringify(saved[k])) : d),
@@ -30,15 +30,14 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
     renderSessions() {},
     toast: (msg, kind, opts) => toasts.push({ msg, kind, opts }),
     ask: async () => true,
+    busy() {},
+    archiveProjectSessions: async (name, rows) => { projectArchives.push({ name, rows: [...rows] }); return { results: [] }; },
     ico: (n) => `<svg data-ico="${n}"></svg>`,
     repoOf,
     base: (p) => String(p || "").split("/").filter(Boolean).pop() || "",
-    projectLabelOf: (r) => String(r.cwd || "").split("/").filter(Boolean).pop() || "",
-    rowProjectKey: (r) => (r.machine || "") + "\n" + String(r.cwd || "").split("/").filter(Boolean).pop(),
     highlightSide: (s) => String(s ?? ""),
     machineName: (id) => id || "local",
     FOLDER_SVG: '<svg class="gico"></svg>',
-    archivedProjectKeys: () => Object.entries(saved.sideProjects || {}).filter(([, p]) => p.a).map(([k]) => k),
     rowMatchesQuery: () => true,
     projectLabelMatches: () => true,
     sideAllRows: rowsSeed,
@@ -49,16 +48,14 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
     setMark: async (key, change) => { markCalls.push([key, change]); return { marks: {} }; },
   };
   let register;
-  const fakeI18n = { t: (key, vars, fallback) => {
-    if (key === "side.archivedSessionCountOne") return (vars?.n ?? 1) + " session";
-    if (key === "side.archivedSessionCount") return (vars?.n ?? 0) + " sessions";
-    return fallback;
-  } };
+  const fakeI18n = { t: (_key, _vars, fallback) => fallback };
   vm.runInNewContext(source, { collieApp: { register: (fn) => { register = fn; } }, globalThis: { CollieI18n: fakeI18n } });
   const gen = register(shared);
   const api = gen.next().value;
   gen.next();
-  return { api, saved, toasts, markCalls, listeners, els, boxListeners, readRows };
+  shared.projectLabelOf = api.projectLabelOf;
+  shared.rowProjectKey = api.rowProjectKey;
+  return { api, saved, toasts, markCalls, listeners, els, boxListeners, readRows, projectArchives };
 }
 
 test("highlightSide escapes HTML and wraps every matched slice", () => {
@@ -94,27 +91,31 @@ test("project keys, labels and derived detection follow the worktree repository"
   assert.equal(api.rowProjectKey(root), "host-a\nrepo");
 });
 
-test("project pin, archive, restore and clear persist as local view preferences", () => {
+test("project pin persists as the only local project preference", () => {
   const key = "host-a\nrepo";
   const { api, saved } = loadModule();
   assert.equal(api.projectPin(key), false);
   api.toggleProjectPin(key);
   assert.equal(api.projectPin(key), true);
-  assert.equal(saved.sideProjects[key].p, true);
-  api.toggleProjectArchive(key);
-  assert.equal(JSON.stringify(api.archivedProjectKeys()), JSON.stringify([key]));
-  // Empty preference entries are pruned instead of leaving tombstones.
-  api.restoreProject(key);
-  assert.equal(api.projectArchived(key), false);
-  assert.equal(api.archivedProjectKeys().length, 0);
-  api.toggleProjectArchive(key);
-  const other = "host-b\nother";
-  api.toggleProjectArchive(other);
-  api.clearArchivedProjects();
-  assert.equal(api.archivedProjectKeys().length, 0);
-  assert.equal(saved.sideProjects[key].p, true);
+  assert.deepEqual(saved.sideProjects[key], { p: true });
   api.toggleProjectPin(key);
   assert.equal(saved.sideProjects[key], undefined);
+});
+
+test("project archive submits every session with the same machine and repository", async () => {
+  const rows = [
+    { machine: "host-a", cwd: "/work/repo", key: "root", session: "s-root", name: "root" },
+    { machine: "host-a", cwd: "/work/repo/.claude/worktrees/topic", key: "derived", session: "s-derived", name: "derived" },
+    { machine: "host-a", cwd: "/work/repo", key: "pinned", session: "s-pinned", name: "pinned", pinned: true },
+    { machine: "host-a", cwd: "/work/other", key: "other", session: "s-other", name: "other" },
+    { machine: "host-b", cwd: "/work/repo", key: "remote", session: "s-remote", name: "remote" },
+  ];
+  const { api, saved, projectArchives } = loadModule({}, rows);
+  await api.archiveProject("host-a\nrepo");
+  assert.equal(projectArchives.length, 1);
+  assert.equal(projectArchives[0].name, "repo");
+  assert.deepEqual(projectArchives[0].rows.map((r) => r.key), ["root", "derived", "pinned"]);
+  assert.equal(saved.sideProjects, undefined, "project archive must not write a project archive flag");
 });
 
 test("derived groups stay collapsed until explicitly opened, per project key", () => {
@@ -255,13 +256,6 @@ test("P1-4: a folded project is forced open during a search when it still has ma
   assert.doesNotMatch(closed, /\bopen\b/);
   const searched = api.renderProjectGroup(g, { query: "repo", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
   assert.match(searched, /\bopen\b/);
-});
-
-test("P2-3: archived session count uses the singular form for one item in English", () => {
-  const { api } = loadModule({ sideProjects: { "\nrepo": { a: true } } }, [{ machine: "", cwd: "/repo" }]);
-  const html = api.renderArchivedSection({ all: [{ machine: "", cwd: "/repo" }], query: "", sideFold: {} });
-  assert.match(html, /1 session/);
-  assert.doesNotMatch(html, /1 sessions/);
 });
 
 test("sidebar search input keeps no border, outline or focus shadow so only the field shows one bubble", () => {

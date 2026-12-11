@@ -511,9 +511,7 @@ collieApp.register(function* (shared) {
     // A filter never hides what needs you.
     const isAttn = (r) => sideView === "status" ? (0, shared.statusIsBlocked)(r) : r.bucket === "attn";
     const query = shared.sideQuery.trim();
-    const archivedProjectSet = new Set(shared.archivedProjectKeys());
-    // Archived projects sink to the bottom section; a blocked session still surfaces.
-    const viewRows = all.filter((r) => (inView(r) || isAttn(r)) && (isAttn(r) || !archivedProjectSet.has((0, shared.rowProjectKey)(r))));
+    const viewRows = all.filter((r) => inView(r) || isAttn(r));
     let rows = sideKind ? viewRows.filter((r) => kindOf(r) === sideKind || isAttn(r)) : viewRows;
     if (query) {
       const hitProjects = new Set();
@@ -565,7 +563,6 @@ collieApp.register(function* (shared) {
     const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
     const projectCtx = { query, rows, sideFold, endedRank: ENDED_RANK, extAll, recentN: shared.RECENT_N };
     const projectGroupHTML = (g) => (0, shared.renderProjectGroup)(g, projectCtx);
-    const archivedSectionHTML = () => (0, shared.renderArchivedSection)({ all, query, sideFold });
     const groupHTML = (g) => {
       if (g.lark) return g.html;
       if (g.project) return projectGroupHTML(g);
@@ -645,14 +642,13 @@ collieApp.register(function* (shared) {
       }
     }
     const groupsHTML = labelLeaderSessions(groups, regularRows, sideView).map(groupHTML).join("");
-    const sectionHTML = archivedSectionHTML();
     const emptyText = query
       ? tSide("side.searchEmpty", `未找到匹配「${query}」的项目或会话。`, { q: query })
       : sideKind === "term" ? (globalThis.CollieI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
       : sideKind ? (globalThis.CollieI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。")
       : on !== null ? (globalThis.CollieI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。")
       : (globalThis.CollieI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Collie 派一个。");
-    const html = (groupsHTML + sectionHTML) || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>`;
+    const html = groupsHTML || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>`;
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     const searchInput = (0, shared.$)("#side-search-input"), searchClear = (0, shared.$)("#side-search-clear");
     // While an IME composition owns the field, a background render must not

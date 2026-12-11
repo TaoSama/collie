@@ -101,7 +101,6 @@ function createRuntime({
     rowProjectKey: (r) => (r.machine || "") + "\n" + String(r.projectDir || r.cwd || "").replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, "").split("/").filter(Boolean).pop(),
     isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
     projectPin: () => false,
-    archivedProjectKeys: () => [],
     derivedOpen: () => false,
     sideAllRows: [],
     sideVisibleRows: [],
@@ -114,7 +113,6 @@ function createRuntime({
       const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;
       return `<details class="group proj" data-fold="${fk}" data-dflt="0" ${folded ? "" : "open"}><summary><h2>${g.label}</h2></summary><ul class="list">${g.rows.map((r) => r.html).join("")}</ul></details>`;
     },
-    renderArchivedSection: () => "",
     ago: (t) => (t ? "1m" : ""),
     isArchivedHistory: (h) => !!h?.archived_at,
     archiveLabel: () => "",

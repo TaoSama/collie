@@ -13,22 +13,17 @@ collieApp.register(function* (shared) {
     get isDerivedRow() { return isDerivedRow; },
     get isRowUnread() { return isRowUnread; },
     get projectPin() { return projectPin; },
-    get projectArchived() { return projectArchived; },
+    get archiveProject() { return archiveProject; },
     get toggleProjectPin() { return toggleProjectPin; },
-    get toggleProjectArchive() { return toggleProjectArchive; },
-    get restoreProject() { return restoreProject; },
-    get clearArchivedProjects() { return clearArchivedProjects; },
-    get archivedProjectKeys() { return archivedProjectKeys; },
     get markAllRead() { return markAllRead; },
     get derivedOpen() { return derivedOpen; },
     get setDerivedOpen() { return setDerivedOpen; },
     get renderProjectGroup() { return renderProjectGroup; },
-    get renderArchivedSection() { return renderArchivedSection; },
     get initSidebarProjects() { return initSidebarProjects; },
   };
 
-  // Project-level organization is this browser's view preference, like the
-  // sidebar folds and kind filters; session marks stay owned by the hub.
+  // Project pinning is this browser's view preference, like the sidebar folds
+  // and kind filters; session marks stay owned by the hub.
   const PROJECT_PREFS_KEY = "sideProjects";
   const DERIVED_KEY = "sideDerivedOpen";
   let sideQuery = "";
@@ -86,28 +81,28 @@ collieApp.register(function* (shared) {
 
   const readPrefs = () => shared.store.get(PROJECT_PREFS_KEY, {}) || {};
   const writePrefs = (prefs) => shared.store.set(PROJECT_PREFS_KEY, prefs);
-  const projectPref = (key) => readPrefs()[key] || {};
-  const projectPin = (key) => !!projectPref(key).p;
-  const projectArchived = (key) => !!projectPref(key).a;
-  function mutatePref(key, patch) {
+  const projectPin = (key) => !!readPrefs()[key]?.p;
+  function toggleProjectPin(key) {
     const prefs = readPrefs();
-    const merged = { ...prefs, [key]: { ...prefs[key], ...patch } };
-    if (!merged[key].p && !merged[key].a) delete merged[key];
-    writePrefs(merged);
+    if (projectPin(key)) delete prefs[key];
+    else prefs[key] = { p: true };
+    writePrefs(prefs);
   }
-  const toggleProjectPin = (key) => mutatePref(key, { p: !projectPin(key) });
-  const toggleProjectArchive = (key) => mutatePref(key, { a: !projectArchived(key) });
-  const restoreProject = (key) => mutatePref(key, { a: false });
-  function clearArchivedProjects() {
-    // Drop the archive flag but keep unrelated flags such as a pin.
-    const kept = {};
-    for (const [key, pref] of Object.entries(readPrefs())) {
-      if (pref.p) kept[key] = { p: true };
+  const archivingProjects = new Set();
+  async function archiveProject(key, trigger) {
+    if (archivingProjects.has(key)) return;
+    const rows = (shared.sideAllRows || []).filter((r) => (0, shared.rowProjectKey)(r) === key);
+    if (!rows.length) return;
+    archivingProjects.add(key);
+    (0, shared.busy)(trigger, true);
+    try {
+      await (0, shared.archiveProjectSessions)((0, shared.projectLabelOf)(rows[0]), rows);
+    } finally {
+      (0, shared.busy)(trigger, false);
+      archivingProjects.delete(key);
+      (0, shared.renderSessions)();
     }
-    writePrefs(kept);
   }
-  const archivedProjectKeys = () => Object.entries(readPrefs())
-    .filter(([, pref]) => pref.a).map(([key]) => key);
 
   // Batch read only touches rows currently visible under the active view, kind
   // and search filters; each row reuses the shared seen + mark-clear path.
@@ -169,11 +164,12 @@ collieApp.register(function* (shared) {
     const derivedExpanded = query ? true : derivedOpen(g.key);
     const pinLabel = tSide(g.pinned ? "side.unpinProject" : "side.pinProject", g.pinned ? "取消置顶项目" : "置顶项目");
     const archLabel = tSide("side.archiveProject", "归档项目");
+    const archiveBusy = archivingProjects.has(g.key) ? 'aria-busy="true" disabled' : "";
     const pinMark = g.pinned
       ? `<span class="proj-pin-mark" title="${(0, shared.esc)(tSide("side.pinnedProjectMark", "已置顶项目"))}">${shared.ico("pin")}</span>` : "";
     const acts = `<span class="proj-acts">
       <button type="button" class="proj-act-btn${g.pinned ? " on" : ""}" data-proj-pin="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(pinLabel)}" aria-label="${(0, shared.esc)(pinLabel)}" aria-pressed="${g.pinned ? "true" : "false"}">${shared.ico("pin")}</button>
-      <button type="button" class="proj-act-btn danger-hover" data-proj-archive="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(archLabel)}" aria-label="${(0, shared.esc)(archLabel)}">${shared.ico("archive")}</button>
+      <button type="button" class="proj-act-btn danger-hover" data-proj-archive="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(archLabel)}" aria-label="${(0, shared.esc)(archLabel)}" ${archiveBusy}>${shared.ico("archive")}</button>
     </span>`;
     // Keep the collapse entry whenever the history overflows, in both states.
     const more = ended.length > recentN
@@ -191,36 +187,6 @@ collieApp.register(function* (shared) {
     </details>`;
   }
 
-  // Bottom section collecting every archived project, with restore / clear.
-  function renderArchivedSection(ctx) {
-    const { all, query, sideFold } = ctx;
-    const keys = new Set(archivedProjectKeys());
-    if (!keys.size) return "";
-    const byKey = new Map();
-    for (const r of all) {
-      const key = (0, shared.rowProjectKey)(r);
-      if (!keys.has(key)) continue;
-      if (query && !(0, shared.projectLabelMatches)((0, shared.projectLabelOf)(r)) && !(0, shared.rowMatchesQuery)(r)) continue;
-      if (!byKey.has(key)) byKey.set(key, { key, label: (0, shared.projectLabelOf)(r), machine: r.machine, count: 0 });
-      byKey.get(key).count++;
-    }
-    if (!byKey.size) return "";
-    const fk = "p:__archived__";
-    const folded = fk in sideFold ? sideFold[fk] : true;
-    const entries = [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label));
-    const repeated = new Set(entries.map((e) => e.label).filter((label, i) => entries.findIndex((x) => x.label === label) !== i));
-    const rowsHTML = entries.map((e) => `<div class="arch-proj-row">
-      ${shared.ico("archive")}
-      <span class="arch-name">${query ? (0, shared.highlightSide)(e.label) : (0, shared.esc)(e.label)}${repeated.has(e.label) ? ` <span class="gon">${(0, shared.esc)(shared.machineName(e.machine))}</span>` : ""} <span class="muted">· ${(0, shared.esc)(tSide(e.count === 1 ? "side.archivedSessionCountOne" : "side.archivedSessionCount", `${e.count} 会话`, { n: e.count }))}</span></span>
-      <button type="button" class="arch-restore" data-proj-restore="${(0, shared.esc)(e.key)}">${(0, shared.esc)(tSide("side.restoreProject", "恢复"))}</button>
-    </div>`).join("");
-    return `<details class="group proj proj-archived" data-fold="${fk}" data-dflt="1" ${folded ? "" : "open"}>
-      <summary><h2><span class="gname">${(0, shared.esc)(tSide("side.archivedProjects", "已归档项目"))}</span><span class="count">${entries.length}</span></h2></summary>
-      <button type="button" class="proj-archived-clear" data-clear-archived>${(0, shared.esc)(tSide("side.clearArchived", "清空归档"))}</button>
-      <div class="list">${rowsHTML}</div>
-    </details>`;
-  }
-
   // Re-rendering rebuilds the sidebar DOM. Normally put keyboard focus back
   // onto the activated control; while an IME composition owns the search field,
   // return focus there so the in-progress text and composition are not dropped.
@@ -228,12 +194,6 @@ collieApp.register(function* (shared) {
     const target = composing ? "#side-search-input" : selector;
     document.querySelector(target)?.focus({ preventScroll: true });
   });
-  // The archived section sits below every live group; bring it into the middle
-  // of the scroll viewport so a bottom toast cannot cover its summary on touch.
-  const scrollToArchived = () => requestAnimationFrame(() => {
-    document.querySelector(".proj-archived")?.scrollIntoView({ block: "center" });
-  });
-
   function initSidebarProjects() {
     const input = (0, shared.$)("#side-search-input");
     const clearBtn = (0, shared.$)("#side-search-clear");
@@ -268,9 +228,7 @@ collieApp.register(function* (shared) {
     box.addEventListener("click", async (event) => {
       const pinBtn = event.target.closest("[data-proj-pin]");
       const archBtn = event.target.closest("[data-proj-archive]");
-      const restoreBtn = event.target.closest("[data-proj-restore]");
-      const clearAllBtn = event.target.closest("[data-clear-archived]");
-      if (!pinBtn && !archBtn && !restoreBtn && !clearAllBtn) return;
+      if (!pinBtn && !archBtn) return;
       event.preventDefault();
       event.stopPropagation();
       if (pinBtn) {
@@ -280,42 +238,15 @@ collieApp.register(function* (shared) {
         refocus(`.proj-act-btn[data-proj-pin="${CSS.escape(key)}"]`);
         return;
       }
-      if (archBtn) {
-        const key = archBtn.dataset.projArchive;
-        const archiving = !projectArchived(key);
-        toggleProjectArchive(key);
-        (0, shared.renderSessions)();
-        if (archiving) {
-          (0, shared.toast)(t("side.projectArchived", "已归档项目"), "", {
-            action: {
-              label: t("ctx.undo", "撤销"),
-              onClick: () => { restoreProject(key); (0, shared.renderSessions)(); },
-            },
-          });
-          scrollToArchived();
-          refocus(".proj-archived > summary");
-        } else {
-          refocus(".proj-archived > summary");
-        }
-        return;
+      const key = archBtn.dataset.projArchive;
+      try {
+        await archiveProject(key, archBtn);
+      } catch (err) {
+        (0, shared.toast)(err.message, "attn");
+      } finally {
+        const selector = `.proj-act-btn[data-proj-archive="${CSS.escape(key)}"]`;
+        refocus(document.querySelector(selector) ? selector : "#side-search-input");
       }
-      if (restoreBtn) {
-        const key = restoreBtn.dataset.projRestore;
-        restoreProject(key);
-        (0, shared.renderSessions)();
-        refocus(`.group.proj:not(.proj-archived) [data-proj-archive="${CSS.escape(key)}"]`);
-        return;
-      }
-      const ok = await shared.ask({
-        title: t("side.clearArchivedTitle", "清空已归档项目？"),
-        text: t("side.clearArchivedText", "只移除这些项目的归档标记，会话记录不会被删除。"),
-        ok: t("side.clearArchivedOk", "清空"),
-        warn: true,
-      });
-      if (!ok) return;
-      clearArchivedProjects();
-      (0, shared.renderSessions)();
-      refocus(".proj-archived > summary");
     }, true);
     // The toggle event does not bubble: listen in the capture phase so an
     // explicit derived-group open actually persists across re-renders.
