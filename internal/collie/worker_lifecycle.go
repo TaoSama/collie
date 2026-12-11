@@ -537,14 +537,39 @@ func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string
 // whether the terminal was actually read; a failed read must never look like a
 // clean screen. A line that is also in its last message is the work talking
 // about such things, not the agent.
+// screenReadFailLogInterval bounds how often one worker's unreadable-terminal
+// warning is emitted while a node stays unreachable across ticks.
+const screenReadFailLogInterval = time.Minute
+
 func (sp *Super) workerAgentErrorAndScreen(ctx context.Context, w *Worker, summary string) (msg string, screen string, readable bool) {
 	if w.PaneID == "" {
 		return "", "", false
 	}
 	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40)
 	if err != nil {
-		log.Printf("worker %s: terminal unreadable while settling turn, keep waiting: %v", w.Name, err)
+		// Settlement still parks on an unreadable pane (see workerSettled); the
+		// log only diagnoses it, so throttle per worker instead of emitting on
+		// every tick. A later successful read clears the marker so a fresh
+		// outage logs again immediately.
+		shouldLog := false
+		sp.mu.Lock()
+		now := sp.now()
+		last := sp.screenReadFailAt[w.Name]
+		if last.IsZero() || now.Sub(last) >= screenReadFailLogInterval {
+			if sp.screenReadFailAt == nil {
+				sp.screenReadFailAt = map[string]time.Time{}
+			}
+			sp.screenReadFailAt[w.Name] = now
+			shouldLog = true
+		}
+		sp.mu.Unlock()
+		if shouldLog {
+			log.Printf("worker %s: terminal unreadable while settling turn, keep waiting: %v", w.Name, err)
+		}
 		return "", "", false
 	}
+	sp.mu.Lock()
+	delete(sp.screenReadFailAt, w.Name)
+	sp.mu.Unlock()
 	return agentStopLine(rr.Text, summary), rr.Text, true
 }
