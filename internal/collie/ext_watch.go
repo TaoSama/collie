@@ -1386,7 +1386,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					// rule page can explain why the message never triggered.
 					log.Printf("watch %s: semantic classifier unavailable, skipping msg %s without consuming rule", r.ID, ev.MsgKey)
 					if isV7SemanticRule(r) {
-						if err := recordWatchSemanticUnavailableTx(tx, r.ID, ev.MsgKey, ev, now); err != nil {
+						if err := recordWatchSemanticUnavailableTx(tx, r.ID, ev.MsgKey, gate.reason, ev, now); err != nil {
 							return ingressEvalResult{}, err
 						}
 					}
@@ -1394,7 +1394,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 				continue
 			}
 			if isV7SemanticRule(r) && !gate.canRun {
-				if err := recordWatchSemanticUnavailableTx(tx, r.ID, ev.MsgKey, ev, now); err != nil {
+				if err := recordWatchSemanticUnavailableTx(tx, r.ID, ev.MsgKey, gate.reason, ev, now); err != nil {
 					return ingressEvalResult{}, err
 				}
 				continue

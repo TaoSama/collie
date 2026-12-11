@@ -64,6 +64,103 @@ func TestSemanticReadinessReportsUnavailableReason(t *testing.T) {
 	_ = larkM
 }
 
+// The ledger summary must reflect the actual readiness cause rather than always
+// blaming the model. With a working provider but the small-model switch off,
+// the row names the disabled switch.
+func TestUnavailableLedgerNamesDisabledSwitch(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest("larkx", "archive")
+	authorizeLarkGroupForTest(t, h, "oc_duty", "Duty Group")
+	pid := addTestSmallModelProvider(t, h)
+
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind: "rule", Name: "Switch Off Rule", Enabled: boolPtr(true), Action: "semantic",
+		Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_duty"}},
+		Semantic: map[string]any{
+			"provider_id": pid, "model": "gpt-luna-mini",
+			"filter_prompt": "only urgent", "llm_prompt": "draft", "reply_mode": "approval",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := sp.semanticReadiness()[rule.ID]; reason != "" {
+		t.Fatalf("rule should be ready before disabling the switch, got %q", reason)
+	}
+	if _, err := h.configure(featureSmallModel, func(x *ExtSetting) { x.Enabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	if got := sp.semanticReadiness()[rule.ID]; got != watchSemanticReasonDisabled {
+		t.Fatalf("readiness=%q, want %q", got, watchSemanticReasonDisabled)
+	}
+
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_duty", ChatName: "Duty Group", ChatKind: "group",
+		ID: "m_disabled", Sender: "u_other", SenderName: "Bob",
+		Text: "urgent alert", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatalf("fileIncoming: %v", err)
+	}
+	hits, err := sp.listWatchHits(rule.ID, watchVerdictError, "all", 20)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("want one error row, got %+v err=%v", hits, err)
+	}
+	if !strings.Contains(hits[0].Summary, "总开关已关闭") || strings.Contains(hits[0].Summary, "缺少可用模型") {
+		t.Fatalf("disabled switch mislabeled as a model problem: %q", hits[0].Summary)
+	}
+}
+
+// A rule whose stored filter prompt was removed (e.g. legacy/corrupted config)
+// records a filter-prompt cause, not a missing-model cause.
+func TestUnavailableLedgerNamesMissingFilterPrompt(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest("larkx", "archive")
+	authorizeLarkGroupForTest(t, h, "oc_duty", "Duty Group")
+	pid := addTestSmallModelProvider(t, h)
+
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind: "rule", Name: "No Filter Rule", Enabled: boolPtr(true), Action: "semantic",
+		Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_duty"}},
+		Semantic: map[string]any{
+			"provider_id": pid, "model": "gpt-luna-mini",
+			"filter_prompt": "only urgent", "llm_prompt": "draft", "reply_mode": "approval",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stored rule whose filter prompt was stripped, bypassing the
+	// create-time validator.
+	sp.mu.Lock()
+	idx, cur := sp.watchByIDLocked(rule.ID)
+	if cur == nil {
+		sp.mu.Unlock()
+		t.Fatal("rule not found")
+	}
+	cp := cur.clone()
+	delete(cp.Semantic, "filter_prompt")
+	sp.watches[idx] = cp
+	sp.mu.Unlock()
+
+	if got := sp.semanticReadiness()[rule.ID]; got != watchSemanticReasonNoFilter {
+		t.Fatalf("readiness=%q, want %q", got, watchSemanticReasonNoFilter)
+	}
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_duty", ChatName: "Duty Group", ChatKind: "group",
+		ID: "m_no_filter", Sender: "u_other", SenderName: "Bob",
+		Text: "urgent alert", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatalf("fileIncoming: %v", err)
+	}
+	hits, err := sp.listWatchHits(rule.ID, watchVerdictError, "all", 20)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("want one error row, got %+v err=%v", hits, err)
+	}
+	if !strings.Contains(hits[0].Summary, "判别提示词缺失") || strings.Contains(hits[0].Summary, "缺少可用模型") {
+		t.Fatalf("missing filter prompt mislabeled as a model problem: %q", hits[0].Summary)
+	}
+}
+
 // A message matching a v7 rule whose classifier cannot run lands in the error
 // ledger with a fixed reason, but the rule is neither consumed nor disabled and
 // no Router trigger is produced.
@@ -71,6 +168,8 @@ func TestUnavailableSemanticRuleRecordsErrorWithoutConsuming(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	larkM := fakeManifest("larkx", "archive")
 	authorizeLarkGroupForTest(t, h, "oc_duty", "Duty Group")
+	// Enable the switch so the only missing piece is the (absent) provider.
+	enableSmallModelForTest(t, h)
 
 	spec := v7UnavailableRuleSpec()
 	spec.Once = true
