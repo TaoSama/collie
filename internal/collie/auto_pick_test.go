@@ -193,6 +193,41 @@ func TestAutoPickCancelAndGlobalCloseSurviveReload(t *testing.T) {
 	}
 }
 
+func TestAutoPickDisabledSettingLeavesManualCardWithWarning(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	body, err := json.Marshal(map[string]any{"settings": map[string]any{"auto_pick_seconds": 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(http.MethodPost, "/api/super/settings", json.RawMessage(body)); rec.Code != 200 {
+		t.Fatalf("disable auto-pick = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec := call(http.MethodPost, "/api/super/reply", map[string]any{
+		"text": "设置关闭后仍应保留人工选择", "options": []string{"继续修清（推荐）", "先暂停"},
+		"auto_pick": 1, "auto_pick_rollback": "停止后续改动；若已修改则本地还原并回报",
+	})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "auto-pick not scheduled: disabled by settings; the question remains a manual decision") {
+		t.Fatalf("disabled warning = %d: %s", rec.Code, rec.Body.String())
+	}
+	var response map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := response["entry"].(string)
+	entry, _ := sp.entryLocked(id)
+	if entry == nil || entry.AutoPick != nil || len(entry.Options) != 2 {
+		t.Fatalf("manual fallback entry = %+v", entry)
+	}
+	for _, timer := range sp.st.Timers {
+		if timer.DecisionID == id {
+			t.Fatalf("disabled setting created a timer: %+v", timer)
+		}
+	}
+	if countActivityKind(t, db, "auto-pick-scheduled") != 0 {
+		t.Fatal("disabled setting wrote a scheduled audit")
+	}
+}
+
 func TestAutoPickHeldEntryFiresAfterStrictReload(t *testing.T) {
 	sp, db, _ := newPendingTestEnv(t)
 	entry := createTestAutoPick(t, sp, "一张已经挤出最近消息窗口的卡")

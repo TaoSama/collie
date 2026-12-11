@@ -328,8 +328,14 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 	var autoChanges *autoPickChanges
 	var autoTrigger *Trigger
 	var autoThread *Thread
-	if update.Action == "resolve" || update.Action == "close" {
-		autoChanges, autoTrigger, autoThread = sp.autoPickTaskInvalidationLocked(current.Decision, update.Action, detail, now)
+	invalidateAutoPick := update.Action == "resolve" || update.Action == "close"
+	invalidationDetail := detail
+	if update.Action == "wait" && current.Decision != "" && current.Decision != next.Decision {
+		invalidateAutoPick = true
+		invalidationDetail = "rebound to decision " + next.Decision
+	}
+	if invalidateAutoPick {
+		autoChanges, autoTrigger, autoThread = sp.autoPickTaskInvalidationLocked(current.Decision, update.Action, invalidationDetail, now)
 	}
 	if err := sp.saveTaskLocked(&next, autoTrigger, autoThread, decision, autoChanges); err != nil {
 		return nil, false, err
