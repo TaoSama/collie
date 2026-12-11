@@ -135,10 +135,13 @@ collieApp.register(function* (shared) {
     const kindLabel = (kind) => kind === "review"
       ? (globalThis.CollieI18n?.t("task.reviewNudge") ?? "核查")
       : (globalThis.CollieI18n?.t("task.nudge") ?? "催办");
+    // The timestamp follows the latest delivery milestone, not queue time:
+    // same precedence as the chat receipt line.
+    const stateAt = (r) => r.finished || r.confirmed || r.started || r.received || "";
     const items = rows.map((d) => {
       const r = d.receipt;
       if (!r?.state) return "";
-      const at = r.received ? `<time class="tp-delivery-time">${(0, shared.esc)(shared.hhmm(r.received))}</time>` : "";
+      const at = stateAt(r) ? `<time class="tp-delivery-time">${(0, shared.esc)(shared.hhmm(stateAt(r)))}</time>` : "";
       return `<div class="tp-delivery" data-delivery-trigger="${(0, shared.esc)(d.trigger_id || "")}"><span class="tp-delivery-where">${(0, shared.esc)(kindLabel(d.kind))} · ${(0, shared.esc)(d.target || "Collie")}</span>${window.collieDeliveryReceipts.status(r.state, at)}</div>`;
     }).join("");
     return items ? `<div class="tp-deliveries">${items}</div>` : "";
