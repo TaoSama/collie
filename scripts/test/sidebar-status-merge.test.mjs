@@ -51,8 +51,8 @@ function createRuntime({
     "#side-only": { _html: "", innerHTML: "", hidden: false },
     "#side-search-input": { value: "" },
     "#side-search-clear": { hidden: true },
-    "#side-batch-read": { title: "", setAttribute() {} },
-    "#side-batch-unread-dot": { hidden: true },
+    "#side-unread-jump": { title: "", setAttribute() {} },
+    "#side-unread-dot": { hidden: true },
   };
   const shared = {
     $: (sel) => elements[sel] || { addEventListener() {}, focus() {}, classList: { toggle() {}, add() {}, remove() {} }, style: {} },
@@ -105,6 +105,7 @@ function createRuntime({
     sideAllRows: [],
     sideVisibleRows: [],
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
+    isUnreadJumpTarget: (r) => !!r?.href && (!!r?.mark?.unread || (r?.src === "pane" && r?.status === "done")),
     isSideComposing: () => false,
     // Test doubles: the real renderers live in app-sidebar-projects.js and are
     // covered by sidebar-projects tests; keep the data-fold shell and row HTML.

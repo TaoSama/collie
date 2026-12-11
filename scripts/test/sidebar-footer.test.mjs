@@ -34,8 +34,8 @@ test("footer keeps the four approved shortcuts followed by More", () => {
   assert.equal(attr(footer, "foot-more", "data-menu"), "foot-menu");
 });
 
-test("More contains iconed Connect and Stats before hard reload, then a separated danger logout", () => {
-  const ids = ["menu-connect", "menu-stats", "menu-hard-reload", "logout"];
+test("More contains iconed Connect, Stats and Mark all read before hard reload, then a separated danger logout", () => {
+  const ids = ["menu-connect", "menu-stats", "menu-mark-all-read", "menu-hard-reload", "logout"];
   const positions = ids.map((id) => footer.indexOf(`id="${id}"`));
   assert.ok(positions.every((pos) => pos >= 0));
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
@@ -44,7 +44,8 @@ test("More contains iconed Connect and Stats before hard reload, then a separate
   for (const id of ids) {
     const tag = footer.match(new RegExp(`<(?:a|button)\\b[^>]*\\bid="${id}"[^>]*>`))?.[0] || "";
     assert.match(tag, /role="menuitem"/, id);
-    const end = footer.indexOf(id === "logout" ? "</button>" : id === "menu-hard-reload" ? "</button>" : "</a>", positions[ids.indexOf(id)]);
+    const close = ["menu-connect", "menu-stats"].includes(id) ? "</a>" : "</button>";
+    const end = footer.indexOf(close, positions[ids.indexOf(id)]);
     assert.match(footer.slice(positions[ids.indexOf(id)], end), /<svg\b[\s\S]*<span\b[^>]*data-i18n="/, `${id} needs an icon and translated label`);
   }
   assert.match(footer, /id="menu-hard-reload"[\s\S]*?<hr>[\s\S]*?class="foot-menu-item danger"[^>]*id="logout"/);

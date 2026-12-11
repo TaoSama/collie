@@ -21,6 +21,7 @@ collieApp.register(function* (shared) {
     get repoOf() { return repoOf; },
     get sideAllRows() { return lastRows; },
     get sideVisibleRows() { return visibleRows; },
+    get sideHere() { return sideHere; },
   };
 
   let extAll = shared.store.get("extAll", false);
@@ -655,16 +656,16 @@ collieApp.register(function* (shared) {
       searchInput.value = shared.sideQuery;
     }
     if (searchClear) searchClear.hidden = !shared.sideQuery;
-    const unreadRows = visibleRows.filter((r) => (0, shared.isRowUnread)(r));
-    const batchBtn = (0, shared.$)("#side-batch-read"), batchDot = (0, shared.$)("#side-batch-unread-dot");
-    if (batchBtn) {
+    const unreadRows = visibleRows.filter((r) => (0, shared.isUnreadJumpTarget)(r));
+    const unreadBtn = (0, shared.$)("#side-unread-jump"), unreadDot = (0, shared.$)("#side-unread-dot");
+    if (unreadBtn) {
       const n = unreadRows.length;
-      batchBtn.title = n
-        ? tSide("side.markAllReadCount", `全部标为已读（${n} 未读）`, { n })
+      unreadBtn.title = n
+        ? tSide("side.unreadNextCount", `下一个未读会话（${n} 个未读）`, { n })
         : tSide("side.noUnread", "当前无未读会话");
-      batchBtn.setAttribute("aria-label", batchBtn.title);
+      unreadBtn.setAttribute("aria-label", unreadBtn.title);
     }
-    if (batchDot) batchDot.hidden = !unreadRows.length;
+    if (unreadDot) unreadDot.hidden = !unreadRows.length;
     const side = box.closest?.(".side") || (0, shared.$)("#session-sidebar");
     if (side?.dataset) {
       if (sideView === "status") side.dataset.sideView = "status";
