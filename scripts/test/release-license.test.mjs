@@ -45,6 +45,12 @@ test('release.sh stages MIT LICENSE in --dry and verifies/uploads it on --publis
   execFileSync('git', ['add', '.gitignore', 'LICENSE', 'scripts/release.sh', 'scripts/release-notes.mjs', 'scripts/release-copy.mjs'], { cwd: repo });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
   execFileSync('git', ['tag', 'v2026.1208.14'], { cwd: repo });
+  // A non-feat/fix commit keeps the previous-tag..HEAD range non-empty (the
+  // empty-range guard passes) while release-copy collects zero entries and
+  // never invokes Claude, preserving this test's LICENSE-only focus.
+  fs.writeFileSync(path.join(repo, 'chore.txt'), 'housekeeping\n');
+  execFileSync('git', ['add', 'chore.txt'], { cwd: repo });
+  execFileSync('git', ['commit', '-q', '-m', 'chore: housekeeping'], { cwd: repo });
   const rev = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 
   // Stub macOS uname + codesign so --publish passes verify_darwin_codesign and
