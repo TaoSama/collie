@@ -177,10 +177,17 @@
 
   function readinessPill(reason) {
     if (!reason) return "";
-    const text = reason === "filter_prompt_missing"
-      ? tx("mt.pillNoFilter", null, "判别词缺失")
-      : tx("mt.pillModelUnavailable", null, "缺少可用模型");
-    return `<span class="pill attn">${esc(text)}</span>`;
+    const key = {
+      small_model_disabled: "mt.pillSmOff",
+      filter_prompt_missing: "mt.pillNoFilter",
+      model_unavailable: "mt.pillModelUnavailable",
+    }[reason] || "mt.pillModelUnavailable";
+    const fallback = {
+      small_model_disabled: "模型关闭",
+      filter_prompt_missing: "判别词缺失",
+      model_unavailable: "缺少可用模型",
+    }[reason] || "缺少可用模型";
+    return `<span class="pill attn">${esc(tx(key, null, fallback))}</span>`;
   }
 
   function renderStatusPill(ruleLike, providers, smEnabled, readinessReason) {
@@ -237,7 +244,15 @@
     if (modelIssue.length) {
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelIssue", { n: modelIssue.length, names: modelIssue.map(nameOf).join("、") }, `有 ${modelIssue.length} 条规则的判别模型未勾选或已失效（${modelIssue.map(nameOf).join("、")}），请重新选择已勾选模型后再保存。`))}</div>`);
     }
-    const unavailable = rules.filter((r) => state.readiness?.[r.id]);
+    // Group unrunnable rules by the actual readiness reason so a disabled
+    // switch is not mistaken for a missing model (the global switch-off banner
+    // already covers that group) and a missing filter prompt gets its own hint.
+    const byReason = (reason) => rules.filter((r) => state.readiness?.[r.id] === reason);
+    const noFilterRules = byReason("filter_prompt_missing");
+    if (noFilterRules.length) {
+      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerNoFilter", { n: noFilterRules.length, names: noFilterRules.map(nameOf).join("、") }, `有 ${noFilterRules.length} 条规则缺少判别提示词（${noFilterRules.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请补全判别提示词后再启用。`))}</div>`);
+    }
+    const unavailable = byReason("model_unavailable");
     if (unavailable.length) {
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelUnavailable", { n: unavailable.length, names: unavailable.map(nameOf).join("、") }, `有 ${unavailable.length} 条规则缺少可用模型（${unavailable.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请重新绑定后再启用。`))}</div>`);
     }

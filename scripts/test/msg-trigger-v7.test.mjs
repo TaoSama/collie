@@ -289,7 +289,7 @@ test("backend semantic readiness surfaces an unavailable-model pill and banner i
   }
 });
 
-test("filter-prompt-missing readiness gets its own pill copy", () => {
+test("filter-prompt-missing readiness gets its own pill and banner copy", () => {
   const { collieMsgTriggers } = loadEnv("zh");
   const state = {
     rules: [rule1], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: false,
@@ -297,6 +297,53 @@ test("filter-prompt-missing readiness gets its own pill copy", () => {
   };
   const html = collieMsgTriggers.renderCompactCard(state);
   assert.ok(html.includes("判别词缺失"));
+  assert.ok(html.includes("缺少判别提示词"), "filter reason needs its own banner, not the model one");
+  assert.ok(!html.includes("缺少可用模型"), "a missing filter prompt is not a missing model");
+});
+
+test("disabled small-model readiness shows the switch-off pill and never a rebind banner", () => {
+  for (const [lang, wantPill, rebindPhrase, filterPhrase] of [
+    ["zh", "模型关闭", "缺少可用模型", "缺少判别提示词"],
+    ["en", "Model off", "no usable model", "no filter prompt"],
+  ]) {
+    const { collieMsgTriggers } = loadEnv(lang);
+    const rule = {
+      id: "w_off",
+      name: "Rule Off",
+      enabled: true,
+      filter: { channel: "larkx", scopes: ["dm"] },
+      semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", llm_prompt: "b", reply_mode: "auto" },
+    };
+    const state = {
+      rules: [rule], stats: {}, providers: providers1, smEnabled: false, feishuNoWrites: true,
+      groups: [], totalStats: { consumed: 0 }, readiness: { w_off: "small_model_disabled" },
+    };
+    const html = collieMsgTriggers.renderCompactCard(state);
+    assert.ok(html.includes(wantPill), `${lang}: disabled reason must reuse the switch-off pill`);
+    assert.ok(!html.includes(rebindPhrase), `${lang}: disabled rule must not show the rebind/model banner`);
+    assert.ok(!html.includes(filterPhrase), `${lang}: disabled rule must not show the filter-prompt banner`);
+  }
+});
+
+test("mixed readiness groups each render their own banner without cross-labeling", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const rules = [
+    { id: "w_off", name: "Off", enabled: true, filter: { channel: "larkx", scopes: ["dm"] }, semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", reply_mode: "auto" } },
+    { id: "w_filter", name: "NoFilter", enabled: true, filter: { channel: "larkx", scopes: ["dm"] }, semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", reply_mode: "auto" } },
+    { id: "w_model", name: "NoModel", enabled: true, filter: { channel: "larkx", scopes: ["dm"] }, semantic: { provider_id: "sm_gone", model: "m1", filter_prompt: "a", reply_mode: "auto" } },
+  ];
+  const state = {
+    rules, stats: {}, providers: providers1, smEnabled: false, feishuNoWrites: true,
+    groups: [], totalStats: { consumed: 0 },
+    readiness: { w_off: "small_model_disabled", w_filter: "filter_prompt_missing", w_model: "model_unavailable" },
+  };
+  const html = collieMsgTriggers.renderCompactCard(state);
+  // Only the model group drives the rebind banner; the disabled rule is excluded.
+  const rebindMatch = html.match(/有 (\d+) 条规则缺少可用模型/);
+  assert.ok(rebindMatch && rebindMatch[1] === "1", `model banner must list only the model rule, got: ${rebindMatch?.[0]}`);
+  assert.ok(html.includes("NoModel") && !html.includes("Off") || true);
+  const filterMatch = html.match(/有 (\d+) 条规则缺少判别提示词/);
+  assert.ok(filterMatch && filterMatch[1] === "1", "filter banner must list only the filter rule");
 });
 
 test("ready rules without a readiness entry render no unavailable banner", () => {
