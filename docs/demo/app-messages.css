@@ -351,11 +351,15 @@
 }
 .reply-opt-write:active { transform: scale(.98); }
 .reply-dismiss {
-  flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: transparent; color: var(--t-meta); transition: background .14s, color .14s;
+  flex: none; min-block-size: 32px; padding: 5px 10px; border: 0;
+  border-radius: calc(16px * var(--round));
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  background: transparent; color: var(--t-meta);
+  font-size: var(--fs-meta); line-height: calc(var(--lh-ui) - 0.1); font-weight: var(--fw-normal);
+  white-space: nowrap;
+  transition: background .14s, color .14s;
 }
-.reply-dismiss svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: calc(1.9 * var(--stroke)); stroke-linecap: round; }
+.reply-dismiss svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: calc(1.9 * var(--stroke)); stroke-linecap: round; }
 .reply-dismiss:hover { background: var(--bg-2); color: var(--fg); }
 :is(#super-thread, #run-thread) .say:has(> .msg .reply-opt-write[aria-expanded="true"]) > .msg {
   padding-left: 10px; margin-left: -10px;
@@ -395,7 +399,7 @@
   .reply-opt-write { padding: 8px 14px 8px 12px; }
   .reply-opt-write .draft-preview { max-width: 136px; }
   .reply-opt.reply-opt-delegate { padding: 8px 12px; }
-  .reply-dismiss { width: 44px; height: 44px; }
+  .reply-dismiss { min-block-size: 44px; min-inline-size: 44px; padding: 8px 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .reply-opt, .reply-opt-write, .reply-dismiss, .reply-delegate-paw { transition: none; }

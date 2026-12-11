@@ -15,7 +15,7 @@ function renderCards(sup, dismissedAt = new Map()) {
   return (entries) => replyOptsIn(entries, null, null, { dismissedAt });
 }
 
-test("ordinary opt and check rows end with dismiss X, while required choices omit it", () => {
+test("ordinary opt and check rows end with a labeled dismiss button, while required choices omit it", () => {
   const option = { id: "opt", options: ["按这版实现", "先不做"] };
   const check = { id: "check", check: true };
   const required = { id: "required", options: ["批准", "拒绝"], require_choice: true };
@@ -25,7 +25,7 @@ test("ordinary opt and check rows end with dismiss X, while required choices omi
 
   const optHTML = replyOpts(option, 0);
   assert.match(optHTML, /data-delegate="1"[\s\S]*data-reply-dismiss="opt"/);
-  assert.match(optHTML, /<button type="button" class="reply-dismiss" data-reply-dismiss="opt" title="忽略提醒（不代做选择）" aria-label="忽略这条回复提醒，不代做选择"><svg[\s\S]*<\/svg><\/button><\/div>$/);
+  assert.match(optHTML, /<button type="button" class="reply-dismiss" data-reply-dismiss="opt" title="忽略提醒（不代做选择）" aria-label="忽略这条回复提醒，不代做选择"><svg[\s\S]*?<\/svg><span class="reply-dismiss-txt">忽略<\/span><\/button><\/div>$/);
   assert.match(replyOpts(check, 1), /data-ack="check"[\s\S]*data-reply-dismiss="check"/);
   for (const [card, index] of [[required, 2], [leader, 3]]) {
     const html = replyOpts(card, index);
