@@ -122,3 +122,27 @@ test("delivery labels are bilingual and rows without a state are skipped", () =>
   assert.match(html, /Waiting for computer/);
   assert.doesNotMatch(html, /data-delivery-trigger="t2"/);
 });
+
+test("shown time follows the latest milestone, not the queue time", () => {
+  const ctx = loadTasksEnv("zh");
+  // Same nudge at two stages: queued shows queue time, then in_session shows
+  // the later confirmation milestone even though received stays unchanged.
+  const panel = makePanelCtx(ctx, {
+    taskFiles: [file],
+    taskFollowup: follow,
+    taskFollowupDeliveries: {
+      [taskPath]: [
+        { kind: "nudge", trigger_id: "t-queued", target: "w1",
+          receipt: { state: "queued", received: "2026-12-11T20:10:00+08:00" } },
+        { kind: "nudge", trigger_id: "t-settled", target: "w1",
+          receipt: { state: "in_session", received: "2026-12-11T20:10:00+08:00", started: "2026-12-11T20:12:00+08:00", confirmed: "2026-12-11T20:15:00+08:00", finished: "2026-12-11T20:15:01+08:00" } },
+      ],
+    },
+  });
+  const html = panel.taskPanelHTML();
+  const row = (id) => html.match(new RegExp(`<div class="tp-delivery" data-delivery-trigger="${id}"[\\s\\S]*?</div>`))[0];
+  assert.match(row("t-queued"), /20:10/);
+  // finished wins over confirmed/started/received.
+  assert.match(row("t-settled"), /20:15/);
+  assert.doesNotMatch(row("t-settled"), /20:10|20:12/);
+});
