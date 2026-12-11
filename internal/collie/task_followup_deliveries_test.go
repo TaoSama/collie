@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -199,5 +200,51 @@ func TestTaskFollowupDeliveryOrderLimitAndClose(t *testing.T) {
 	}
 	if len(sp.findFollowupDeliveriesLocked(sp.s.receiptMachines())) != 0 {
 		t.Fatal("closed task still projects follow-up deliveries")
+	}
+}
+
+// TestTaskFollowupDeliveryProjectionRace keeps real superSend writes racing
+// with the tasks memory handler's projection read. Run with -race; the
+// projection must only touch shared state while holding sp.mu.
+func TestTaskFollowupDeliveryProjectionRace(t *testing.T) {
+	_, sp, _ := simAgent(t)
+	sp.st.Workers["worker-1"] = &Worker{Name: "worker-1", Thread: mainThread, PaneID: "wA:p1"}
+	startNudgeTask(t, sp, followupTestPath)
+
+	const writers, readers, rounds = 3, 3, 40
+	var wg sync.WaitGroup
+	for range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range rounds {
+				w := nudgeSend(t, sp, `{"to":"worker-1","text":"race nudge `+strings.Repeat("x", i%8+1)+`","task":"`+followupTestPath+`"}`)
+				if w.Code != 202 {
+					t.Errorf("send = %d %s", w.Code, w.Body)
+					return
+				}
+			}
+		}()
+	}
+	for range readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range rounds {
+				w := httptest.NewRecorder()
+				sp.s.superMemory(w, httptest.NewRequest("GET", "/api/super/memory?area=tasks", nil))
+				if w.Code != 200 {
+					t.Errorf("memory = %d %s", w.Code, w.Body)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Every committed nudge must be visible once the race settles.
+	rows := followupDeliveries(sp, followupTestPath)
+	if len(rows) != taskFollowupDeliveryLimit {
+		t.Fatalf("projection after race = %d rows, want %d", len(rows), taskFollowupDeliveryLimit)
 	}
 }
