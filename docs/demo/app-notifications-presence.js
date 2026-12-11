@@ -283,6 +283,12 @@ collieApp.register(function* (shared) {
     // Prefer the shared RFC3339 parser (nanosecond-safe); fall back for sandboxes.
     return globalThis.collieTime?.parseMs?.(raw) || Date.parse(raw) || 0;
   };
+  // Stable in-flight identity for a hydration request. It carries the raw
+  // creation stamp (not a parsed millisecond value) so two generations with
+  // missing/unparseable timestamps cannot collapse onto one key, plus the pane
+  // discriminator — the same identity fields sameWorkerGeneration compares.
+  const workerGenerationKey = (name, w) =>
+    name + "|" + String(w?.created_at ?? "") + "|" + (w?.pane_id ?? "");
   function rememberHydratedWorker(name, full) {
     const prev = hydratedWorkerCache.get(name);
     // A late response for an ended generation must not shadow a fresher one.
@@ -295,14 +301,21 @@ collieApp.register(function* (shared) {
   }
   // hydrateWorker fetches the full record for an ended worker that only
   // exists as a compact-index placeholder, then replaces the placeholder.
-  // Concurrent callers share one request.
+  // Concurrent callers share one request, keyed by the generation that
+  // requested it so a reused name cannot inherit another generation's promise.
   function hydrateWorker(name) {
+    const current = shared.sup.workers.find((w) => w?.name === name);
     const cached = hydratedWorkerCache.get(name);
-    if (cached) return Promise.resolve(cached);
-    const existing = shared.sup.workers.find((w) => w?.name === name);
-    if (existing && !existing.ended_index) return Promise.resolve(existing);
-    if (!workerHydrateInflight.has(name)) {
-      workerHydrateInflight.set(name, (0, shared.api)("/api/super/worker/" + encodeURIComponent(name))
+    if (cached) {
+      // Reuse the cache only while it describes the live generation; a reused
+      // name holds a newer placeholder that must fetch its own detail.
+      if (!current || sameWorkerGeneration(cached, current)) return Promise.resolve(cached);
+      hydratedWorkerCache.delete(name);
+    }
+    if (current && !current.ended_index) return Promise.resolve(current);
+    const inflightKey = workerGenerationKey(name, current);
+    if (!workerHydrateInflight.has(inflightKey)) {
+      workerHydrateInflight.set(inflightKey, (0, shared.api)("/api/super/worker/" + encodeURIComponent(name))
         .then((r) => {
           const full = r.worker;
           if (!full) throw new Error("missing worker " + name);
@@ -325,9 +338,9 @@ collieApp.register(function* (shared) {
           }
           return full;
         })
-        .finally(() => workerHydrateInflight.delete(name)));
+        .finally(() => workerHydrateInflight.delete(inflightKey)));
     }
-    return workerHydrateInflight.get(name);
+    return workerHydrateInflight.get(inflightKey);
   }
   const isWorker = (name) => shared.sup.workers.some((w) => w.name === name && !w.ended);
   const byTopic = () => shared.sup.worker_title !== "name"; // 自动化 → 设置: call workers by their session's title (default)
