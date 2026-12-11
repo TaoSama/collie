@@ -41,6 +41,7 @@ import io.github.taosama.collie.data.activeTasks
 import io.github.taosama.collie.data.statusCounts
 import io.github.taosama.collie.notification.decisionHeadline
 import io.github.taosama.collie.sync.CompanionState
+import io.github.taosama.collie.sync.AutoPickCancelResult
 import io.github.taosama.collie.sync.DELEGATE_REPLY_TEXT
 import io.github.taosama.collie.sync.DecisionResult
 import io.github.taosama.collie.sync.SyncStatus
@@ -63,6 +64,7 @@ internal fun DashboardScreen(
     onDecide: (String, String) -> Unit,
     onReply: suspend (String, String) -> DecisionResult,
     onDelegate: (String) -> Unit,
+    onCancelAutoPick: suspend (String) -> AutoPickCancelResult,
     onMessage: (Int) -> Unit,
 ) {
     val data = state.dashboard
@@ -88,6 +90,7 @@ internal fun DashboardScreen(
     var replyDraft by remember { mutableStateOf("") }
     var replySubmitting by remember { mutableStateOf(false) }
     var replyError by remember { mutableStateOf<Int?>(null) }
+    var autoPickCancelId by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         HomeHeader(state, now, syncing, onSync, { onRoute(Routes.home()) }, onSettings)
@@ -166,6 +169,19 @@ internal fun DashboardScreen(
                                                 DELEGATE_REPLY_TEXT,
                                                 delegated = true,
                                             )
+                                        },
+                                        autoPickCancelling = autoPickCancelId == item.id,
+                                        onCancelAutoPick = {
+                                            if (autoPickCancelId == null) {
+                                                autoPickCancelId = item.id
+                                                sheetScope.launch {
+                                                    try {
+                                                        onCancelAutoPick(item.id).message?.let(onMessage)
+                                                    } finally {
+                                                        autoPickCancelId = null
+                                                    }
+                                                }
+                                            }
                                         },
                                     )
                                 }

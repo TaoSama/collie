@@ -417,6 +417,58 @@ class HubApiTest {
         Unit
     }
 
+    @Test
+    fun cancelAutoPickPostsIdAndExposes409AsHttpError() = runBlocking {
+        val api = fakeHub { request ->
+            when (request.url.encodedPath) {
+                "/api/super/auto-pick/cancel" ->
+                    request.reply(409, """{"ok":false,"error":"already settled"}""")
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        }
+        val error = runBlocking {
+            try {
+                api.cancelAutoPick(credentials, "e7")
+                null
+            } catch (error: HubHttpException) {
+                error
+            }
+        }
+        requireNotNull(error)
+        assertEquals(409, error.status)
+        val recorded = requests.single()
+        assertEquals("POST", recorded.method)
+        assertEquals("/api/super/auto-pick/cancel", recorded.url.encodedPath)
+        assertEquals("e7", JSONObject(recorded.bodyText()).getString("id"))
+    }
+
+    @Test
+    fun autoPickReceiptsOmitAfterOnFirstCallAndPaginate() = runBlocking {
+        val api = fakeHub { request ->
+            when (request.url.encodedPath) {
+                "/api/super/auto-picks" -> when (request.url.queryParameter("after")) {
+                    null -> request.reply(
+                        200,
+                        """{"receipts":[{"id":"e1","choice":"B","cursor":1}],"cursor":1,"has_more":true}""",
+                    )
+                    "1" -> request.reply(
+                        200,
+                        """{"receipts":[{"id":"e2","choice":"A","cursor":2}],"cursor":2,"has_more":false}""",
+                    )
+                    else -> error("Unexpected after=${request.url.queryParameter("after")}")
+                }
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        }
+        val first = api.autoPickReceipts(credentials, null)
+        assertEquals(1L, requireNotNull(first.cursor))
+        val second = api.autoPickReceipts(credentials, 1L)
+        assertEquals(listOf("e2"), second.receipts.map { it.id })
+        assertNull(requests[0].url.queryParameter("after"))
+        assertEquals("1", requests[1].url.queryParameter("after"))
+        assertTrue(requests.all { it.header("Authorization") == "Bearer ${credentials.token}" })
+    }
+
     private fun fakeHub(respond: (Request) -> Response): HubApi = HubApi(
         OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()

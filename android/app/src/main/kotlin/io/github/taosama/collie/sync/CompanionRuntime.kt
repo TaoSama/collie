@@ -63,12 +63,12 @@ internal class PairedSession(val credentials: HubCredentials) {
     val settled = mutableSetOf<String>()
 }
 
-class CompanionRuntime(private val context: Context, internal val api: HubApi = HubApi()) : KeepAliveRuntimeBinding {
+class CompanionRuntime(internal val context: Context, internal val api: HubApi = HubApi()) : KeepAliveRuntimeBinding {
     internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val fetch = HubSnapshotSync(api)
     private val credentials = CredentialStore(context)
     private val cache = SnapshotCache(context)
-    private val auth = Mutex()
+    internal val auth = Mutex()
     internal val lock = Mutex()
     private val firstLoad = CompletableDeferred<Unit>()
     private val mutableState = MutableStateFlow(CompanionState())
@@ -84,6 +84,9 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
     internal val superRead = SharedSuperRead(appScope)
     internal val authRecheck = SessionAuthRecheck(appScope)
     internal var unauthorizedRecheckDelayMillis: Long = SyncPolicy.UNAUTHORIZED_RECHECK_DELAY_MILLIS
+    private val autoPickCursorStore = AutoPickCursorStore(context)
+    internal val autoPickReceipts = AutoPickReceiptSyncer(api, autoPickCursorStore)
+    internal val autoPickReceiptLock = Mutex()
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
     internal val keepAliveRunning = keepAlive.running
@@ -257,6 +260,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
                                 fetch.readDetails(session.credentials, state.value.dashboard) { scheduleAuthRecheck(session) },
                             )
                         }
+                        withTimeoutOrNull(AUTO_PICK_RECEIPT_REFRESH_TIMEOUT_MILLIS) { pollAutoPickReceipts(session) }
                     }
                     true
                 } ?: false
@@ -417,6 +421,7 @@ class CompanionRuntime(private val context: Context, internal val api: HubApi = 
         clearCache()
         work.cancel(session.scope)
         notifications.forgetSession()
+        autoPickCursorStore.clear()
         mutableState.value = CompanionState(message = message, busy = false)
         refreshSurfaces()
         updateKeepAliveService()

@@ -40,6 +40,7 @@ import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.R
 import io.github.taosama.collie.sync.CompanionRuntime
 import io.github.taosama.collie.sync.DELEGATE_REPLY_TEXT
+import io.github.taosama.collie.sync.cancelAutoPick
 import io.github.taosama.collie.update.AppUpdateController
 import kotlinx.coroutines.launch
 
@@ -166,6 +167,7 @@ class MainActivity : ComponentActivity() {
                                                     .message?.let(showMessage)
                                             }
                                         },
+                                        onCancelAutoPick = { id -> runtime.cancelAutoPick(id, scopeKey) },
                                         onMessage = showMessage,
                                     )
                                 }

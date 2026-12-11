@@ -153,12 +153,18 @@ internal suspend fun CompanionRuntime.stayConnected(
                         api.events(session.credentials).collect { event ->
                             hubStreamScope.value = session.scope
                             when (event.type) {
-                                "super" -> applyDecisions(
-                                    session,
-                                    nextVersion(session),
-                                    projectPayload(Feed.SUPER, event.data),
-                                    DecisionSource.STREAM,
-                                )
+                                "super" -> {
+                                    applyDecisions(
+                                        session,
+                                        nextVersion(session),
+                                        projectPayload(Feed.SUPER, event.data),
+                                        DecisionSource.STREAM,
+                                    )
+                                    // Settlement publishes a super frame; fetch the receipt so the
+                                    // Toast follows the authoritative Hub outcome without blocking
+                                    // the event stream.
+                                    kickAutoPickReceiptPoll(session)
+                                }
                                 "state" -> apply(
                                     session,
                                     nextVersion(session),

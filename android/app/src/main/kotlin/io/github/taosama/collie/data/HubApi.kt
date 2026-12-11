@@ -178,6 +178,25 @@ class HubApi internal constructor(
         }
     }
 
+    /**
+     * Cancels a scheduled auto-pick. A 200 confirms cancellation; a 409 means the Hub already
+     * settled the decision and the caller must reconcile from the authoritative snapshot.
+     */
+    internal suspend fun cancelAutoPick(credentials: HubCredentials, id: String) {
+        val reply = post(credentials, "/api/super/auto-pick/cancel", JSONObject().put("id", id))
+        if (!reply.optBoolean("ok", true)) {
+            throw IOException("Hub did not confirm the auto-pick cancellation")
+        }
+    }
+
+    internal suspend fun autoPickReceipts(
+        credentials: HubCredentials,
+        after: Long?,
+    ): AutoPickReceiptPage {
+        val query = if (after == null) emptyMap() else mapOf("after" to after.toString())
+        return parseAutoPickReceiptPage(get(credentials, "/api/super/auto-picks", query))
+    }
+
     suspend fun paneAsk(credentials: HubCredentials, paneId: String): JSONObject {
         if (paneId.isBlank() || paneId == "." || paneId == "..") {
             throw IOException("The Hub returned an invalid pane identifier")

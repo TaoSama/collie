@@ -41,6 +41,7 @@ data class PendingDecision(
     val taskPath: String = "",
     val machineId: String = "",
     val taskTitle: String = "",
+    val autoPick: AutoPick? = null,
 ) {
     val displayTitle: String get() = taskTitle.ifBlank { task }
     val canAcknowledge: Boolean get() = check && options.isEmpty() && !requireChoice

@@ -75,6 +75,14 @@ private fun List<String>.isNativeChoiceList(): Boolean =
 
 enum class DecisionPhase { CHECKING, SUBMITTING }
 
+enum class AutoPickCancelResult(@get:StringRes val message: Int? = null) {
+    CANCELLED,
+    ALREADY_SETTLED,
+    NOT_SCHEDULED,
+    SESSION_CHANGED,
+    UNREACHABLE(R.string.auto_pick_cancel_failed),
+}
+
 enum class DecisionResult(@get:StringRes val message: Int? = null) {
     ACKNOWLEDGED(R.string.decision_acknowledged),
     CHOSEN(R.string.decision_chosen),
