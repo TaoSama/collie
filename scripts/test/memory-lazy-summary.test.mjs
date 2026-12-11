@@ -8,6 +8,15 @@ const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").
 
 function loadModule() {
   const modules = [];
+  // A persistent #auto-body that retains the production delegated listeners, so
+  // tests can drive real toggle events instead of reaching into private flags.
+  const autoBodyListeners = new Map();
+  const autoBody = {
+    innerHTML: "", _memSig: "",
+    addEventListener(type, fn) { autoBodyListeners.set(type, fn); },
+    dispatch(type, event) { autoBodyListeners.get(type)?.(event); },
+    querySelector() { return null; },
+  };
   const shared = {
     ROUTER: "collie",
     KIND_LABEL: { claude: "claude" },
@@ -18,7 +27,9 @@ function loadModule() {
     cardTitle: (_, t) => t,
     sepTime: () => "10:00",
     wechatThreadName: (s) => s,
-    $: () => ({ addEventListener() {}, querySelector: () => null }),
+    $: () => autoBody,
+    _autoBody: autoBody,
+    _autoBodyListeners: autoBodyListeners,
     $$: () => [],
     prefs: { notify: () => false },
     store: { get: (_, d) => d, set() {} },
@@ -53,6 +64,17 @@ function loadModule() {
   for (const m of modules) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(m.next().value));
   for (const m of modules) m.next();
   return shared;
+}
+
+// Drive the production delegated toggle handler for a done-group details node,
+// the same path a real user expand takes, so memDoneKeepOpen is set by the
+// module rather than poked at directly. The closest stub is selector-aware:
+// the done box matches only the mem-done selector, not the lazy-card one.
+function toggleDone(shared, box) {
+  const target = typeof box.closest === "function"
+    ? box
+    : { ...box, closest: (sel) => (String(sel).includes("mem-done") ? box : null) };
+  shared._autoBody.dispatch("toggle", { target });
 }
 
 test("summary-only memory files render slim lazy cards without bodies", () => {
@@ -188,10 +210,10 @@ test("the done group re-arms and reloads when the summary done signature changes
   assert.match(src, /function resetDoneLatch\(\) \{/);
   assert.match(src, /memDoneLoaded = false;\s*memDoneSig = null;\s*memDoneGen\+\+;\s*memDoneInflight = null;/);
   assert.match(src, /rearmDoneIfChanged[\s\S]*?resetDoneLatch\(\)/);
-  // redrawMemBody re-fetches an expanded done group after a re-arm instead of
-  // leaving it frozen on the first full=1 snapshot.
-  assert.match(src, /const doneWasOpen = !!body\.querySelector\("details\.mem-done"\)\?\.open/);
-  assert.match(src, /if \(doneWasOpen && !memDoneLoaded && r\.done_count\) void ensureDoneFiles\(\)/);
+  // redrawMemBody keeps an expanded done group across the redraw: a re-armed
+  // placeholder refetches, an already loaded group is reopened directly.
+  assert.match(src, /const doneWasOpen = onMemoryTab && \(memDoneKeepOpen \|\| !!body\.querySelector\("details\.mem-done"\)\?\.open\)/);
+  assert.match(src, /if \(!memDoneLoaded\) void ensureDoneFiles\(\);/);
   // A successful load records the same signature shape the summary poll uses.
   assert.match(src, /memDoneSig = doneSigOf\(full\);/);
   assert.doesNotMatch(src, /doneSigOf\(full\) \|\|/, "doneSigOf already falls back to the count shape");
@@ -217,11 +239,12 @@ test("a same-count swap visible only through done_sig re-arms the done group", a
       dreams: [],
     });
   };
-  const body = { innerHTML: "", _memSig: "", addEventListener() {}, querySelector: () => ({ open: true }) };
-  shared.$ = () => body;
+  const box = { open: true, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
 
   shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
-  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  toggleDone(shared, box); // user expand: sets the intent and starts the first full=1
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1);
 
   // Same count, different digest: the swap must re-arm and trigger a refetch.
@@ -247,17 +270,13 @@ test("a late full=1 response cannot overwrite another auto tab the user opened",
     return Promise.resolve({});
   };
   const timersMarkup = "<div>New Timer</div>";
-  const body = {
-    innerHTML: timersMarkup,
-    _memSig: "",
-    addEventListener() {},
-    querySelector: () => ({ open: true }), // the done group stays expanded
-  };
-  shared.$ = () => body;
+  const box = { open: true, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
+  shared._autoBody.innerHTML = timersMarkup;
 
   // The memory tab starts a full=1 load for the expanded done group.
   shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
-  const pending = shared.reloadOpenDoneGroup(shared.autoData.memory);
+  toggleDone(shared, box);
   assert.equal(shared.shownAutoTab(), "memory");
 
   // The user switches to timers while the response is still in flight.
@@ -270,10 +289,10 @@ test("a late full=1 response cannot overwrite another auto tab the user opened",
     ],
     dreams: [],
   });
-  await pending;
+  await new Promise((r) => setTimeout(r, 0));
 
   // The late response must not touch #auto-body while timers owns it.
-  assert.equal(body.innerHTML, timersMarkup, "late memory response does not overwrite the timers tab");
+  assert.equal(shared._autoBody.innerHTML, timersMarkup, "late memory response does not overwrite the timers tab");
   // The fresh data is still reconciled, so returning to memory renders it.
   assert.equal(shared.autoData.memory.done_sig, "digest-b");
   shared.shownAutoTab = () => "memory";
@@ -325,18 +344,14 @@ test("production poll re-arms and refetches the done group when done_count chang
       dreams: [],
     });
   };
-  const body = {
-    innerHTML: "",
-    _memSig: "",
-    addEventListener() {},
-    querySelector() { return { open: true }; }, // expanded details.mem-done
-  };
-  shared.$ = () => body;
+  const box = { open: true, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
 
-  // Initial summary and first load driven through the same expanded-group
-  // entry the production poll uses (latch starts unloaded + details open).
+  // Initial summary and first load driven through the real expand entry
+  // (latch starts unloaded + the user expands the group).
   shared.autoData.memory = { dir: "/router", done_count: 1, files: [], dreams: [] };
-  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  toggleDone(shared, box);
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1, "first expansion issues one full=1");
   assert.equal(shared.autoData.memory.done_count, 1);
 
@@ -368,9 +383,213 @@ test("drawAuto wires the done re-arm/reload hooks into the real poll render path
   assert.match(views, /shared\.reloadOpenDoneGroup\)\?\.\(r\)/);
 });
 
-test("redrawMemBody refuses to write while another auto tab owns #auto-body", () => {
+test("redrawMemBody gates only the DOM write, not the cache/park invalidation", () => {
   const src = readWeb("app-memory-events-timers.js");
-  // A late full=1 response resolves outside any request ordering guarantee, so
-  // the DOM write must be gated on the memory tab still being shown.
-  assert.match(src, /if \(\(0, shared\.shownAutoTab\)\(\) !== "memory"\) return;/);
+  // A late lazy-body/full=1 response resolves outside any request ordering
+  // guarantee. The invalidation must run on every tab so a parked memory node
+  // cannot be restored with a stale "loading" placeholder; only the DOM write
+  // is gated on the memory tab still being shown.
+  assert.match(src, /const onMemoryTab = \(0, shared\.shownAutoTab\)\(\) === "memory";/);
+  assert.match(src, /memDrawn = \{ sig: "", html: "" \};\s*shared\.memParked = null;\s*if \(!onMemoryTab\) return;/);
+});
+
+// A lazy card (single summary-only file or a dream journal) loads its body
+// through ensureLazyMemCard -> fetchMemFile -> redrawMemBody. When that request
+// resolves after the user switched to another auto tab, the response must
+// still invalidate the render cache and any parked nodes, without touching the
+// other tab's DOM; returning to memory then rebuilds from the cached body.
+async function lazyCardCrossTabCase({ path, summary, responseFile }) {
+  const shared = loadModule();
+  let resolveFile;
+  shared.api = (reqPath) => {
+    if (reqPath.includes("?file=")) {
+      return new Promise((resolve) => { resolveFile = () => resolve({ file: responseFile }); });
+    }
+    return Promise.resolve({});
+  };
+  const card = {
+    dataset: { path, lazy: "1" }, open: false,
+    querySelector: () => ({ textContent: "" }),
+    scrollIntoView() {},
+  };
+  const timersMarkup = "<div>New Timer</div>";
+  const body = {
+    innerHTML: "lazy-placeholder", _memSig: "sig-1",
+    addEventListener() {},
+    querySelector(sel) {
+      if (typeof sel === "string" && sel.includes(path)) return card;
+      return null;
+    },
+  };
+  shared.$ = () => body;
+  shared.autoData.memory = { dir: "/router", done_count: 0, ...summary, dreams: summary.dreams || [] };
+  // openAuto would park these nodes before rendering another tab.
+  shared.memParked = { sig: "sig-1", nodes: [{ stale: true }] };
+
+  const pending = shared.ensureMemPath(path);
+  assert.equal(shared.shownAutoTab(), "memory");
+  shared.shownAutoTab = () => "timers";
+  body.innerHTML = timersMarkup;
+  resolveFile();
+  await pending;
+
+  assert.equal(shared.memParked, null, "off-tab resolution drops the parked memory nodes");
+  assert.equal(body.innerHTML, timersMarkup, "the other tab's DOM is not overwritten");
+  // Back on memory, the rebuild hydrates the card from the cached full body.
+  shared.shownAutoTab = () => "memory";
+  const rebuilt = shared.memHTML(shared.autoData.memory, "sig-2");
+  assert.match(rebuilt, new RegExp(responseFile.text));
+  const lazyCard = rebuilt.match(new RegExp(`<details[^>]*data-path="${path.replace(/[/.]/g, (c) => c === "/" ? "\\/" : "\\.")}"[^>]*>`))?.[0] || "";
+  assert.doesNotMatch(lazyCard, /data-lazy="1"/, "the hydrated card no longer renders as a lazy placeholder");
+}
+
+test("a lazy single-file body resolving on another tab rebuilds on return", async () => {
+  const mod = "2026-12-11T01:00:00Z";
+  await lazyCardCrossTabCase({
+    path: "notes/meeting.md",
+    summary: {
+      files: [{ name: "notes/meeting.md", title: "meeting.md", preview: "Preview", summary_only: true, mod, size: 42 }],
+      dreams: [],
+    },
+    responseFile: { name: "notes/meeting.md", text: "FULL-MEETING-BODY", mod, size: 42 },
+  });
+});
+
+test("a lazy dream journal body resolving on another tab rebuilds on return", async () => {
+  const mod = "2026-12-11T02:00:00Z";
+  await lazyCardCrossTabCase({
+    path: "dreams/2026-11-18.md",
+    summary: {
+      files: [],
+      dreams: [{ name: "2026-11-18.md", title: "journal", preview: "Preview", summary_only: true, mod, size: 31 }],
+    },
+    responseFile: { name: "2026-11-18.md", text: "FULL-DREAM-BODY", mod, size: 31 },
+  });
+});
+
+test("the done group keeps its expanded intent across a tab switch", async () => {
+  const shared = loadModule();
+  const fullCalls = [];
+  shared.api = (path) => {
+    fullCalls.push(path);
+    return Promise.resolve({
+      done_count: 1, done_sig: "digest-a",
+      files: [{ name: "tasks/done/old.md", text: "old body", mod: "2026-12-11T01:00:00Z", size: 8 }],
+      dreams: [],
+    });
+  };
+  // The user expands the group, completing one full=1 load through the toggle.
+  const box = { open: true, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+  toggleDone(shared, box);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1);
+
+  // A fresh mount after the tab round-trip renders the group collapsed again.
+  box.open = false;
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(box.open, true, "the already loaded group reopens from the tracked expand intent");
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1, "reopening an loaded group issues no new request");
+});
+
+test("a failed done load drops the expand intent so polls do not retry full=1", async () => {
+  const shared = loadModule();
+  const calls = [];
+  shared.api = (path) => {
+    calls.push(path);
+    return Promise.reject(new Error("network down"));
+  };
+  // The details node stays mounted and open across the failure, mirroring the
+  // production no-arg poll path (ensureDoneFiles receives no doneEl, so the
+  // failure cannot close it through the argument).
+  const box = { open: true, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+
+  toggleDone(shared, box);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 1, "the first expansion attempts one full=1");
+  // The failure handler closes the mounted node even without a doneEl argument.
+  assert.equal(box.open, false, "the failed group is closed on the mounted node");
+
+  // Simulate a poll that restores the details open attribute from the previous
+  // DOM, as drawAuto's open-state restore does. The intent flag must still win:
+  // reload closes it again and issues no new full=1.
+  box.open = true;
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(box.open, false, "the failed group stays collapsed across poll rebuilds");
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 1, "no retry without an explicit reopen");
+});
+
+test("a user reopen after a failure retries the done load exactly once", async () => {
+  const shared = loadModule();
+  let fail = true;
+  const calls = [];
+  shared.api = (path) => {
+    calls.push(path);
+    if (fail) return Promise.reject(new Error("network down"));
+    return Promise.resolve({
+      done_count: 1, done_sig: "digest-a",
+      files: [{ name: "tasks/done/old.md", text: "body", mod: "2026-12-11T01:00:00Z", size: 8 }],
+      dreams: [],
+    });
+  };
+  const box = { open: false, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+
+  // First user expand through the real toggle handler fails and collapses.
+  box.open = true;
+  toggleDone(shared, box);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 1);
+  assert.equal(box.open, false, "failure collapses the group and clears the intent");
+
+  // A poll reload while collapsed must not retry.
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 1);
+
+  // A second real user expand re-arms the intent and retries once.
+  fail = false;
+  box.open = true;
+  toggleDone(shared, box);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 2, "the explicit reopen retries once");
+});
+
+test("the done toggle selector cannot match the timers Ended group", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // Both completed-task branches carry this group path; the timers Ended group
+  // reuses the mem-done class with data-ended-timers and must be excluded.
+  assert.match(src, /e\.target\.closest\?\.\('details\.mem-done\[data-path="tasks\/done\/"\]'\)/);
+  assert.match(src, /\(0, shared\.\$\)\('#auto-body details\.mem-done\[data-path="tasks\/done\/"\]'\)/);
+  assert.doesNotMatch(src, /closest\?\.\("details\.mem-done"\)/);
+});
+
+test("a timers Ended-group toggle never touches the memory done intent", async () => {
+  const shared = loadModule();
+  const calls = [];
+  shared.api = (path) => { calls.push(path); return Promise.resolve({}); };
+  // The timers Ended details reuses the mem-done class but carries
+  // data-ended-timers and no tasks/done data-path, so its closest must miss the
+  // memory selector.
+  const timersEnded = {
+    open: true,
+    // A timer group element matches neither the memory lazy-card selector nor
+    // the scoped memory done-group selector (it has no tasks/done data-path).
+    closest: () => null,
+  };
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+  shared._autoBody.dispatch("toggle", { target: timersEnded });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 0, "timer toggles issue no memory full=1");
+
+  // The memory group stays collapsed: a subsequent reload does not fetch or open.
+  const box = { open: false, hasAttribute: () => true, querySelector: () => ({ textContent: "" }) };
+  shared._autoBody.querySelector = (sel) => (typeof sel === "string" && sel.includes("mem-done") ? box : null);
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(box.open, false, "the memory done group is not opened by a timer toggle");
+  assert.equal(calls.filter((p) => p.includes("full=1")).length, 0);
 });

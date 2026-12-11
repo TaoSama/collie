@@ -118,6 +118,10 @@ collieApp.register(function* (shared) {
   let memDoneFiles = [];
   let memDoneLoaded = false;
   let memDoneInflight = null;
+  // The completed-task group's expanded intent. The details node is rebuilt on
+  // every render (and parked across tab switches), so its open state cannot
+  // survive without an explicit flag; toggling the group updates it.
+  let memDoneKeepOpen = false;
   // Done signature reconciled by the last successful full load, and the
   // generation of that load. A summary whose done signature no longer matches
   // re-arms the latch so externally archived/deleted tasks are fetched again;
@@ -212,12 +216,8 @@ collieApp.register(function* (shared) {
     const body = (0, shared.$)("#auto-body");
     const r = shared.autoData.memory;
     if (!body || !r) return;
-    // A full=1 response can resolve after the user switched to another auto
-    // tab. Only the memory tab owns #auto-body, so a late response must not
-    // overwrite timers/inbox content; the fresh state still lands in
-    // autoData and renders when the memory tab is opened again.
-    if ((0, shared.shownAutoTab)() !== "memory") return;
-    const doneWasOpen = !!body.querySelector("details.mem-done")?.open;
+    const onMemoryTab = (0, shared.shownAutoTab)() === "memory";
+    const doneWasOpen = onMemoryTab && (memDoneKeepOpen || !!body.querySelector("details.mem-done")?.open);
     rearmDoneIfChanged(r);
     const liveFiles = [
       ...(r.files || []),
@@ -225,13 +225,26 @@ collieApp.register(function* (shared) {
       ...memDoneFiles,
     ];
     pruneMemTextCache(liveFiles);
+    // The cached HTML and any nodes parked for a tab switch predate this state:
+    // a lazy card body or a full=1 response can resolve while another auto tab
+    // is shown. Invalidate them regardless of the active tab so the next memory
+    // mount rebuilds from memFullTexts instead of restoring a "loading"
+    // placeholder; only the DOM write itself is gated on the memory tab.
     memDrawn = { sig: "", html: "" };
+    shared.memParked = null;
+    if (!onMemoryTab) return;
     const sig = memSig(r);
     body._memSig = sig;
     body.innerHTML = (0, shared.memHTML)(r, sig);
-    // Keep an expanded done group live: after re-arm the placeholder renders,
-    // so re-fetch through the single-flight loader and let it re-open.
-    if (doneWasOpen && !memDoneLoaded && r.done_count) void ensureDoneFiles();
+    // Keep an expanded done group live across the redraw: re-fetch a re-armed
+    // placeholder, or reopen an already loaded group.
+    if (doneWasOpen && r.done_count) {
+      if (!memDoneLoaded) void ensureDoneFiles();
+      else {
+        const reopened = body.querySelector('details.mem-done[data-path="tasks/done/"]');
+        if (reopened) reopened.open = true;
+      }
+    }
   };
 
   // Production poll hook (drawAuto → memHTML), called before the memory HTML is
@@ -240,15 +253,24 @@ collieApp.register(function* (shared) {
   function rearmDoneGroup(r) {
     return rearmDoneIfChanged(r);
   }
-  // Production poll hook, called after the poll renderer replaced the DOM. If
-  // the done group is still expanded and its latch was re-armed, reload it
-  // through the single-flight loader; a collapsed group loads on next expand.
+  // Production poll hook, called after the poll renderer replaced the DOM. The
+  // expand-intent flag (not the rebuilt node's open attribute) is the source of
+  // truth: a failed load clears the flag, and a poll that reopens the details
+  // while restoring open states must not turn that into another full=1. An
+  // already loaded group is simply reopened so the intent survives a tab
+  // switch even though the details node was rebuilt.
   function reloadOpenDoneGroup(r) {
-    if (!r?.done_count || memDoneLoaded) return Promise.resolve();
     const body = (0, shared.$)("#auto-body");
+    const box = body?.querySelector('details.mem-done[data-path="tasks/done/"]');
+    if (!memDoneKeepOpen) {
+      if (box?.open) box.open = false; // honor a failure/collapse across a rebuild
+      return Promise.resolve();
+    }
+    if (box && !box.open) box.open = true;
+    if (!r?.done_count || memDoneLoaded) return Promise.resolve();
     // Return the loader promise so callers/tests can await it; drawAuto invokes
     // it without awaiting, so production remains fire-and-forget.
-    return body?.querySelector("details.mem-done")?.open ? ensureDoneFiles() : Promise.resolve();
+    return ensureDoneFiles();
   }
 
   // Memory full-text search served from the hub's FTS5 index. Remote hits are
@@ -432,8 +454,17 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#auto-body").addEventListener("toggle", (e) => {
     const lazyCard = e.target.closest?.("details[data-lazy]");
     if (lazyCard?.open) void ensureLazyMemCard(lazyCard);
-    const doneBox = e.target.closest?.("details[data-done-lazy]");
-    if (doneBox?.open) void ensureDoneFiles(doneBox);
+    // Scope by the group data-path: the timers tab's "Ended" details reuses the
+    // mem-done class (with data-ended-timers), and this listener is delegated
+    // on the persistent #auto-body, so an unscoped selector would let timer
+    // toggles overwrite the memory group's expand intent.
+    const doneBox = e.target.closest?.('details.mem-done[data-path="tasks/done/"]');
+    if (doneBox) {
+      // Track the expand intent independently of the node, which is rebuilt on
+      // every redraw and parked while another auto tab is shown.
+      memDoneKeepOpen = !!doneBox.open;
+      if (doneBox.open && doneBox.hasAttribute("data-done-lazy")) void ensureDoneFiles(doneBox);
+    }
   });
   // Deep links (#/auto/memory?file=) land before the lazy body exists; load the
   // done group or the single file first, then let the normal reveal focus it.
@@ -441,8 +472,9 @@ collieApp.register(function* (shared) {
     if (!path) return;
     const body = (0, shared.$)("#auto-body");
     if (path.startsWith("tasks/done/") && !memDoneLoaded) {
-      const doneEl = body.querySelector("details[data-done-lazy]") || body.querySelector("details.mem-done");
+      const doneEl = body.querySelector('details.mem-done[data-path="tasks/done/"]');
       if (doneEl) {
+        memDoneKeepOpen = true;
         doneEl.open = true;
         await ensureDoneFiles(doneEl);
       }
@@ -509,11 +541,18 @@ collieApp.register(function* (shared) {
         memDoneSig = doneSigOf(full);
         memDoneLoaded = true;
         redrawMemBody();
-        const reopened = (0, shared.$)("#auto-body details.mem-done");
-        if (reopened) reopened.open = true;
+        const reopened = (0, shared.$)('#auto-body details.mem-done[data-path="tasks/done/"]');
+        if (reopened) { memDoneKeepOpen = true; reopened.open = true; }
       } catch (err) {
         if (gen !== memDoneGen) return;
+        // Drop the expand intent on failure: otherwise a poll that restores the
+        // details open state would issue another heavy full=1 without any user
+        // action. Require an explicit reopen to retry. The no-arg poll path has
+        // no doneEl, so also close whatever group node is mounted.
+        memDoneKeepOpen = false;
         if (doneEl) doneEl.open = false;
+        const mounted = (0, shared.$)('#auto-body details.mem-done[data-path="tasks/done/"]');
+        if (mounted && mounted.open) mounted.open = false;
         if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
         (0, shared.toast)(err.message, "attn");
       } finally {
