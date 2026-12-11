@@ -321,3 +321,16 @@ test("shared RFC 3339 comparator handles offsets, sub-ms precision, short fracti
   ], []);
   assert.deepEqual(Array.from(T.activeTopics(topics), (t) => t.name), ["a", "z", "zero"]);
 });
+
+test("recurring topics share one section across states, sorted by latest conversation", () => {
+  const topics = T.buildTopics([
+    { name: "设备巡检", state: "doing", scheduled: true, last_chat_at: "2026-12-10T09:00:00Z" },
+    { name: "发布检查", state: "pending" },
+    { name: "每日简报", state: "done", scheduled: true, last_chat_at: "2026-12-11T09:00:00Z" },
+    { name: "已结束的话题", state: "done" },
+  ], []);
+  const html = T.topicsTabHTML(topics, {}, esc);
+  assert.match(html, /进行中[\s\S]*data-ptx-filter="发布检查"[\s\S]*周期任务[\s\S]*data-pt-open="每日简报"[\s\S]*data-pt-open="设备巡检"[\s\S]*已完成[\s\S]*data-pt-open="已结束的话题"/);
+  assert.equal(html.match(/data-pt-open="设备巡检"/g).length, 1);
+  assert.equal(html.match(/data-pt-open="每日简报"/g).length, 1);
+});

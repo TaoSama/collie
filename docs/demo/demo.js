@@ -220,6 +220,9 @@
     { id: "e75", role: "collie", thread: "chat:main", text: "已经改好合入了：首屏大图保留高优先级，折叠区下方的商品卡片全部加上 `loading=\"lazy\"`，首屏体积少了约 30%。", at: ago(60 * 25.4) },
     { id: "e80", role: "user", thread: "chat:main", text: "明天早上提醒我看一下 v1.4 的发布清单。", at: ago(60 * 18) },
     { id: "e81", role: "collie", thread: "chat:main", text: "好，明早 09:00 提醒你。", at: ago(60 * 18) },
+    { id: "e91", role: "collie", thread: "chat:main", text: "上一期简报：构建、发布和告警均已核对。", at: ago(60 * 28) },
+    { id: "e92", role: "collie", thread: "chat:main", text: "本期简报：发布正常，已归档 3 条低优先级告警。", at: ago(60 * 4) },
+    { id: "e93", role: "collie", thread: "chat:main", text: "巡检完成：3 台设备在线，备份与队列正常。", at: ago(60 * 8) },
   ];
   const entries = [
     entry("user", "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。\n\n附件：\n/home/alex/.collie/uploads/20261119/a1b2c3-ci-failure.png\n/home/alex/.collie/uploads/20261119/d4e5f6-query-plan.png", { at: ago(15) }),
@@ -239,6 +242,8 @@
     "首页性能优化": { color: 2, state: "doing", ids: ["e74", "e75", "e105", "e106"] },
     "优惠券校验": { color: 3, state: "done", ids: ["e62", "e63", "e64"] },
     "缓存配置与压测": { color: 4, state: "done", ids: ["e68", "e69"] },
+    "每日简报": { color: 5, state: "done", scheduled: true, ids: ["e91", "e92"] },
+    "设备巡检": { color: 6, state: "done", scheduled: true, ids: ["e93"] },
   };
   const allDemoEntries = [...earlierEntries, ...entries];
   for (const [name, meta] of Object.entries(topicMeta)) {
@@ -246,7 +251,7 @@
   }
   const demoTopics = Object.entries(topicMeta).map(([name, meta]) => {
     const rows = allDemoEntries.filter((e) => e.topic === name);
-    return { name, color: meta.color, state: meta.state, count: rows.length, latest: rows.at(-1)?.at };
+    return { name, color: meta.color, state: meta.state, scheduled: meta.scheduled, count: rows.length, latest: rows.at(-1)?.at };
   });
   for (const e of entries) {
     if (e.role === "user") e.receipt = delivered(e.at, "macbook", "w1:p1");

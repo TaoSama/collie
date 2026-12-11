@@ -310,8 +310,9 @@
     .sort((a, b) => (a.state === "pending" ? 0 : 1) - (b.state === "pending" ? 0 : 1)
       || compareExactTime(topicTimeStr(b), topicTimeStr(a))
       || compareTopicName(a, b));
-  const doneTopics = (topics) => [...topics.values()].filter((t) => t.state === "done")
-    .sort((a, b) => compareExactTime(topicTimeStr(b), topicTimeStr(a)) || compareTopicName(a, b));
+  const newestTopicFirst = (a, b) => compareExactTime(topicTimeStr(b), topicTimeStr(a)) || compareTopicName(a, b);
+  const doneTopics = (topics) => [...topics.values()].filter((t) => t.state === "done").sort(newestTopicFirst);
+  const newestEntryFirst = (a, b) => compareExactTime(b.at, a.at);
   const summary = (e) => String(e?.text || "").replace(/\*\*|`/g, "").split("\n")[0].slice(0, SUMMARY_MAX);
 
   // Markup. esc escapes text for HTML.
@@ -371,8 +372,10 @@
   // dashed borders when nothing is active; the full list folds under 话题 N.
   const icon = (name) => window.collieIcons.svg(name);
   function topicListHTML(topics, { filter = "", formatTime = null, nowMs = null } = {}, esc) {
-    const act = activeTopics(topics), hist = doneTopics(topics);
-    if (!act.length && !hist.length) return "";
+    if (!topics.size) return "";
+    const act = activeTopics(topics).filter((t) => !t.scheduled);
+    const hist = doneTopics(topics).filter((t) => !t.scheduled);
+    const scheduled = [...topics.values()].filter((t) => t.scheduled).sort(newestTopicFirst);
     const fmtTime = typeof formatTime === "function" ? formatTime : defaultDoneTime;
     const statusPill = (t) => {
       if (t.state === "pending") {
@@ -398,7 +401,7 @@
         }
         return pill;
       }
-      const at = t.done_at || "";
+      const at = (t.scheduled ? topicTimeStr(t) : t.done_at) || "";
       if (!validTime(at)) return "";
       const label = fmtTime(at);
       return label ? `<time class="tp-time pt-row-time" datetime="${esc(at)}">${esc(label)}</time>` : "";
@@ -419,7 +422,9 @@
       } else if (t.state !== "done") {
         act = `<button type="button" class="pt-row-act" data-pt-close="${esc(t.name)}" title="${esc(tx("topic.markDone", "标记已完成"))}" aria-label="${esc(tx("topic.markDoneAria", "标记已完成 {name}", { name: t.name }))}"><span class="ico" aria-hidden="true">${icon("circle-check")}</span></button>`;
       }
-      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${t.state === "done" ? "data-pt-open" : "data-ptx-filter"}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span><span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span></span>${tail}</button>${act}</div>`;
+      const action = t.scheduled || t.state === "done" ? "data-pt-open" : "data-ptx-filter";
+      const preview = t.scheduled ? "" : `<span class="pt-row-sub">${esc(summary(t.latestChatEntry || t.latestEntry))}</span>`;
+      return `<div class="pt-row-wrap"><button type="button" class="pt-row${isCur ? " is-active" : ""}" ${action}="${esc(t.name)}">${dot(t)}<span class="pt-row-main"><span class="pt-row-title" title="${esc(t.name)}">${esc(t.name)}</span>${preview}</span>${tail}</button>${act}</div>`;
     };
     const waitCount = act.filter((x) => x.state === "pending").length;
     const workCount = act.filter((x) => x.state === "doing").length;
@@ -429,7 +434,7 @@
     const activeTally = tallyParts.length ? `<span class="ptx-bar-tally">${tallyParts.join("")}</span>` : "";
     const sec = (label, list, tally = "") => list.length ? `<div class="ptx-bar-sec"><div class="ptx-bar-sh"><span>${esc(label)}</span><small>${list.length}</small>${tally}</div>${list.map(row).join("")}</div>` : "";
     const allTop = filter ? `<div class="pt-row-all"><button type="button" class="pt-row" data-ptx-filter=""><span class="pt-row-main"><span class="pt-row-title">${esc(tx("topic.allChats", "全部对话"))}</span><span class="pt-row-sub">${esc(tx("topic.allChatsSub", "显示主聊天里的全部消息与话题色卡"))}</span></span><span class="pt-cue">${esc(tx("topic.backToAll", "返回全量"))}</span></button></div>` : "";
-    return `${allTop}${sec(tx("task.tabActive", "进行中"), act, activeTally)}${sec(STATE_LABEL.done, hist)}`;
+    return `${allTop}${sec(tx("task.tabActive", "进行中"), act, activeTally)}${sec(tx("topic.scheduled", "周期任务"), scheduled)}${sec(STATE_LABEL.done, hist)}`;
   }
   function topicsTabHTML(topics, opts, esc) {
     const body = topicListHTML(topics, opts, esc);
@@ -476,12 +481,20 @@
   function topicMetaHTML(t, n, okr, esc) {
     const goal = okr?.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);
     const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
-    return `<div class="pt-run-meta">${cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${esc(tx("topic.countItems", "{n} 条", { n }))}${link}</div>`;
+    const status = t.scheduled && t.state === "done" ? "" : `${cue(t)} · `;
+    const worker = t.worker ? `<span class="mono">${esc(t.worker)}</span> · ` : "";
+    return `<div class="pt-run-meta">${status}${worker}${esc(tx("topic.countItems", "{n} 条", { n }))}${link}</div>`;
   }
-  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML, pinIds, replyOpts, workerLinks, receiptHTML, allEntries }) {
-    let html = "", prevId = "";
+  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML, pinIds, replyOpts, workerLinks, receiptHTML, allEntries, showDates }) {
+    let html = "", prevId = "", day = "";
     const optList = allEntries || entries || [];
     for (const e of entries || []) {
+      const at = showDates && validTime(e.at);
+      if (at && at.toDateString() !== day) {
+        day = at.toDateString();
+        const lang = globalThis.CollieI18n?.isEn?.() ? "en" : "zh-CN";
+        html += `<time class="pt-run-date" datetime="${esc(e.at)}">${esc(at.toLocaleDateString(lang, { dateStyle: "medium" }))}</time>`;
+      }
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
         const recovery = globalThis.collieRouterRecovery;
@@ -510,5 +523,5 @@
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
   }
 
-  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, chatQuoteEntryIDs, effectiveTopics, buildTopics, activeTopics, doneTopics, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
+  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, chatQuoteEntryIDs, effectiveTopics, buildTopics, activeTopics, doneTopics, newestEntryFirst, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
 })();
