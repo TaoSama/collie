@@ -15,10 +15,8 @@
 
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
-import { pathToFileURL } from "node:url";
-import path from "node:path";
 
-import { collectReleaseEntries, dedupeTopics } from "./release-notes.mjs";
+import { collectReleaseEntries, dedupeTopics, isMainEntry } from "./release-notes.mjs";
 
 const SKIP_SCAN_ENV = "COLLIE_RELEASE_COPY_SKIP_SCAN";
 
@@ -463,10 +461,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
 }
 
-const invokedEntry = process.argv[1]
-  ? pathToFileURL(path.resolve(process.argv[1])).href
-  : "";
-if (invokedEntry === import.meta.url) {
+if (isMainEntry(process.argv[1], import.meta.url)) {
   main().then(
     (code) => {
       process.exitCode = code;

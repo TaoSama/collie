@@ -482,7 +482,15 @@ copy_generator=$notes_dir/release-copy.mjs
 [ -f "$notes_generator" ] || fail "release notes generator is missing: $notes_generator"
 [ -f "$copy_generator" ] || fail "release copy generator is missing: $copy_generator"
 git fetch origin --tags --quiet || fail 'failed to synchronize release tags from origin'
+# A shallow clone truncates the previous..revision range: the generators would
+# see only the tip commit (often a merge subject with no feat/fix entries) and
+# silently publish install-only notes. Complete the history before resolving
+# the range, and refuse if the previous tag cannot be reached from HEAD.
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+  git fetch origin --unshallow --tags --quiet || fail 'shallow clone could not be completed; run git fetch --unshallow before releasing'
+fi
 previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
+git merge-base --is-ancestor "$previous_tag" "$revision" || fail "previous release tag $previous_tag is not an ancestor of $revision; complete the clone history before releasing"
 summary=$(node "$copy_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate bilingual release copy for $previous_tag..$revision"
 if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
 

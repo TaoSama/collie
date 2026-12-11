@@ -205,5 +205,5 @@ for arg in "$@"; do printf '%s\\0' "$arg" >> "$log"; done
     PATH: `${bin}:${process.env.PATH}`,
     COLLIE_RELEASE_CLAUDE_BIN: claudeBin,
   };
-  return { repo, env, ghLog, version, revision };
+  return { root, repo, origin, bin, env, ghLog, version, revision };
 }

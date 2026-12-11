@@ -11,9 +11,9 @@
 // other types (chore, perf, docs, ...) and merge commits are ignored.
 
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { parseArgs } from "node:util";
-import { pathToFileURL } from "node:url";
-import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const DATE_TAG_RE = /^v(\d{4})\.(\d{2})(\d{2})\.(\d+)$/;
 
@@ -252,10 +252,19 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
 }
 
-const invokedEntry = process.argv[1]
-  ? pathToFileURL(path.resolve(process.argv[1])).href
-  : "";
-if (invokedEntry === import.meta.url) {
+// Compare real paths so symlinked entries still work: macOS resolves /tmp to
+// /private/tmp, and a literal path-to-URL comparison would miss that and the
+// CLI would exit without running main().
+export function isMainEntry(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainEntry()) {
   main().then(
     (code) => {
       process.exitCode = code;
