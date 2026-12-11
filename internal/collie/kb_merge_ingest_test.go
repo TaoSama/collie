@@ -51,13 +51,6 @@ func TestKBMergedConversationIngestsIntoPrimary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A merge written before merged_id existed is restored from its manifest.
-	if _, err := sp.db.Exec(`UPDATE kb_merges SET merged_id='' WHERE merge_id=?`, mergeID); err != nil {
-		t.Fatal(err)
-	}
-	if err := sp.backfillKBMergeForwardEdges(); err != nil {
-		t.Fatal(err)
-	}
 
 	after := kbEvent{Source: evB.Source, Ref: evB.Ref, MsgID: "m2", ChatKind: "dm", Text: "merged-after-merge"}
 	ingestKBMergeEvents(t, in, after)
@@ -115,11 +108,6 @@ func TestKBChainedMergeIngestsIntoCurrentPrimary(t *testing.T) {
 	}
 	if _, err := sp.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
 		t.Fatal(err)
-	}
-	for _, pair := range [][2]string{{objects[1].ID, objects[0].ID}, {objects[2].ID, objects[1].ID}} {
-		if _, err := sp.mergeObjects(pair[0], pair[1], kbKindChat); err == nil {
-			t.Fatalf("merge %s <- %s must reject a trashed endpoint", pair[0], pair[1])
-		}
 	}
 	if _, err := sp.mergeObjects(objects[2].ID, objects[0].ID, kbKindChat); err != nil {
 		t.Fatal(err)

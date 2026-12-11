@@ -295,39 +295,6 @@ func joinStrings(in []string, sep string) string {
 	return out
 }
 
-// backfillKBMergeForwardEdges restores queryable edges for merges recorded
-// before merged_id became part of the schema.
-func (sp *Super) backfillKBMergeForwardEdges() error {
-	rows, err := sp.db.Query(`SELECT merge_id,manifest_path FROM kb_merges WHERE split=0 AND merged_id=''`)
-	if err != nil {
-		return err
-	}
-	type mergeRow struct{ id, manifestPath string }
-	var merges []mergeRow
-	for rows.Next() {
-		var m mergeRow
-		if err := rows.Scan(&m.id, &m.manifestPath); err != nil {
-			rows.Close()
-			return err
-		}
-		merges = append(merges, m)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, m := range merges {
-		var manifest kbMergeManifest
-		if err := sp.kb.store.readJSON(m.manifestPath, &manifest); err != nil {
-			return err
-		}
-		if _, err := sp.db.Exec(`UPDATE kb_merges SET merged_id=? WHERE merge_id=?`, manifest.Merged, m.id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // mergeObjects folds the merged object into the primary, recording a manifest
 // so the move can later be reversed exactly. A merged object is trashed, not
 // deleted.
@@ -347,9 +314,6 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	merged, err := store.get(mergedID)
 	if err != nil {
 		return "", err
-	}
-	if primary.Status == kbObjectTrashed || merged.Status == kbObjectTrashed {
-		return "", errors.New("cannot merge a trashed object")
 	}
 	mergeID := "merge-" + randomToken()[:12]
 
@@ -497,15 +461,6 @@ func (sp *Super) unmerge(mergeID string) error {
 	if err := sp.kb.store.readJSON(manifestPath, &manifest); err != nil {
 		return err
 	}
-	store := &kbObjectStore{db: db}
-	primary, err := store.get(primaryID)
-	if err != nil {
-		return err
-	}
-	merged, err := store.get(manifest.Merged)
-	if err != nil {
-		return err
-	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -586,7 +541,14 @@ func (sp *Super) unmerge(mergeID string) error {
 			return err
 		}
 	}
-	merged.UpdatedAt = time.Now().Unix()
+	primary, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, primaryID))
+	if err != nil {
+		return err
+	}
+	merged, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, manifest.Merged))
+	if err != nil {
+		return err
+	}
 	for _, obj := range []*kbObject{primary, merged} {
 		if err := sp.kb.ingest.rebuildKBAggregateTx(tx, obj); err != nil {
 			return err

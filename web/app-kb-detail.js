@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
   const { esc, ico } = shared;
   const h = () => shared.kbHelpers;
   let delegated = false;
+  let detailSeq = 0;
   const titleCache = new Map();
 
   async function loadDetail(id) {
@@ -95,13 +96,16 @@ collieApp.register(function* (shared) {
   }
 
   async function renderKBDetail(id, q = "") {
+    const seq = ++detailSeq;
     const col = shared.$("#kb-detail-col");
     if (!col) return;
     if (!id) return renderOffline(q);
     let bundle;
     try {
       bundle = await loadDetail(id);
+      if (seq !== detailSeq) return;
     } catch (err) {
+      if (seq !== detailSeq) return;
       col.innerHTML = `<div class="kb-detail-bar"><span class="kb-detail-kind">${esc(h().tt("kb.detailEmpty", "档案详情"))}</span></div>
         <div class="kb-empty" style="flex:1"><div class="kb-empty-ico">${ico("circle-alert")}</div>
         <h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
@@ -113,8 +117,11 @@ collieApp.register(function* (shared) {
     const activeLinks = bundle.links.filter((l) => l.state !== "excluded");
     const excludedLinks = bundle.links.filter((l) => l.state === "excluded");
     const linksHTML = await renderLinks(activeLinks, false, id, q);
+    if (seq !== detailSeq) return;
     const excludedHTML = await renderLinks(excludedLinks, true, id, q);
+    if (seq !== detailSeq) return;
     const sourceRows = await resolveSources(bundle.provenance);
+    if (seq !== detailSeq) return;
 
     col.innerHTML = `
       <div class="kb-detail-bar">
