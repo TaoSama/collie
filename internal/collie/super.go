@@ -60,8 +60,9 @@ type Super struct {
 	baselineMu              sync.Mutex
 	baselineInFlight        map[string]bool
 	baselineWarnAt          map[string]time.Time
-	deliveryBaselineTimeout time.Duration // optional test override; zero uses the default
-	deliveryPromptTimeout   time.Duration // optional test override; zero uses the default
+	screenReadFailAt        map[string]time.Time // worker → last throttled unreadable-terminal log
+	deliveryBaselineTimeout time.Duration        // optional test override; zero uses the default
+	deliveryPromptTimeout   time.Duration        // optional test override; zero uses the default
 
 	receiptReconciling        bool
 	unknownReceiptReconciling bool

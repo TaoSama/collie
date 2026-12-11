@@ -62,6 +62,51 @@ func TestTickWaitsForWorkerBackground(t *testing.T) {
 	}
 }
 
+// Repeated unreadable-terminal reads log at most one warning per worker inside
+// the throttle window; a recovered read clears the marker so a fresh outage
+// logs again.
+func TestUnreadableTerminalLogIsThrottledAndClearsOnRecovery(t *testing.T) {
+	f, sp, p := simAgent(t)
+	clock := time.Date(2026, 12, 11, 1, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return clock }
+	w := &Worker{Name: "worker-1", Thread: mainThread, Status: "done", PaneID: "wA:p1"}
+	sp.st.Workers[w.Name] = w
+	f.recentUnwrappedError = &HerdrError{Code: "node_unavailable", Message: "fixture node unreachable"}
+
+	if _, _, ok := sp.workerAgentErrorAndScreen(t.Context(), w, ""); ok {
+		t.Fatal("first read must report unreadable")
+	}
+	first := sp.screenReadFailAt[w.Name]
+	if first.IsZero() {
+		t.Fatal("first failure must record the throttle marker")
+	}
+	// More failures inside the window must not move the marker.
+	clock = clock.Add(30 * time.Second)
+	if _, _, ok := sp.workerAgentErrorAndScreen(t.Context(), w, ""); ok {
+		t.Fatal("second read must still report unreadable")
+	}
+	if got := sp.screenReadFailAt[w.Name]; !got.Equal(first) {
+		t.Fatalf("marker moved inside the throttle window: %v -> %v", first, got)
+	}
+	// After the interval elapses, a failure logs again and refreshes the marker.
+	clock = clock.Add(screenReadFailLogInterval + time.Second)
+	if _, _, ok := sp.workerAgentErrorAndScreen(t.Context(), w, ""); ok {
+		t.Fatal("third read must still report unreadable")
+	}
+	if got := sp.screenReadFailAt[w.Name]; !got.After(first) {
+		t.Fatalf("marker should refresh after the interval, got %v vs %v", got, first)
+	}
+	// A recovered read clears the marker so a later outage is visible at once.
+	f.recentUnwrappedError = nil
+	p.sim = true
+	if _, _, ok := sp.workerAgentErrorAndScreen(t.Context(), w, ""); !ok {
+		t.Fatal("read must recover after the error is cleared")
+	}
+	if _, present := sp.screenReadFailAt[w.Name]; present {
+		t.Fatal("a successful read must clear the throttle marker")
+	}
+}
+
 func TestTickSettlementWaitsWhenTerminalUnreadable(t *testing.T) {
 	f, sp, p := simAgent(t)
 	sp.st.Settings.Paused = true
