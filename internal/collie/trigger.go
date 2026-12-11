@@ -10,6 +10,21 @@ import "time"
 // recovery if the hub stopped while it was held.
 const triggerStatusHeld = "held"
 
+// triggerAcceptsWorkingHint reports whether a trigger in status s is an
+// admitted request whose one extension "working" hint is still deliverable.
+// The hint follows request acceptance, not router state: a trigger the router
+// already delivered or marked failed still showed the chat app a working
+// indicator once, while held wakes wait for release and ignored/revoked
+// requests never send one.
+func triggerAcceptsWorkingHint(s string) bool {
+	switch s {
+	case "queued", "delivered", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
 type Trigger struct {
 	ID     string `json:"id"`
 	Source string `json:"source"` // chat | timer | worker | webhook:<name> | system
@@ -23,7 +38,7 @@ type Trigger struct {
 	PromptNote string    `json:"prompt_note,omitempty"`
 	At         time.Time `json:"at"`
 	Action     string    `json:"action"` // respond | candidate | ignore (fast-path decision)
-	Status     string    `json:"status"` // queued | delivered | ignored | failed
+	Status     string    `json:"status"` // queued | delivered | ignored | failed | held
 	Targets    []string  `json:"targets,omitempty"`
 	// Deliveries records each target whose prompt may already be in its terminal.
 	Deliveries  map[string]deliveryAttempt `json:"deliveries,omitempty"`

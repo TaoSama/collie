@@ -431,45 +431,75 @@ func (h *extHost) markWorking(conv InboxConv, msg string) {
 }
 
 // flushPendingWorking is the single exit for the extension "working" hint. It
-// drains every queued trigger that still owes a hint: the durable PendingWorking
-// flag is cleared and persisted only when the connector is ready, after which
-// markWorking fires exactly once. A connector that is absent/stopped leaves the
-// flag set so the connector-ready transition (or a later flush) retries it,
-// including wakes recovered after a hub restart. It never nests sp.mu with the
-// store/extension locks.
+// drains every trigger that still owes one, keyed on request acceptance rather
+// than router state: queued, delivered and failed triggers each fire
+// markWorking once, while an ignored/revoked trigger only clears its durable
+// debt without sending. The PendingWorking flag is cleared and persisted only
+// after that decision, so the hint fires exactly once; a connector that is
+// absent or stopped leaves the flag set for the connector-ready transition (or
+// a later flush) to retry, including wakes recovered after a hub restart.
+// Held wakes stay parked until their release or revoke settles them. It never
+// nests sp.mu with the store/extension locks.
 func (h *extHost) flushPendingWorking() {
 	sp := h.sp
 	if sp == nil {
 		return
 	}
-	type candidate struct{ id, thread, ref string }
+	type candidate struct {
+		id, ext, convID, ref string
+		send                 bool
+	}
 	sp.mu.Lock()
 	cands := make([]candidate, 0)
 	for _, t := range sp.st.Triggers {
-		if t.PendingWorking && t.Status == "queued" && t.Ref != "" {
-			cands = append(cands, candidate{t.ID, t.Thread, t.Ref})
+		if !t.PendingWorking || t.Ref == "" {
+			continue
 		}
+		ext, convID, ok := channelOf(t.Thread)
+		if !ok {
+			continue
+		}
+		switch {
+		case triggerAcceptsWorkingHint(t.Status):
+			cands = append(cands, candidate{t.ID, ext, convID, t.Ref, true})
+		case t.Status == "ignored":
+			// Ignored/revoked requests never show a hint: just drop the durable debt.
+			cands = append(cands, candidate{t.ID, ext, convID, t.Ref, false})
+		}
+		// Any other status (held) stays parked for release or revoke to settle.
 	}
 	sp.mu.Unlock()
 
 	for _, c := range cands {
-		_, convID, ok := channelOf(c.thread)
-		if !ok {
-			continue
-		}
-		conv, ok := h.store.conv(convID)
-		if !ok {
-			continue
-		}
-		// Readiness gate without holding sp.mu: when the connector is not running
-		// the owed hint stays durable and is retried once it becomes ready.
-		r := h.run(conv.Ext)
-		if r == nil || !r.man.has(capWorking) || !r.running() {
-			continue
+		var conv InboxConv
+		if c.send {
+			var ok bool
+			conv, ok = h.store.conv(c.convID)
+			if !ok {
+				continue
+			}
+			// Readiness gate without holding sp.mu: when the connector is not running
+			// the owed hint stays durable and is retried once it becomes ready.
+			r := h.run(c.ext)
+			if r == nil || !r.man.has(capWorking) || !r.running() {
+				continue
+			}
 		}
 		sp.mu.Lock()
 		cur := sp.triggerInMemoryLocked(c.id)
-		if cur == nil || !cur.PendingWorking || cur.Status != "queued" {
+		if cur == nil || !cur.PendingWorking {
+			sp.mu.Unlock()
+			continue
+		}
+		// Re-classify under the lock: a status change since the snapshot must
+		// neither send a hint for a now-ignored request nor clear a debt that
+		// became sendable; such a candidate is retried on the next flush.
+		if c.send {
+			if !triggerAcceptsWorkingHint(cur.Status) {
+				sp.mu.Unlock()
+				continue
+			}
+		} else if cur.Status != "ignored" {
 			sp.mu.Unlock()
 			continue
 		}
@@ -478,11 +508,13 @@ func (h *extHost) flushPendingWorking() {
 			// Keep the hint owed: a later flush or the connector-ready retry sends it.
 			cur.PendingWorking = true
 			sp.mu.Unlock()
-			log.Printf("ext %s: persist working flag for %s: %v", conv.Ext, c.ref, err)
+			log.Printf("ext %s: persist working flag for %s: %v", c.ext, c.ref, err)
 			continue
 		}
 		sp.mu.Unlock()
-		h.markWorking(conv, c.ref)
+		if c.send {
+			h.markWorking(conv, c.ref)
+		}
 	}
 }
 

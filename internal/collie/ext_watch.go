@@ -1771,10 +1771,13 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 			trig.PendingWorking = false // a taken-over wake sends no legacy hint
 			revoked++
 		} else {
-			// Released wakes keep PendingWorking=true. The ext host is not built yet
-			// during Super construction, so the owed "working" hint is delivered
-			// later by the single flusher when the connector reaches running.
+			// A held wake never reached the router, so its "working" hint was
+			// never sent. Rows persisted before the flag existed deserialize as
+			// false; record the debt explicitly so old and new held wakes behave
+			// alike. The ext host is not built yet during Super construction, so
+			// the single flusher delivers the hint once the connector is running.
 			trig.Status = "queued"
+			trig.PendingWorking = true
 			released++
 		}
 		if err := writeTrigger(tx, trig); err != nil {
