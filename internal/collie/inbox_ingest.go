@@ -203,6 +203,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				reqCopy := *larkReq
 				t.LarkRequest = &reqCopy
 				t.LarkText = larkText
+				t.LarkImages = in.Images
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)

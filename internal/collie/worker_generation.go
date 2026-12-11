@@ -368,6 +368,7 @@ func cloneTrigger(t *Trigger) *Trigger {
 	}
 	tc := *t
 	tc.Targets = slices.Clone(t.Targets)
+	tc.LarkImages = slices.Clone(t.LarkImages)
 	if t.Deliveries != nil {
 		tc.Deliveries = make(map[string]deliveryAttempt, len(t.Deliveries))
 		for k, v := range t.Deliveries {

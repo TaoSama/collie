@@ -529,6 +529,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 		cp.Status = sp.triggerStatusLocked(ts[i])
 		cp.Text = clip(cp.Text, 600)
 		cp.LarkText = ""
+		cp.LarkImages = nil
 		out = append(out, cp)
 	}
 	ths := make([]Thread, 0, len(sp.st.Threads))
