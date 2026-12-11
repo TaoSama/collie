@@ -11,9 +11,10 @@ import (
 	"time"
 )
 
-// Allow the adapter's upload batch plus request preparation and PutMessage:
-// images take a 60-second batch window, chunked file uploads need room too.
-const larkMediaSendWait = 2 * time.Minute
+// The adapter's file upload batch budgets ten minutes (chunked uploads plus
+// per-part waits); give the RPC that whole window plus PutMessage headroom so
+// an in-flight ref is never retried into an "uncertain" settlement.
+const larkMediaSendWait = 11 * time.Minute
 
 func extSendWait(id string, send extproto.Send) time.Duration {
 	if id == larkxID && (len(send.Images) > 0 || len(send.Files) > 0) {
@@ -132,7 +133,8 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 			send.Decision = &o.Decision.Card
 		}
 		var links []string
-		for _, f := range o.Files {
+		var inlineBytes int
+		for i, f := range o.Files {
 			if f.Link != "" { // too big: its link is in the text, or the result's
 				links = append(links, f.Link)
 				continue
@@ -143,6 +145,20 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 				h.store.putOutIf(o, outPending)
 				return true
 			}
+			encodedLen := base64.StdEncoding.EncodedLen(len(b))
+			if inlineBytes+encodedLen > extInlineBatchMost {
+				// The whole batch must stay under one protocol frame; this
+				// attachment becomes a hub download link instead.
+				link, lerr := h.fileLink(o.Ref, i, o.At)
+				if lerr != nil {
+					o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, lerr.Error(), time.Now()
+					h.store.putOutIf(o, outPending)
+					return true
+				}
+				links = append(links, link)
+				continue
+			}
+			inlineBytes += encodedLen
 			blob := extproto.Blob{Name: f.Name, Mime: f.Mime, Data: base64.StdEncoding.EncodeToString(b)}
 			if strings.HasPrefix(f.Mime, "image/") {
 				send.Images = append(send.Images, blob)

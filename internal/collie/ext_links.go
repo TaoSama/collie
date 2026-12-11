@@ -27,6 +27,11 @@ const (
 	// extFileInlineMost is the largest file sent inside channel.send: its
 	// base64 has to fit one protocol frame (extproto.MaxFrame).
 	extFileInlineMost = 40 << 20
+	// extInlineBatchMost bounds the base64 bytes of every attachment in one
+	// frame: extproto.MaxFrame is 64 MiB, keep 4 MiB for the JSON fields,
+	// file names, MIME values, text and footer. Files past the budget go out
+	// as hub download links instead of breaking the extension's frame scanner.
+	extInlineBatchMost = 60 << 20
 	// replyFileMost bounds a file sent with `collie reply --file`.
 	replyFileMost = 512 << 20
 	// stagedKeep is how long an uploaded file waits for the reply it goes with.

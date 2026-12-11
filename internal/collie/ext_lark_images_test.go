@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"net"
@@ -136,7 +137,7 @@ func TestLarkxImageSendFromInboxAndReply(t *testing.T) {
 
 func TestLarkxImageSendWait(t *testing.T) {
 	image := extproto.Send{Images: []extproto.Blob{{Mime: "image/png"}}}
-	if wait := extSendWait(larkxID, image); wait != 2*time.Minute {
+	if wait := extSendWait(larkxID, image); wait != 11*time.Minute {
 		t.Fatalf("larkx image wait = %s", wait)
 	}
 	if extSendWait(larkxID, extproto.Send{}) != extCallWait || extSendWait("wechat", image) != extCallWait {
@@ -229,14 +230,159 @@ func TestLarkxFileSendWithSendFilesCapability(t *testing.T) {
 
 func TestLarkxFileSendWait(t *testing.T) {
 	fileSend := extproto.Send{Files: []extproto.Blob{{Mime: "application/zip"}}}
-	if wait := extSendWait(larkxID, fileSend); wait != 2*time.Minute {
-		t.Fatalf("larkx file wait = %s", wait)
+	if wait := extSendWait(larkxID, fileSend); wait != 11*time.Minute {
+		t.Fatalf("larkx file wait = %s, want 11m to cover the adapter upload budget", wait)
+	}
+	imageSend := extproto.Send{Images: []extproto.Blob{{Mime: "image/png"}}}
+	if wait := extSendWait(larkxID, imageSend); wait != 11*time.Minute {
+		t.Fatalf("larkx image wait = %s", wait)
 	}
 	mixed := extproto.Send{Images: []extproto.Blob{{Mime: "image/png"}}, Files: []extproto.Blob{{Mime: "application/zip"}}}
-	if wait := extSendWait(larkxID, mixed); wait != 2*time.Minute {
+	if wait := extSendWait(larkxID, mixed); wait != 11*time.Minute {
 		t.Fatalf("larkx mixed wait = %s", wait)
 	}
 	if extSendWait("wechat", fileSend) != extCallWait {
 		t.Fatal("file wait changed another extension's path")
+	}
+}
+
+// A whole batch stays inside one protocol frame: when the running base64
+// total crosses extInlineBatchMost, the overflowing attachment becomes a hub
+// download link rather than a frame the extension's scanner cannot read.
+func TestLarkxBatchInlineBudgetConvertsOverflowToLinks(t *testing.T) {
+	_, h, dir := newExtTestHub(t)
+	h.s.token, h.s.publicURLs = "tok", []string{"https://hub.example"}
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities,
+		capSend, capSendImages, capSendFiles, capLarkInbox)
+	left, right := net.Pipe()
+	t.Cleanup(func() { left.Close(); right.Close() })
+	requests := make(chan extproto.Send, 4)
+	host := extproto.NewPeer(left, left, "h", nil, nil)
+	adapter := extproto.NewPeer(right, right, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MChannelSend {
+			var send extproto.Send
+			if err := json.Unmarshal(raw, &send); err != nil {
+				return nil, err
+			}
+			requests <- send
+			return extproto.SendResult{MessageID: "909"}, nil
+		}
+		return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+	}, nil)
+	go host.Serve(t.Context())
+	go adapter.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: host, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	// Two attachments whose base64 together would exceed the 60 MiB batch budget.
+	one := extInlineBatchMost/2 + (1 << 20)
+	stage := func(n int) string {
+		id := strings.Repeat("a", 31) + fmt.Sprint(n)
+		p, ok := h.stagedPath(id)
+		if !ok {
+			t.Fatal("bad id")
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, one), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	c, _, err := h.fileIncoming(m, incomingMsg{Chat: "247", ID: "94", At: time.Now(), Live: true,
+		Text: "测试", SenderName: "示例"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.sendOutFiles(c.thread(), "结果", extproto.KindResult, runInfo{}, "", []sendFile{
+		{Name: "first.bin", Mime: "application/octet-stream", ID: stage(1)},
+		{Name: "second.bin", Mime: "application/octet-stream", ID: stage(2)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var send extproto.Send
+	select {
+	case send = <-requests:
+	case <-time.After(30 * time.Second): // large base64 blobs over net.Pipe under the race build
+		t.Fatal("no channel.send")
+	}
+	// Only one attachment rides the frame; the other is delivered via send.Link.
+	inline := len(send.Files) + len(send.Images)
+	if inline != 1 || send.Link == "" {
+		t.Fatalf("one inline blob and one link: inline=%d link=%q", inline, send.Link)
+	}
+	var total int
+	for _, b := range send.Files {
+		total += len(b.Data)
+	}
+	for _, b := range send.Images {
+		total += len(b.Data)
+	}
+	if total > extInlineBatchMost {
+		t.Fatalf("inline base64 %d exceeds batch budget %d", total, extInlineBatchMost)
+	}
+	_ = dir
+}
+
+// Feishu-specific media validation never binds another extension: the same
+// non-image attachment gets a Feishu 400 on larkx but passes validation on a
+// non-larkx manifest (failing later for the unrelated "extension not running").
+func TestNonLarkxExtensionSkipsFeishuMediaValidation(t *testing.T) {
+	sp, h, dir := newExtTestHub(t)
+	if err := os.Mkdir(filepath.Join(dir, "uploads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	emptyPath := filepath.Join(dir, "uploads", "empty.zip")
+	if err := os.WriteFile(emptyPath, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(c InboxConv) *httptest.ResponseRecorder {
+		payload, _ := json.Marshal(map[string]any{
+			"id":    c.ID,
+			"text":  "看看",
+			"files": []inboxReplyFile{{Path: emptyPath, Name: "empty.zip", Mime: "application/zip"}},
+		})
+		rec := httptest.NewRecorder()
+		sp.s.inboxReply(rec, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(payload)))
+		return rec
+	}
+
+	// larkx keeps the Feishu validator: an empty file is rejected at validation.
+	larkM := fakeManifest(larkxID, "receive")
+	larkM.Contributes.Connector.Capabilities = append(larkM.Contributes.Connector.Capabilities,
+		capSend, capSendImages, capSendFiles)
+	// A non-larkx extension with the same "all" capability skips that validator.
+	wxM := fakeManifest("wechat", "receive")
+	wxM.Contributes.Connector.Capabilities = append(wxM.Contributes.Connector.Capabilities, capSend)
+	h.mu.Lock()
+	h.cat[larkxID] = larkM
+	h.cat["wechat"] = wxM
+	h.mu.Unlock()
+	larkConv, _, err := h.fileIncoming(larkM, incomingMsg{Chat: "u9", ID: "95", At: time.Now(), Live: true,
+		Text: "测试", SenderName: "示例"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	larkRec := reply(larkConv)
+	if larkRec.Code != http.StatusBadRequest || !strings.Contains(larkRec.Body.String(), "不能发送空文件") {
+		t.Fatalf("larkx still applies Feishu validation: %d %s", larkRec.Code, larkRec.Body)
+	}
+
+	wxConv, _, err := h.fileIncoming(wxM, incomingMsg{Chat: "u10", ID: "96", At: time.Now(), Live: true,
+		Text: "测试", SenderName: "示例"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, media, _ := h.convSendCaps(wxConv); media != "all" {
+		t.Fatal("non-larkx media should be all")
+	}
+	wxRec := reply(wxConv)
+	if strings.Contains(wxRec.Body.String(), "不能发送空文件") ||
+		strings.Contains(wxRec.Body.String(), errLarkOtherFiles.Error()) {
+		t.Fatalf("Feishu validation leaked onto a non-larkx extension: %s", wxRec.Body)
 	}
 }
