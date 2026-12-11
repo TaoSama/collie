@@ -5,12 +5,19 @@ import vm from "node:vm";
 
 const source = (path) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
 const manifest = JSON.parse(source("extensions/larkx/collie-extension.json"));
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-test("document read-back defaults to checked and respects saved false", () => {
+function extContext() {
   const context = { window: {} };
   for (const file of ["icons.js", "machines.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) {
     vm.runInNewContext(source("web/" + file), context);
   }
+  context.window.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  return context;
+}
+
+test("document read-back defaults to checked and respects saved false", () => {
+  const context = extContext();
   const render = (config) => context.window.collieExt.extPage({
     manifest,
     setting: { id: manifest.id, enabled: false, config },
@@ -51,12 +58,7 @@ test("saving the unchecked document read-back switch submits false", async () =>
 });
 
 test("personal_tone renders as multiline textarea with placeholder and saves empty/non-empty values", async () => {
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const context = { window: {} };
-  for (const file of ["icons.js", "machines.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) {
-    vm.runInNewContext(source("web/" + file), context);
-  }
-  context.window.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  const context = extContext();
   const render = (config) => context.window.collieExt.extPage({
     manifest,
     setting: { id: manifest.id, enabled: false, config },
@@ -116,4 +118,27 @@ test("personal_tone renders as multiline textarea with placeholder and saves emp
   await click({ target: { closest: (selector) => selector === "button" ? button : null } });
   assert.deepEqual({ ...saved.body.config }, { personal_tone: "" });
   assert.equal(textarea.dataset.extDirty, "1");
+});
+
+test("larkx renders every action with safety tags and the write switch", () => {
+  const context = extContext();
+  const render = (noWrites) => context.window.collieExt.extPage({
+    manifest,
+    setting: { id: manifest.id, enabled: true, no_writes: noWrites, config: {} },
+  }, { machines: [] });
+  const html = render(false);
+  for (const action of manifest.contributes.connector.actions) {
+    assert.ok(html.includes(`<code>${action.name}</code>`), `missing action ${action.name}`);
+  }
+  const row = (name) => html.split("<li>").find((part) => part.startsWith(`<code>${name}</code>`));
+  assert.match(row("send_message"), /会改动/);
+  assert.match(row("send_message"), /触达他人/);
+  assert.doesNotMatch(row("send_message"), /可能破坏/);
+  assert.match(row("recall_message"), /破坏性/);
+  assert.match(row("card_action"), /可能破坏/);
+  assert.match(row("read_messages"), /第三方内容/);
+  assert.doesNotMatch(row("read_messages"), /会改动/);
+  assert.match(row("send_files"), /慢/);
+  assert.match(html, /aria-checked="true" aria-label="允许会改动的动作" data-ext-writes/);
+  assert.match(render(true), /aria-checked="false" aria-label="允许会改动的动作" data-ext-writes/);
 });

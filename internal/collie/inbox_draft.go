@@ -108,31 +108,40 @@ func (h *extHost) completeDraft(id, text, errMsg string) bool {
 	return true
 }
 
+type inboxDraftRequest struct {
+	ID           string   `json:"id"`
+	Hint         string   `json:"hint"`
+	Tone         string   `json:"tone"` // "" | "shorter" | "formal"
+	CurrentDraft string   `json:"current_draft"`
+	Files        []string `json:"files"` // optional hub upload paths for AI context
+}
+
 // inboxDraftStart handles POST /api/inbox/draft: asks the conversation's live
 // dedicated agent (if any) or Collie Router to draft a reply without sending it.
 func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ID           string   `json:"id"`
-		Hint         string   `json:"hint"`
-		Tone         string   `json:"tone"` // "" | "shorter" | "formal"
-		CurrentDraft string   `json:"current_draft"`
-		Files        []string `json:"files"` // optional hub upload paths for AI context
-	}
+	var body inboxDraftRequest
 	if !decode(w, r, &body) {
 		return
 	}
+	d, status, err := s.startInboxDraft(r.Context(), body)
+	if err != nil {
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	s.writeInboxDraft(w, d)
+}
+
+// startInboxDraft is the shared HTTP/action entry. It never sends the draft.
+func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*inboxDraft, int, error) {
 	c, ok := s.ext.store.conv(body.ID)
 	if !ok {
-		writeJSON(w, 404, map[string]any{"error": "找不到这个会话"})
-		return
+		return nil, http.StatusNotFound, fmt.Errorf("找不到这个会话")
 	}
 	if c.Kind == "doc" {
-		docError(w, http.StatusBadRequest, "请从文档评论详情发起草稿", "")
-		return
+		return nil, http.StatusBadRequest, fmt.Errorf("请从文档评论详情发起草稿")
 	}
 	if c.sendsAsBot() || c.Ext == "wechat" {
-		writeJSON(w, 400, map[string]any{"error": "机器人会话不支持 AI 帮回，请直接发送或发给 Collie"})
-		return
+		return nil, http.StatusBadRequest, fmt.Errorf("机器人会话不支持 AI 帮回，请直接发送或发给 Collie")
 	}
 	outs := map[string]*OutboxItem{}
 	for _, o := range s.ext.store.outs(`conv = ?`, c.ID) {
@@ -142,7 +151,7 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	if !c.On {
 		msgs = nil
 	}
-	msgs = s.inboxRecent(r.Context(), &c, msgs, outs).msgs
+	msgs = s.inboxRecent(ctx, &c, msgs, outs).msgs
 
 	// Prefer a live, non-blocked dedicated conversation worker; otherwise Collie Router.
 	target, via := routerName, "Collie"
@@ -154,7 +163,7 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sup.mu.Unlock()
 	if candName != "" {
-		lctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		live, ok := s.sup.liveAgents(lctx)
 		cancel()
 		if ok {
@@ -166,8 +175,7 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 
 	d, err := s.ext.newDraft(c.ID, via)
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"error": err.Error()})
-		return
+		return nil, http.StatusInternalServerError, err
 	}
 
 	var validFiles []string
@@ -186,8 +194,7 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	s.sup.mu.Unlock()
 	if commitErr != nil {
 		s.ext.completeDraft(d.ID, "", commitErr.Error())
-		writeJSON(w, 500, map[string]any{"error": commitErr.Error()})
-		return
+		return nil, http.StatusInternalServerError, commitErr
 	}
 
 	if t != nil {
@@ -202,10 +209,10 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-d.done:
 	case <-timer.C:
-	case <-r.Context().Done():
+	case <-ctx.Done():
 	}
 	cur, _ := s.ext.getDraft(d.ID)
-	s.writeInboxDraft(w, cur)
+	return cur, 0, nil
 }
 
 // inboxDraftGet handles GET /api/inbox/draft?id=...: polls a pending AI draft.

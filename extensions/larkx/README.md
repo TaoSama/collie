@@ -49,6 +49,17 @@
 - **在做了**：给 Collie 接下的请求加一个「OnIt」（在做了）表情回复，以你本人的身份（网关 `reactions.PutReactionRequest`，cmd 25），只加这个表情，不撤。你本人发的、以触发词开头的消息（触发词由 `channel.settings` 告知）在本地一收到就加，不等 Collie 往返（从收到推送到发出请求不到 1ms）；别人发的由 Collie 判定后用 `channel.working` 通知。每条消息只加一次。本地先加时判定和 Collie 一样严：只认你本人 10 分钟内的新消息、按 Collie 收到的同样文字判断触发词，不认自己发出的帖子；来源策略忽略飞书时一个也不加。他人定向唤起开启时，本人主触发词后首位紧跟真 `@他人` 的消息也不预先加，和 hub 一起让路。日志里记下每次的耗时：收到推送后多久发出请求、飞书多久答复。
 - **回复位置**：Router 在私聊里默认直发，指定 `--re` 时在主线引用对应消息。专属助手在私聊主线引用本轮请求，并从会话记录中核对本轮请求后再取回复。滚动升级期间，旧 node 的回复沿用原有取法，并在 Hub 记录缺少本轮核对的提示。Router 向群聊主线发送时默认直发，线程带话题根 `#root` 时回到对应话题。指定 `--re` 时按原消息所在话题回复。Router 直接回复按本轮开始计时，指定的请求在本轮中途到达时从该请求开始计时。专属助手自动回复和 Router 通过 worker 报告代发都从 Collie 收到原请求起计时。代发尾标使用报告记录的 worker 和模型。拿不到模型时显示「模型未知」。
 
+## 给 agent 的动作
+
+「接入 → 飞书」会列出全部动作，agent 用 `collie ext list` 查看参数，用 `collie ext do larkx <动作> --arg k=v` 调用。写动作受「允许会改动的动作」开关和调用方权限约束；发送、评论、撤回等会触达他人的动作带有对应标记。
+
+- 会话与消息：`list_chats`、`search_messages`、`get_chat`、`read_messages`、`read_message`、`read_topic`、`download_media`。会话列表和关键词搜索只覆盖 Collie 已知会话及已保存的收件箱消息，不是飞书全站搜索；实时历史仍由飞书读取。
+- 发送与操作：`send_message`、`send_images`、`send_files`、`recall_message`、`react_message`、`forward_message`、`forward_topic`、`subscribe_topic`、`mark_read`、`message_readers`、`list_emojis`。图片和文件的 `paths` 是扩展所在电脑上的绝对路径，多个用换行分隔；发送统一使用 `request_id` 作为现有发送账本的 ref，并固定带「AI 代发（Collie）」标记。
+- 草稿：`draft_message` 复用 AI 帮回，只生成、不发送；`get_draft` 查询结果。`draft_doc_reply` 复用文档评论草稿。
+- 文档与其他：`read_doc_comments`、`reply_doc_comment`、`set_doc_comment_status`、`mark_doc_read`、`card_action`、`calendar_rsvp`。文档动作所需的账号、token 和 feed ID 可从 `list_chats` 的 `doc_source` 读取；卡片回调的副作用由卡片定义，必须按可能破坏性操作确认范围。
+
+个人口吻仍由 `get_personal_tone`、`set_personal_tone` 读写。完整参数和必填项以 `collie ext list` 为准。
+
 ## 收件箱的飞书操作
 
 - 点消息下的表情可以加上或撤销自己的回应。手机长按或电脑右键打开常用表情、回复、转发、创建话题和复制。展开可看到当前账号可用的表情。表情和回应者由当前扫码账号从飞书读取，名单不齐时显示人数。

@@ -82,6 +82,11 @@ class Extension(PendingMessages):
             return self.logout()
         if method == "channel.send":
             return self.send(params)
+        if method == "connector.actions.do":
+            import agent_actions
+
+            return agent_actions.execute(self, params.get("name") or "", params.get("args") or {},
+                                         params.get("request_id") or "")
         if method == "connector.bot_dm.verify":
             return {"verified": self._backend().verify_bot_dm(params.get("account") or "",
                                                             params.get("chat") or "", params.get("code") or "")}

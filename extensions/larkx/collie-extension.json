@@ -3,7 +3,7 @@
   "id": "larkx",
   "label": "飞书",
   "name": "飞书（以你本人身份）",
-  "version": "0.4.72",
+  "version": "0.4.73",
   "icon": "icon.png",
   "description": "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
   "warning": "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
@@ -83,6 +83,747 @@
           },
           "required": [
             "tone"
+          ]
+        },
+        {
+          "name": "list_chats",
+          "description": "列出 Collie 已知的飞书私聊、群和文档会话；不是飞书全量群组目录。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "query": {
+              "type": "string",
+              "title": "按名称、会话 ID 或预览过滤"
+            },
+            "kind": {
+              "type": "string",
+              "title": "会话类型",
+              "enum": [
+                "dm",
+                "group",
+                "self",
+                "doc"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "title": "最多返回数量（默认 50，上限 200）"
+            }
+          }
+        },
+        {
+          "name": "search_messages",
+          "description": "按关键词搜索 Collie 已保存的飞书收件箱消息；不代表飞书全站搜索。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "query": {
+              "type": "string",
+              "title": "消息正文或发送者关键词"
+            },
+            "limit": {
+              "type": "integer",
+              "title": "最多返回数量（默认 20，上限 100）"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        {
+          "name": "draft_message",
+          "description": "根据最近消息用现有 AI 帮回链路起草回复，只生成草稿，不发送。",
+          "readonly": true,
+          "untrusted": true,
+          "slow": true,
+          "timeout_s": 120,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "hint": {
+              "type": "string",
+              "title": "起草意图"
+            },
+            "tone": {
+              "type": "string",
+              "title": "风格（natural 自然、shorter 简短、formal 正式）",
+              "enum": [
+                "natural",
+                "shorter",
+                "formal"
+              ]
+            },
+            "current_draft": {
+              "type": "string",
+              "title": "需要改写的现有草稿"
+            }
+          },
+          "required": [
+            "chat"
+          ]
+        },
+        {
+          "name": "get_draft",
+          "description": "按草稿 ID 读取 AI 帮回的状态和正文，不发送。",
+          "readonly": true,
+          "params": {
+            "id": {
+              "type": "string",
+              "title": "draft_message 返回的草稿 ID"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "name": "get_chat",
+          "description": "实时读取指定飞书会话的元数据、名称和未读状态。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            }
+          },
+          "required": [
+            "chat"
+          ]
+        },
+        {
+          "name": "read_messages",
+          "description": "实时读取指定会话最近消息，可用 before 向前分页。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "before": {
+              "type": "string",
+              "title": "上一页返回的 history.next 游标"
+            }
+          },
+          "required": [
+            "chat"
+          ]
+        },
+        {
+          "name": "read_message",
+          "description": "按消息 ID 实时读取一条消息并校验所属会话。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id"
+          ]
+        },
+        {
+          "name": "read_topic",
+          "description": "实时读取话题及最近评论；thread_id 和 message_id 至少提供一个。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "thread_id": {
+              "type": "string",
+              "title": "飞书话题 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            }
+          },
+          "required": [
+            "chat"
+          ]
+        },
+        {
+          "name": "download_media",
+          "description": "下载消息中的图片或文件到扩展数据目录并返回本地路径。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "key": {
+              "type": "string",
+              "title": "消息附件 key"
+            },
+            "name": {
+              "type": "string",
+              "title": "保存文件名（可选）"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id",
+            "key"
+          ]
+        },
+        {
+          "name": "send_message",
+          "description": "以本人身份向已有私聊或群发送 Markdown 消息，支持引用、话题评论和发布；固定带 AI 代发标记。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "text": {
+              "type": "string",
+              "title": "消息正文"
+            },
+            "reply_to": {
+              "type": "string",
+              "title": "回复锚点消息 ID；publish 时留空"
+            },
+            "reply_mode": {
+              "type": "string",
+              "title": "回复方式（quote 引用、comment 话题评论、create_topic 创建话题、publish 发布话题）",
+              "enum": [
+                "quote",
+                "comment",
+                "create_topic",
+                "publish"
+              ]
+            }
+          },
+          "required": [
+            "chat",
+            "text"
+          ]
+        },
+        {
+          "name": "send_images",
+          "description": "以本人身份发送本地图片，支持图文、引用和话题；路径位于扩展所在电脑，固定带 AI 代发标记。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "slow": true,
+          "timeout_s": 120,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "paths": {
+              "type": "string",
+              "title": "图片绝对路径，多个用换行分隔"
+            },
+            "text": {
+              "type": "string",
+              "title": "可选配文"
+            },
+            "reply_to": {
+              "type": "string",
+              "title": "回复锚点消息 ID；publish 时留空"
+            },
+            "reply_mode": {
+              "type": "string",
+              "title": "回复方式（quote 引用、comment 话题评论、create_topic 创建话题、publish 发布话题）",
+              "enum": [
+                "quote",
+                "comment",
+                "create_topic",
+                "publish"
+              ]
+            }
+          },
+          "required": [
+            "chat",
+            "paths"
+          ]
+        },
+        {
+          "name": "send_files",
+          "description": "以本人身份发送本地文件，支持说明、引用和话题；路径位于扩展所在电脑，固定带 AI 代发标记。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "slow": true,
+          "timeout_s": 600,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "paths": {
+              "type": "string",
+              "title": "文件绝对路径，多个用换行分隔"
+            },
+            "text": {
+              "type": "string",
+              "title": "可选说明"
+            },
+            "reply_to": {
+              "type": "string",
+              "title": "回复锚点消息 ID；publish 时留空"
+            },
+            "reply_mode": {
+              "type": "string",
+              "title": "回复方式（quote 引用、comment 话题评论、create_topic 创建话题、publish 发布话题）",
+              "enum": [
+                "quote",
+                "comment",
+                "create_topic",
+                "publish"
+              ]
+            }
+          },
+          "required": [
+            "chat",
+            "paths"
+          ]
+        },
+        {
+          "name": "recall_message",
+          "description": "撤回本人发送且飞书允许撤回的 TEXT/POST 消息；不可用于他人消息。",
+          "readonly": false,
+          "destructive": true,
+          "open_world": true,
+          "timeout_s": 45,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id"
+          ]
+        },
+        {
+          "name": "react_message",
+          "description": "以本人身份添加或移除指定消息的表情回应。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "key": {
+              "type": "string",
+              "title": "表情 key，可由 list_emojis 查询"
+            },
+            "active": {
+              "type": "boolean",
+              "title": "true 添加，false 移除"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id",
+            "key",
+            "active"
+          ]
+        },
+        {
+          "name": "forward_message",
+          "description": "以本人身份把一条消息转发到另一个已有会话。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "target": {
+              "type": "string",
+              "title": "目标会话 ID"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id",
+            "target"
+          ]
+        },
+        {
+          "name": "forward_topic",
+          "description": "以本人身份把整个话题转发到另一个已有会话。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "thread_id": {
+              "type": "string",
+              "title": "飞书话题 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "target": {
+              "type": "string",
+              "title": "目标会话 ID"
+            }
+          },
+          "required": [
+            "chat",
+            "thread_id",
+            "target"
+          ]
+        },
+        {
+          "name": "subscribe_topic",
+          "description": "订阅或退订指定话题，只改本人订阅状态。",
+          "readonly": false,
+          "destructive": false,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "thread_id": {
+              "type": "string",
+              "title": "飞书话题 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "active": {
+              "type": "boolean",
+              "title": "true 订阅，false 退订"
+            }
+          },
+          "required": [
+            "chat",
+            "thread_id",
+            "active"
+          ]
+        },
+        {
+          "name": "mark_read",
+          "description": "把指定会话标为已读，只改本人已读状态；话题群不支持。",
+          "readonly": false,
+          "destructive": false,
+          "params": {
+            "chats": {
+              "type": "string",
+              "title": "会话 ID，多个用换行或逗号分隔"
+            },
+            "max_unread": {
+              "type": "integer",
+              "title": "每个会话允许的最大未读数，防止误读新消息"
+            }
+          },
+          "required": [
+            "chats"
+          ]
+        },
+        {
+          "name": "message_readers",
+          "description": "读取本人外发消息在普通群中的已读和未读人员名单；私聊回执由 read_messages 返回。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id"
+          ]
+        },
+        {
+          "name": "list_emojis",
+          "description": "读取当前账号可用表情和常用表情 key。",
+          "readonly": true,
+          "untrusted": true
+        },
+        {
+          "name": "card_action",
+          "description": "触发一条既有互动卡片仍有效的按钮或菜单回调；副作用由卡片定义，执行前应确认范围。",
+          "readonly": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "action_id": {
+              "type": "string",
+              "title": "卡片中的操作 ID"
+            },
+            "value": {
+              "type": "string",
+              "title": "选项或日程回复值"
+            },
+            "params": {
+              "type": "string",
+              "title": "额外回调参数（JSON 对象字符串）"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id",
+            "action_id"
+          ]
+        },
+        {
+          "name": "calendar_rsvp",
+          "description": "回应既有日程邀请：接受、拒绝或暂定；可能通知组织者。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "飞书消息 ID"
+            },
+            "response": {
+              "type": "string",
+              "title": "回复状态",
+              "enum": [
+                "accept",
+                "decline",
+                "tentative"
+              ]
+            }
+          },
+          "required": [
+            "chat",
+            "message_id",
+            "response"
+          ]
+        },
+        {
+          "name": "read_doc_comments",
+          "description": "读取既有文档评论列表，或指定评论的回复。",
+          "readonly": true,
+          "untrusted": true,
+          "timeout_s": 60,
+          "params": {
+            "account": {
+              "type": "string",
+              "title": "扫码账号 ID（可由 list_chats 的 doc_source 获取）"
+            },
+            "token": {
+              "type": "string",
+              "title": "文档 token"
+            },
+            "feed_id": {
+              "type": "string",
+              "title": "文档通知 feed ID"
+            },
+            "comment": {
+              "type": "string",
+              "title": "评论 ID；留空则列表"
+            },
+            "cursor": {
+              "type": "string",
+              "title": "分页游标"
+            }
+          },
+          "required": [
+            "account",
+            "token",
+            "feed_id"
+          ]
+        },
+        {
+          "name": "draft_doc_reply",
+          "description": "根据提供的讨论上下文用现有文档草稿链路生成回复，不发送。",
+          "readonly": true,
+          "untrusted": true,
+          "slow": true,
+          "timeout_s": 70,
+          "params": {
+            "account": {
+              "type": "string",
+              "title": "扫码账号 ID（可由 list_chats 的 doc_source 获取）"
+            },
+            "token": {
+              "type": "string",
+              "title": "文档 token"
+            },
+            "feed_id": {
+              "type": "string",
+              "title": "文档通知 feed ID"
+            },
+            "hint": {
+              "type": "string",
+              "title": "起草意图"
+            },
+            "context": {
+              "type": "string",
+              "title": "讨论上下文"
+            }
+          },
+          "required": [
+            "account",
+            "token",
+            "feed_id"
+          ]
+        },
+        {
+          "name": "reply_doc_comment",
+          "description": "以本人身份回复一条既有文档评论；使用 request_id 防重。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "account": {
+              "type": "string",
+              "title": "扫码账号 ID（可由 list_chats 的 doc_source 获取）"
+            },
+            "token": {
+              "type": "string",
+              "title": "文档 token"
+            },
+            "feed_id": {
+              "type": "string",
+              "title": "文档通知 feed ID"
+            },
+            "comment": {
+              "type": "string",
+              "title": "评论 ID"
+            },
+            "text": {
+              "type": "string",
+              "title": "回复正文"
+            }
+          },
+          "required": [
+            "account",
+            "token",
+            "feed_id",
+            "comment",
+            "text"
+          ]
+        },
+        {
+          "name": "set_doc_comment_status",
+          "description": "解决或重开一条既有文档评论，操作可逆。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "account": {
+              "type": "string",
+              "title": "扫码账号 ID（可由 list_chats 的 doc_source 获取）"
+            },
+            "token": {
+              "type": "string",
+              "title": "文档 token"
+            },
+            "feed_id": {
+              "type": "string",
+              "title": "文档通知 feed ID"
+            },
+            "comment": {
+              "type": "string",
+              "title": "评论 ID"
+            },
+            "solved": {
+              "type": "boolean",
+              "title": "true 解决，false 重开"
+            }
+          },
+          "required": [
+            "account",
+            "token",
+            "feed_id",
+            "comment",
+            "solved"
+          ]
+        },
+        {
+          "name": "mark_doc_read",
+          "description": "把指定文档通知标为已读，只改本人通知状态；受文档已读同步开关约束。",
+          "readonly": false,
+          "destructive": false,
+          "params": {
+            "account": {
+              "type": "string",
+              "title": "扫码账号 ID（可由 list_chats 的 doc_source 获取）"
+            },
+            "token": {
+              "type": "string",
+              "title": "文档 token"
+            },
+            "feed_id": {
+              "type": "string",
+              "title": "文档通知 feed ID"
+            },
+            "notices": {
+              "type": "string",
+              "title": "通知 ID，多个用换行或逗号分隔"
+            }
+          },
+          "required": [
+            "account",
+            "token",
+            "feed_id",
+            "notices"
           ]
         }
       ]

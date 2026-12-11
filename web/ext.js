@@ -221,6 +221,19 @@
   const machineName = (ms, id) => { const x = ms.find((x) => x.id === (id || "")); return x?.local ? "hub" : x?.name || id || "hub"; };
   const sourceLabel = (m) => m.market ? tx("ext.srcMarket", null, "市场") : m.local ? tx("ext.srcLocal", null, "本地") : tx("ext.srcBuiltin", null, "内置");
 
+  function actionTags(a) {
+    const tags = [];
+    if (!a.readonly) {
+      tags.push([tx("ext.tagWrites", null, "会改动"), "attn"]);
+      if (a.destructive === true) tags.push([tx("ext.tagDestructive", null, "破坏性"), "bad"]);
+      else if (a.destructive == null) tags.push([tx("ext.tagPossiblyDestructive", null, "可能破坏"), "attn"]);
+    }
+    if (a.open_world) tags.push([tx("ext.tagOpenWorld", null, "触达他人"), ""]);
+    if (a.untrusted) tags.push([tx("ext.tagUntrusted", null, "第三方内容"), ""]);
+    if (a.slow) tags.push([tx("ext.tagSlow", null, "慢"), ""]);
+    return tags.map(([label, tone]) => ` <span class="tag${tone ? " " + tone : ""}">${esc(label)}</span>`).join("");
+  }
+
   function actionsHTML(v) {
     const m = locManifest(v.manifest);
     const acts = m.contributes?.connector?.actions || [];
@@ -229,7 +242,7 @@
     const allowLabel = tx("ext.allowWrites", null, "允许会改动的动作");
     return `<div class="card"><div class="card-h">${cardTitle("zap", tx("ext.actionsTitle", null, "给 agent 的动作"))}</div><div class="form">
       <p class="ext-desc">${tx("ext.actionsHint", { id: esc(m.id) }, `agent 用 <code>collie ext do ${esc(m.id)} &lt;动作&gt;</code> 调用。`)}</p>
-      <ul class="ext-actions">${acts.map((a) => `<li><code>${esc(a.name)}</code>${a.readonly ? "" : ` <span class="tag attn">${esc(tx("ext.tagWrites", null, "会改动"))}</span>`}${a.untrusted ? ` <span class="tag">${esc(tx("ext.tagUntrusted", null, "第三方内容"))}</span>` : ""}${a.slow ? ` <span class="tag">${esc(tx("ext.tagSlow", null, "慢"))}</span>` : ""} <span class="muted">${esc(a.description)}</span></li>`).join("")}</ul>
+      <ul class="ext-actions">${acts.map((a) => `<li><code>${esc(a.name)}</code>${actionTags(a)} <span class="muted">${esc(a.description)}</span></li>`).join("")}</ul>
       ${writes ? `<div class="conv-rule"><button type="button" class="switch" role="switch" aria-checked="${!v.setting.no_writes}" aria-label="${esc(allowLabel)}" data-ext-writes></button><span>${esc(allowLabel)}</span></div>` : ""}</div></div>`;
   }
 

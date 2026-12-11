@@ -655,6 +655,22 @@ func TestLarkxFake(t *testing.T) {
 
 	testLarkInboxActions(t, sp.s)
 
+	// Generic connector actions use the same signed-in adapter, including sends.
+	actionOut, err := h.doAs(ctx, "larkx", "send_message", map[string]any{
+		"chat": "c_self", "text": "generic action send",
+	}, false)
+	if err != nil || !strings.Contains(actionOut.Text, "m_sent_") {
+		t.Fatalf("larkx send_message action = %+v, %v", actionOut, err)
+	}
+	actionOut, err = h.doAs(ctx, "larkx", "read_messages", map[string]any{"chat": "c_dm"}, true)
+	if err != nil || !strings.Contains(actionOut.Text, "最近") || len(actionOut.Items) != 1 {
+		t.Fatalf("larkx read_messages action = %+v, %v", actionOut, err)
+	}
+	actionOut, err = h.doAs(ctx, "larkx", "get_chat", map[string]any{"chat": "c_group"}, true)
+	if err != nil || !strings.Contains(actionOut.Text, "c_group") || len(actionOut.Items) != 1 {
+		t.Fatalf("larkx get_chat action = %+v, %v", actionOut, err)
+	}
+
 	// An outbox row saved before the guard was installed must not reach the
 	// fake Feishu on retry. Its rejection reason contains no original text.
 	pending := &OutboxItem{Ref: "oold", Conv: "larkx:c_dm", Text: "token=synthetic_07062_secret",
