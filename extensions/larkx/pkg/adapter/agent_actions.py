@@ -19,6 +19,7 @@ import tempfile
 
 import peer
 import actions
+import doc_comments
 
 AI_FOOTER = "AI 代发（Collie）"
 DOWNLOAD_DIR = "downloads"
@@ -431,7 +432,8 @@ def _draft_doc_reply(ext, args, rid):
 def _reply_doc_comment(ext, args, rid):
     comment, text = _require(args, "comment"), _require(args, "text")
     if not text.endswith(AI_FOOTER):
-        text += "\n\n" + AI_FOOTER
+        footer = "\n\n" + AI_FOOTER
+        text = text[:doc_comments.MAX_REPLY_TEXT - len(footer)].rstrip() + footer
     payload = _doc_call(ext, args, "reply", comment=comment, text=text, ref=rid)
     return _result("已回复文档评论 %s" % comment, items=[payload])
 

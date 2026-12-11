@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	capLarkDocAI       = "lark_doc_ai"
-	docPollInterval    = 45 * time.Second
-	docPushInterval    = 5 * time.Second
-	docPromptLimit     = 4500
-	docWakeMaxFailures = 4
+	capLarkDocAI        = "lark_doc_ai"
+	docPollInterval     = 45 * time.Second
+	docPushInterval     = 5 * time.Second
+	docPromptLimit      = 4500
+	docWakeMaxFailures  = 4
+	docActionEchoMarker = "AI 代发（Collie）"
 )
 
 type docWakeEntry struct {
@@ -414,5 +415,7 @@ func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem,
 			return true
 		}
 	}
-	return endsInFooter(reply.Text, footer) || endsInFooter(reply.Text, docEchoMarker)
+	return endsInFooter(reply.Text, footer) ||
+		endsInFooter(reply.Text, docEchoMarker) ||
+		endsInFooter(reply.Text, docActionEchoMarker)
 }

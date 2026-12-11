@@ -201,7 +201,7 @@ class DocumentInbox:
         if action == "prepare_reply":
             return {"account": identity["name"]}
         text, ref = req.get("text") or "", req.get("ref") or ""
-        if not text.strip() or len(text) > 4000 or not doc_comments.ID.fullmatch(ref):
+        if not text.strip() or len(text) > doc_comments.MAX_REPLY_TEXT or not doc_comments.ID.fullmatch(ref):
             raise peer.Error("invalid_params", "回复或确认凭据无效")
         digest = hashlib.sha256(json.dumps([account, token, cid, text] + ([req["target"]] if "target" in req else []), sort_keys=True).encode()).hexdigest()
         key = "reply:" + ref

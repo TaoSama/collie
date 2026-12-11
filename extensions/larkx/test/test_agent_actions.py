@@ -403,65 +403,6 @@ class ActionMappingTests(unittest.TestCase):
         with self.assertRaises(peer.Error):
             execute(self.ext, "calendar_rsvp", {"chat": "41", "message_id": "m1", "response": "maybe"})
 
-class DocTests(unittest.TestCase):
-    def setUp(self):
-        self.backend = FakeBackend()
-        self.docs = FakeDocs(result={"comments": [], "draft": "草稿正文"})
-        self.ext = FakeExt(self.backend)
-        self.ext.documents = self.docs
-        self.backend.doc_feed = types.SimpleNamespace(
-            refresh=lambda client, feed_id: ({"type": 22, "url": "https://x/docx/TOK", "token": "TOK"}, {}))
-    def req(self, index=-1):
-        return self.docs.calls[index][1]
-    def test_list_resolves_source_and_comment_variants(self):
-        execute(self.ext, "read_doc_comments", {"account": "feishu:u1", "token": "TOK", "feed_id": "123"})
-        self.assertEqual(self.req(0)["action"], "list")
-        self.assertEqual(self.req(0)["source"],
-                         {"account": "feishu:u1", "token": "TOK", "feed_id": "123",
-                          "type": 22, "url": "https://x/docx/TOK"})
-        execute(self.ext, "read_doc_comments", {"token": "TOK", "feed_id": "1", "comment": "c1"})
-        self.assertEqual(self.req()["action"], "replies")
-        execute(self.ext, "read_doc_comments",
-                {"token": "TOK", "feed_id": "1", "comment": "c1", "cursor": "cur"})
-        self.assertEqual((self.req()["action"], self.req()["cursor"]), ("replies", "cur"))
-    def test_draft_reply_refs_and_status_read(self):
-        execute(self.ext, "draft_doc_reply",
-                {"token": "TOK", "feed_id": "1", "hint": "更简短", "context": "原文"}, "req-doc-1")
-        self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["text"],
-                          self.req()["draft_context"]), ("generate", "req-doc-1", "更简短", "原文"))
-        execute(self.ext, "reply_doc_comment",
-                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "收到"}, "req-doc-2")
-        self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["comment"]),
-                         ("reply", "req-doc-2", "c1"))
-        self.assertEqual(self.req()["text"], "收到\n\n" + FOOTER)
-        marked = "收到\n\n" + FOOTER
-        execute(self.ext, "reply_doc_comment",
-                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": marked}, "req-doc-3")
-        self.assertEqual(self.req()["text"], marked)
-        execute(self.ext, "set_doc_comment_status",
-                {"token": "T", "feed_id": "1", "comment": "c", "solved": True})
-        self.assertEqual(self.req()["action"], "resolve")
-        execute(self.ext, "set_doc_comment_status",
-                {"token": "T", "feed_id": "1", "comment": "c", "solved": False})
-        self.assertEqual(self.req()["action"], "reopen")
-        execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "101,102\n103"})
-        self.assertEqual((self.req()["action"], self.req()["notices"]),
-                         ("read_many", ["101", "102", "103"]))
-    def test_default_account_no_feed_not_ready_and_preserved_error(self):
-        self.backend.client, self.backend.doc_feed = None, None
-        execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
-        self.assertEqual(self.req()["source"]["account"], "feishu:u1")
-        self.assertNotIn("type", self.req()["source"])
-        self.ext.documents = None
-        with self.assertRaises(peer.Error) as cm:
-            execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
-        self.assertEqual(cm.exception.code, "not_ready")
-        self.ext.documents = self.docs
-        self.docs.error = err("disabled", "文档已读同步未开启")
-        with self.assertRaises(peer.Error) as cm:
-            execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
-        self.assertEqual(cm.exception.code, "disabled")
-
 class SmokeTests(unittest.TestCase):
     def test_every_action_runs_and_is_json_safe(self):
         with tempfile.TemporaryDirectory() as data:

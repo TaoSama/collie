@@ -387,7 +387,8 @@ func TestLarkDocAIFullPublicSettings(t *testing.T) {
 		docFloor("owner-alias", "1001", "/AI：fast 指定执行", floorTime),
 		docFloor("member", "2002", "成员评论", floorTime),
 		docFloor("unknown", "", "作者未知", floorTime),
-		docFloor("echo", "1001", "助手回评\n\n自定义尾标\n🤖 AI 代答", floorTime))
+		docFloor("echo", "1001", "助手回评\n\n自定义尾标\n🤖 AI 代答", floorTime),
+		docFloor("action-echo", "1001", "动作回评\n\nAI 代发（Collie）", floorTime))
 	if err := h.fileDocSnapshot(current, snapshot(full...), time.Time{}, "", false); err != nil {
 		t.Fatal(err)
 	}
