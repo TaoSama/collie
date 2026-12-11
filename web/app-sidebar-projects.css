@@ -11,7 +11,8 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--info);
+  /* Same ink as the session-row unread dot (.dot.done), not the info blue. */
+  background: var(--fg);
   box-shadow: 0 0 0 1.5px var(--bg-2);
 }
 .side-batch-read .unread-dot[hidden] { display: none; }
