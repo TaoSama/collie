@@ -64,7 +64,8 @@ function makePanelCtx(ctx, overrides = {}) {
     workerStatus: (w) => w.status,
     workerBusy: () => false,
     taskChipHTML: () => '<a class="chip tp-chip" href="#/p/w1">worker-1</a>',
-    hhmm: (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    // Fixtures carry +08:00 offsets; pin the zone so assertions hold on UTC CI runners.
+    hhmm: (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Shanghai" }),
     esc: String,
     ...overrides,
   });
