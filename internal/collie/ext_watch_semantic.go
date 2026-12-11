@@ -282,6 +282,9 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 }
 
 func (sp *Super) resolveSemanticHookLocked(r *ExtWatchRule) IngressSemanticHook {
+	if r != nil && r.compiledExactWants != nil && isV7SemanticRule(r) {
+		return evalExactWatchFilter
+	}
 	if r != nil && isV7SemanticRule(r) {
 		switch parseWatchSemanticConfig(r.Semantic).filterMode() {
 		case watchFilterModeExact:
@@ -331,10 +334,16 @@ func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 	if !isV7SemanticRule(r) {
 		return ""
 	}
+	if r.compiledExactWants != nil {
+		return ""
+	}
 	cfg := parseWatchSemanticConfig(r.Semantic)
 	switch cfg.filterMode() {
 	case watchFilterModeExact:
-		return directFilterReady(cfg)
+		if r.compiledExactWants != nil {
+			return ""
+		}
+		return watchSemanticReasonNoFilter
 	case watchFilterModeRegex:
 		// Readiness reads the matcher maintained once at load/add/update
 		// (compileDirectFilterRe) instead of recompiling the pattern on every

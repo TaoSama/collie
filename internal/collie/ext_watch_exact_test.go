@@ -61,6 +61,64 @@ func TestWatchExactSemanticConfigParseAndValidate(t *testing.T) {
 	}
 }
 
+func TestWatchExactCandidateSetIsCachedOnRule(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule, _, err := sp.addWatch(exactFixedReplySpec(larkxID, " DeviceId \n/help\n/help"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rule.compiledExactWants) != 2 {
+		t.Fatalf("addWatch exact set = %#v, want two normalized candidates", rule.compiledExactWants)
+	}
+	if _, ok := rule.compiledExactWants["DeviceId"]; !ok {
+		t.Fatal("trimmed exact candidate missing from cache")
+	}
+
+	// A cached rule must not reparse its source text for each incoming message.
+	cachedOnly := *rule
+	cachedOnly.Semantic = map[string]any{"filter_mode": watchFilterModeExact, "filter_exact": "Other"}
+	got, err := evalExactWatchFilter(context.Background(), cachedOnly, IngressEvent{Text: "DeviceId"})
+	if err != nil || got.Verdict != watchActionWake {
+		t.Fatalf("cached exact verdict=%q err=%v", got.Verdict, err)
+	}
+
+	if err := sp.loadWatchRules(); err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	idx, loaded := sp.watchByIDLocked(rule.ID)
+	sp.mu.Unlock()
+	if idx < 0 || loaded == nil || len(loaded.compiledExactWants) != 2 {
+		t.Fatal("loadWatchRules must rebuild the exact candidate set")
+	}
+
+	updated, found, err := sp.updateWatch(rule.ID, watchUpdateSpec{
+		Semantic: exactFixedReplySpec(larkxID, "Status").Semantic,
+	})
+	if err != nil || !found {
+		t.Fatalf("updateWatch: found=%v err=%v", found, err)
+	}
+	if len(updated.compiledExactWants) != 1 {
+		t.Fatalf("updated exact set = %#v, want one candidate", updated.compiledExactWants)
+	}
+	if _, ok := updated.compiledExactWants["Status"]; !ok {
+		t.Fatal("updated exact candidate missing from cache")
+	}
+	if _, stale := updated.compiledExactWants["DeviceId"]; stale {
+		t.Fatal("updating candidates must replace the cached set")
+	}
+
+	llm, found, err := sp.updateWatch(rule.ID, watchUpdateSpec{Semantic: map[string]any{
+		"filter_prompt": "p", "llm_prompt": "h", "reply_mode": "approval",
+	}})
+	if err != nil || !found {
+		t.Fatalf("switch to LLM: found=%v err=%v", found, err)
+	}
+	if llm.compiledExactWants != nil {
+		t.Fatal("an LLM rule must not retain an exact candidate set")
+	}
+}
+
 func TestEvalExactWatchFilterVerdicts(t *testing.T) {
 	tests := []struct {
 		name, pattern, text, want string

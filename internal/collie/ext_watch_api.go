@@ -309,24 +309,25 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 	}
 	prevSeq := sp.st.Seq
 	rule := &ExtWatchRule{
-		ID:               sp.st.nextID("w"),
-		Kind:             kind,
-		Name:             strings.TrimSpace(spec.Name),
-		Filter:           filter,
-		Action:           action,
-		Target:           strings.TrimSpace(spec.Target),
-		TargetThread:     targetThread,
-		Note:             strings.TrimSpace(spec.Note),
-		Once:             spec.Once,
-		IncludeSelf:      spec.IncludeSelf,
-		Enabled:          enabled,
-		Owner:            strings.TrimSpace(spec.Owner),
-		CreatedAt:        now,
-		UpdatedAt:        now,
-		ExpiresAt:        expiresAt,
-		Semantic:         spec.Semantic,
-		compiledRe:       re,
-		compiledDirectRe: compileDirectFilterRe(spec.Semantic),
+		ID:                 sp.st.nextID("w"),
+		Kind:               kind,
+		Name:               strings.TrimSpace(spec.Name),
+		Filter:             filter,
+		Action:             action,
+		Target:             strings.TrimSpace(spec.Target),
+		TargetThread:       targetThread,
+		Note:               strings.TrimSpace(spec.Note),
+		Once:               spec.Once,
+		IncludeSelf:        spec.IncludeSelf,
+		Enabled:            enabled,
+		Owner:              strings.TrimSpace(spec.Owner),
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		ExpiresAt:          expiresAt,
+		Semantic:           spec.Semantic,
+		compiledRe:         re,
+		compiledDirectRe:   compileDirectFilterRe(spec.Semantic),
+		compiledExactWants: compileExactFilterSet(spec.Semantic),
 	}
 
 	var linkedTimer *Timer
@@ -563,6 +564,7 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	if spec.Semantic != nil {
 		cp.Semantic = spec.Semantic
 		cp.compiledDirectRe = compileDirectFilterRe(cp.Semantic)
+		cp.compiledExactWants = compileExactFilterSet(cp.Semantic)
 	}
 	if err := validateV7SemanticRule(cp.Kind, cp.Name, cp.Action, &cp.Filter, &cp.Semantic); err != nil {
 		return nil, true, err

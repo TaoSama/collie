@@ -55,7 +55,7 @@ func evalDirectWatchFilter(_ context.Context, r ExtWatchRule, ev IngressEvent) (
 	// Defense in depth: this hook is only ever resolved for deterministic regex
 	// rules. Refuse anything else so an LLM rule can never be matched by an empty
 	// pattern if a dispatch ever routes it here by mistake.
-	if !cfg.isDirectFilter() {
+	if cfg.filterMode() != watchFilterModeRegex {
 		return IngressSemanticResult{}, fmt.Errorf("正则判别器被错误用于非正则规则 %q", cfg.FilterMode)
 	}
 	re := r.compiledDirectRe

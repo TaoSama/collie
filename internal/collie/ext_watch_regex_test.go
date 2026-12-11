@@ -93,6 +93,11 @@ func TestEvalDirectWatchFilterVerdicts(t *testing.T) {
 		IngressEvent{Text: "x"}); err == nil {
 		t.Fatal("invalid pattern must return an error, not panic")
 	}
+	if _, err := evalDirectWatchFilter(context.Background(),
+		ExtWatchRule{Semantic: map[string]any{"filter_mode": "exact", "filter_exact": "DeviceId"}},
+		IngressEvent{Text: "unrelated"}); err == nil {
+		t.Fatal("regex hook must reject an exact rule instead of compiling an empty pattern")
+	}
 }
 
 func TestExtWatchRegexRuleRunsWithoutModelProvider(t *testing.T) {

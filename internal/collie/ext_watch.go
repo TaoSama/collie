@@ -110,8 +110,9 @@ type ExtWatchRule struct {
 	LinkedTimerID string         `json:"linked_timer_id,omitempty"`
 	Semantic      map[string]any `json:"semantic,omitempty"`
 
-	compiledRe       *regexp.Regexp
-	compiledDirectRe *regexp.Regexp
+	compiledRe         *regexp.Regexp
+	compiledDirectRe   *regexp.Regexp
+	compiledExactWants map[string]struct{}
 }
 
 // IngressEvent is the normalized view of an incoming extension message or
@@ -686,6 +687,7 @@ func (sp *Super) loadWatchRules() error {
 		if re := compileDirectFilterRe(r.Semantic); re != nil {
 			r.compiledDirectRe = re
 		}
+		r.compiledExactWants = compileExactFilterSet(r.Semantic)
 		rules = append(rules, r)
 	})
 	if err != nil {

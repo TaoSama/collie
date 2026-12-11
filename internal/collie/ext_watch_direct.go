@@ -28,18 +28,37 @@ func watchFilterSkipSummary(mode string) string {
 	}
 }
 
-// evalExactWatchFilter compares the message with newline-delimited candidates.
+// compileExactFilterSet normalizes literal candidates once per stored rule.
+// The resulting map is read-only and safe to share across rule clones.
+func compileExactFilterSet(sem map[string]any) map[string]struct{} {
+	cfg := parseWatchSemanticConfig(sem)
+	if cfg.filterMode() != watchFilterModeExact || cfg.FilterExact == "" {
+		return nil
+	}
+	wanted := make(map[string]struct{})
+	for _, candidate := range strings.Split(cfg.FilterExact, "\n") {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			wanted[candidate] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	return wanted
+}
+
+// evalExactWatchFilter compares the message with cached literal candidates.
 // Both the message and candidates are trimmed; a group-leading mention is also
 // tried without the mention so the same rule works in direct and group chats.
 func evalExactWatchFilter(_ context.Context, r ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
-	cfg := parseWatchSemanticConfig(r.Semantic)
-	wanted := cleanStringList(strings.Split(cfg.FilterExact, "\n"))
+	wanted := r.compiledExactWants
+	if wanted == nil {
+		wanted = compileExactFilterSet(r.Semantic)
+	}
 	for _, candidate := range directFilterCandidates(ev) {
-		for _, want := range wanted {
-			if candidate == want {
-				return IngressSemanticResult{Verdict: watchActionWake, Summary: "完全匹配命中"}, nil
-			}
+		if _, ok := wanted[candidate]; ok {
+			return IngressSemanticResult{Verdict: watchActionWake, Summary: "完全匹配命中"}, nil
 		}
 	}
-	return IngressSemanticResult{Verdict: watchActionIgnore, Summary: watchFilterSkipSummary(cfg.filterMode())}, nil
+	return IngressSemanticResult{Verdict: watchActionIgnore, Summary: watchFilterSkipSummary(watchFilterModeExact)}, nil
 }
