@@ -78,6 +78,7 @@ func TestConcurrencyLimitRejectsSpawnWithHintsAnd429(t *testing.T) {
 	sp := newRouterTestSuper(t, fh)
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
+	sp.s.herdr.local.Cores = 32
 
 	// Attach a second online machine with spare capacity.
 	spare := &Machine{ID: "spare-node", Name: "spare-node", Cores: 16, Online: true, conn: &herdrConn{dial: newFakeHerdr(t).dial}}

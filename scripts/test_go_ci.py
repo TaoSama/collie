@@ -118,12 +118,32 @@ class ShardTests(unittest.TestCase):
             {"Action": "pass", "Test": "TestTwo"},
             {"Action": "fail", "Package": "example.com/mod"},
         ]
-        self.assertEqual(shards.failed_top_level_tests(events), ["TestOne"])
-        self.assertFalse(shards.has_package_failure(events))
+        failed = shards.failed_top_level_tests(events)
+        self.assertEqual(failed, ["TestOne"])
+        self.assertFalse(shards.has_package_failure(events, failed))
 
     def test_panic_is_a_package_failure_even_when_attributed_to_a_test(self):
-        events = [{"Action": "output", "Test": "TestPanic", "Output": "panic: broken\n"}]
-        self.assertTrue(shards.has_package_failure(events))
+        for test in ("TestPanic", "TestPanic/subtest", ""):
+            with self.subTest(test=test):
+                events = [{"Action": "output", "Test": test, "Output": "panic: broken\n"}]
+                self.assertTrue(shards.has_package_failure(events, ["TestPanic"]))
+
+    def test_simulated_output_from_a_passing_test_is_not_a_package_failure(self):
+        for output in (
+            "2026/12/11 10:33:58 ext test: fatal error: simulated crash\n",
+            "panic: simulated crash\n",
+        ):
+            with self.subTest(output=output):
+                events = [{"Action": "output", "Test": "TestPassing", "Output": output}]
+                self.assertFalse(shards.has_package_failure(events, ["TestActualFailure"]))
+
+    def test_timestamped_simulated_fatal_log_is_not_a_runtime_failure(self):
+        events = [{
+            "Action": "output",
+            "Test": "TestExtensionCrash",
+            "Output": "2026/12/11 10:33:58 ext test: fatal error: simulated crash\n",
+        }]
+        self.assertFalse(shards.has_package_failure(events, ["TestExtensionCrash"]))
 
 
 class RetryIntegrationTests(unittest.TestCase):

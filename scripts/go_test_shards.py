@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TEST_NAME = re.compile(r"^(?:Test|Example|Fuzz)\S+$")
 PACKAGE_FAILURE = re.compile(
-    r"(?:^|\s)(?:panic:|fatal error:|test timed out|WARNING: DATA RACE|\[build failed\])"
+    r"^(?:panic:|fatal error:|test timed out|WARNING: DATA RACE|\[build failed\])"
 )
 
 
@@ -55,12 +55,17 @@ def failed_top_level_tests(events):
     )
 
 
-def has_package_failure(events):
-    return any(
-        PACKAGE_FAILURE.search(event.get("Output", ""))
-        for event in events
-        if event.get("Action") == "output"
-    )
+def has_package_failure(events, failed):
+    failed = set(failed)
+    for event in events:
+        if event.get("Action") != "output":
+            continue
+        test = event.get("Test")
+        if test and test.split("/", 1)[0] not in failed:
+            continue
+        if PACKAGE_FAILURE.search(event.get("Output", "")):
+            return True
+    return False
 
 
 def list_tests(package):
@@ -156,7 +161,7 @@ def main(argv=None):
         returncode, events = run_go_test(args.package, selected)
         if returncode:
             failed = failed_top_level_tests(events)
-            if not failed or has_package_failure(events):
+            if not failed or has_package_failure(events, failed):
                 print(
                     "ERROR: package-level failure or no named failed test; not retrying.",
                     file=sys.stderr,
