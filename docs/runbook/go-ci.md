@@ -1,0 +1,65 @@
+# Go CI 与增量门禁
+
+## 本地使用
+
+在仓库任意目录运行同一个入口：
+
+```bash
+sh scripts/check.sh                         # 全量门禁；internal/collie 本地四片并行
+sh scripts/check.sh --base origin/main      # 相对目标分支的增量门禁，包含未提交改动
+sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执行检查
+```
+
+`--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
+
+单独调试一个分片（编号从 0 开始）：
+
+```bash
+python3 scripts/go_test_shards.py --package ./internal/collie --shard-index 0 --shard-count 4
+```
+
+## CI 结构
+
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/collie` 四分片、其他受影响 Go 包、前端检查各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+
+- 主分支 push：与该次 push 的 `before` 提交比较。
+- 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
+- PR：与目标分支 SHA 的 merge-base 比较。
+- 手动触发：不使用增量，始终全量。
+- 主分支不取消进行中的运行；功能分支和 PR 的新运行会取消同一 ref 的旧运行。
+
+`actions/setup-go` 按 `go.mod` 选择 Go 版本，并缓存模块与构建缓存。所有 CI 组件和本地入口调用同一组 Python 脚本。
+
+## 分片与重试
+
+`internal/collie` 通过 `go test -list .` 枚举顶层 Test、Example 和 Fuzz 用例，以测试名 SHA-256 的前 64 位对 4 取模。分片与测试枚举顺序无关，每个用例恰好属于一片；Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
+
+每片运行 `go test -json -count=1`。首次失败时：
+
+- 只收集失败事件中的顶层测试名，失败的子测试随所属顶层测试重跑；已通过的顶层用例不重跑。
+- 所有失败顶层用例合并重跑一次。重试通过则发出 GitHub warning 并留名，但整体不判失败；再次失败则保持失败。
+- 没有可识别失败用例，或出现 panic、fatal error、超时、data race、build failed 等包级错误时，不自动重试。
+- 分片使用独立测试进程。新增测试不得依赖固定端口、共享临时路径或跨用例执行顺序。
+
+## 增量规则
+
+| 改动路径 | 执行内容 |
+| --- | --- |
+| `web/**` 非 Go 文件 | 全量 Go build/vet + 前端语法、设计规则和 Node 测试；不跑 Go 测试 |
+| `*.go` | 全量 Go build/vet + 被改包及模块内全部反向依赖的测试 |
+| `go.mod`、`go.sum`、`scripts/**`、`extensions/**`、Go workflow | 全量门禁 |
+| 嵌入式模板、未知资源或无法映射到 Go 包的 `.go` 文件 | 全量门禁，避免漏跑 |
+| `docs/**`（嵌入二进制页面除外）、根目录 Markdown、`.claude/**` | 跳过此门禁 |
+| `android/**`、`ios/**`、其他平台 workflow | 跳过此门禁，由对应平台检查负责 |
+
+只要混入需要全量的路径，就按全量执行。平台文件与普通 Go 文件同时改动时，普通 Go 规则仍然生效。
+
+## 脚本自测
+
+全量门禁和 CI build 组件都会运行：
+
+```bash
+python3 -m unittest discover -s scripts -p 'test_go_ci.py' -v
+```
+
+覆盖路径分类、反向依赖、分片完整性与稳定性、JSON 失败解析，并用临时 Go 模块实测 flaky 重试和持续失败。临时模块由测试自动清理。

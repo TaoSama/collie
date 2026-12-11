@@ -1,0 +1,205 @@
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import check
+import go_test_shards as shards
+
+
+def package(import_path, *imports):
+    relative = import_path.removeprefix(check.MODULE).lstrip("/")
+    return {
+        "Dir": str(check.ROOT / relative),
+        "ImportPath": import_path,
+        "Imports": list(imports),
+    }
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self.packages = [
+            package(check.MODULE, check.INTERNAL_COLLIE),
+            package(check.INTERNAL_COLLIE, check.MODULE + "/internal/apns", check.MODULE + "/web"),
+            package(check.MODULE + "/internal/apns"),
+            package(check.MODULE + "/internal/extproto"),
+            package(check.MODULE + "/web"),
+        ]
+
+    def test_web_only_runs_frontend_and_build_without_go_tests(self):
+        plan = check.make_plan(["web/app.js"], self.packages)
+        self.assertTrue(plan["build"])
+        self.assertTrue(plan["frontend"])
+        self.assertFalse(plan["internal_collie"])
+        self.assertEqual(plan["go_packages"], [])
+
+    def test_shared_go_change_runs_reverse_dependencies(self):
+        plan = check.make_plan(["internal/apns/apns.go"], self.packages)
+        self.assertTrue(plan["internal_collie"])
+        self.assertEqual(
+            plan["go_packages"],
+            [check.MODULE, check.MODULE + "/internal/apns"],
+        )
+
+    def test_collie_change_does_not_run_unrelated_packages(self):
+        plan = check.make_plan(["internal/collie/chat.go"], self.packages)
+        self.assertTrue(plan["internal_collie"])
+        self.assertEqual(plan["go_packages"], [check.MODULE])
+
+    def test_test_only_import_adds_reverse_dependency(self):
+        relay = package(check.MODULE + "/cmd/apns-relay")
+        relay["TestImports"] = [check.MODULE + "/internal/apns"]
+        self.packages.append(relay)
+        plan = check.make_plan(["internal/apns/apns.go"], self.packages)
+        self.assertIn(check.MODULE + "/cmd/apns-relay", plan["go_packages"])
+
+    def test_changed_files_discard_empty_output(self):
+        with mock.patch.object(check, "capture", side_effect=["base-sha", "", "new.go"]):
+            self.assertEqual(check.changed_files("origin/main"), ["new.go"])
+        with mock.patch.object(check, "capture", side_effect=["base-sha", "", ""]):
+            self.assertEqual(check.changed_files("origin/main"), [])
+
+    def test_embedded_web_go_file_runs_frontend_and_dependents(self):
+        plan = check.make_plan(["web/embed.go"], self.packages)
+        self.assertTrue(plan["frontend"])
+        self.assertTrue(plan["internal_collie"])
+
+    def test_embedded_markdown_template_is_not_documentation(self):
+        plan = check.make_plan(["internal/collie/templates/router.md"], self.packages)
+        self.assertTrue(plan["full"])
+        self.assertTrue(plan["internal_collie"])
+
+    def test_documentation_and_platform_changes_skip_this_gate(self):
+        for changed in (["docs/architecture.md"], ["README.md"], ["android/app/build.gradle"]):
+            with self.subTest(changed=changed):
+                plan = check.make_plan(changed, self.packages)
+                self.assertFalse(plan["build"])
+                self.assertFalse(plan["frontend"])
+
+    def test_gate_script_change_forces_full_validation(self):
+        plan = check.make_plan(["scripts/check.py"], self.packages)
+        self.assertTrue(plan["full"])
+        self.assertTrue(plan["internal_collie"])
+        self.assertTrue(plan["frontend"])
+
+    def test_unknown_asset_fails_closed_to_full_validation(self):
+        plan = check.make_plan(["new-assets/config.json"], self.packages)
+        self.assertTrue(plan["full"])
+
+
+class ShardTests(unittest.TestCase):
+    def test_shards_are_stable_disjoint_and_complete(self):
+        names = [f"TestExample{index}" for index in range(1000)]
+        selected = [
+            [name for name in names if shards.shard_for(name, 4) == index]
+            for index in range(4)
+        ]
+        self.assertEqual(sorted(name for shard in selected for name in shard), sorted(names))
+        self.assertTrue(all(shard for shard in selected))
+        self.assertEqual(
+            [shards.shard_for(f"TestExample{index}", 4) for index in range(4)],
+            [1, 3, 0, 0],
+        )
+
+    def test_run_pattern_is_anchored_and_escaped(self):
+        self.assertEqual(shards.test_pattern(["TestA", "Test.B"]), "^(TestA|Test\\.B)$")
+
+    def test_test_list_excludes_benchmarks_and_package_summary(self):
+        output = "TestOne\nExampleOne\nFuzzOne\nBenchmarkOne\nok\texample.com/mod\t0.1s\n"
+        self.assertEqual(shards.parse_test_list(output), ["TestOne", "ExampleOne", "FuzzOne"])
+
+    def test_only_failed_top_level_tests_are_retried(self):
+        events = [
+            {"Action": "fail", "Test": "TestOne/subtest"},
+            {"Action": "fail", "Test": "TestOne"},
+            {"Action": "pass", "Test": "TestTwo"},
+            {"Action": "fail", "Package": "example.com/mod"},
+        ]
+        self.assertEqual(shards.failed_top_level_tests(events), ["TestOne"])
+        self.assertFalse(shards.has_package_failure(events))
+
+    def test_panic_is_a_package_failure_even_when_attributed_to_a_test(self):
+        events = [{"Action": "output", "Test": "TestPanic", "Output": "panic: broken\n"}]
+        self.assertTrue(shards.has_package_failure(events))
+
+
+class RetryIntegrationTests(unittest.TestCase):
+    def run_shards(self, root):
+        output = io.StringIO()
+        with mock.patch.object(shards, "ROOT", root):
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    returncode = shards.main(["--package", "."])
+        return returncode, output.getvalue()
+
+    def test_failed_test_recovers_without_rerunning_passing_test(self):
+        source = r'''package shardtest
+
+import (
+    "errors"
+    "os"
+    "testing"
+)
+
+func TestFlaky(t *testing.T) {
+    data, err := os.ReadFile("attempt")
+    if err != nil && !errors.Is(err, os.ErrNotExist) {
+        t.Fatal(err)
+    }
+    if len(data) == 0 {
+        if err := os.WriteFile("attempt", []byte("failed"), 0o600); err != nil {
+            t.Fatal(err)
+        }
+        t.Fatal("first attempt fails")
+    }
+}
+
+func TestStable(t *testing.T) {
+    file, err := os.OpenFile("stable.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+    if err != nil {
+        t.Fatal(err)
+    }
+    if _, err := file.WriteString("ran\n"); err != nil {
+        t.Fatal(err)
+    }
+    if err := file.Close(); err != nil {
+        t.Fatal(err)
+    }
+}
+'''
+        # Keep the temporary module alive long enough to inspect its counter files.
+        with tempfile.TemporaryDirectory(prefix="go-shard-test-") as directory:
+            root = Path(directory)
+            (root / "go.mod").write_text("module example.com/shardtest\n\ngo 1.25.0\n")
+            (root / "shard_test.go").write_text(source)
+            returncode, output = self.run_shards(root)
+            self.assertEqual(returncode, 0, output)
+            self.assertIn("Retrying 1 failed test(s) once: TestFlaky", output)
+            self.assertIn("flaky Go tests passed on retry", output)
+            self.assertNotIn("::warning", output)
+            self.assertEqual((root / "stable.log").read_text(), "ran\n")
+
+    def test_persistent_failure_still_fails_after_one_retry(self):
+        source = '''package shardtest
+
+import "testing"
+
+func TestPersistent(t *testing.T) {
+    t.Fatal("still broken")
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="go-shard-test-") as directory:
+            root = Path(directory)
+            (root / "go.mod").write_text("module example.com/shardtest\n\ngo 1.25.0\n")
+            (root / "shard_test.go").write_text(source)
+            returncode, output = self.run_shards(root)
+            self.assertNotEqual(returncode, 0)
+            self.assertEqual(output.count("Retrying 1 failed test(s) once"), 1)
+            self.assertIn("still fail after one retry", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

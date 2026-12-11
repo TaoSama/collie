@@ -1,0 +1,175 @@
+name: Go
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.select.outputs.base }}
+      build: ${{ steps.select.outputs.build }}
+      internal_collie: ${{ steps.select.outputs.internal_collie }}
+      go_other: ${{ steps.select.outputs.go_other }}
+      frontend: ${{ steps.select.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$PR_BASE"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]]; then
+              base="$PUSH_BEFORE"
+            else
+              base="origin/$DEFAULT_BRANCH"
+            fi
+          fi
+          python3 scripts/check.py --plan --base "$base" > "$RUNNER_TEMP/plan.json"
+          jq . "$RUNNER_TEMP/plan.json"
+          {
+            printf 'base=%s\n' "$base"
+            printf 'build=%s\n' "$(jq -r .build "$RUNNER_TEMP/plan.json")"
+            printf 'internal_collie=%s\n' "$(jq -r .internal_collie "$RUNNER_TEMP/plan.json")"
+            printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/plan.json")"
+            printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/plan.json")"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build, vet, and test the gate scripts
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component build
+
+  internal-collie:
+    needs: plan
+    if: needs.plan.outputs.internal_collie == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep this list and scripts/check.py's SHARD_COUNT in sync.
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test internal/collie shard ${{ matrix.shard }}
+        run: |
+          python3 scripts/go_test_shards.py \
+            --package ./internal/collie \
+            --shard-index ${{ matrix.shard }} \
+            --shard-count 4
+
+  other-go-packages:
+    needs: plan
+    if: needs.plan.outputs.go_other == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test other affected Go packages
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component other
+
+  frontend:
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check frontend sources and tests
+        shell: bash
+        env:
+          CHECK_BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check.py --base "$CHECK_BASE" --component frontend
+
+  verify:
+    needs: [plan, build, internal-collie, other-go-packages, frontend]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the plan and every selected check to pass
+        shell: bash
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          INTERNAL_RESULT: ${{ needs.internal-collie.result }}
+          OTHER_RESULT: ${{ needs.other-go-packages.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_RESULT" == "success" ]]
+          for result in "$BUILD_RESULT" "$INTERNAL_RESULT" "$OTHER_RESULT" "$FRONTEND_RESULT"; do
+            [[ "$result" == "success" || "$result" == "skipped" ]]
+          done
+          printf 'All selected Go workflow checks passed.\n'

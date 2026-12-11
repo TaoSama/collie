@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Run the full repository gate or select checks from files changed since a Git revision."""
+
+import argparse
+import concurrent.futures
+import glob
+import json
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
+INTERNAL_COLLIE = MODULE + "/internal/collie"
+SHARD_COUNT = 4
+COMPONENTS = ("all", "build", "internal", "other", "frontend")
+
+
+class CheckError(RuntimeError):
+    pass
+
+
+def command_string(command):
+    return "+ " + shlex.join(str(part) for part in command)
+
+
+def run(command):
+    print(command_string(command), flush=True)
+    subprocess.run([str(part) for part in command], cwd=ROOT, check=True)
+
+
+def capture(command):
+    result = subprocess.run(
+        command,
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode:
+        raise CheckError(
+            f"{command_string(command)} failed ({result.returncode})\n"
+            f"{result.stdout}{result.stderr}"
+        )
+    return result.stdout.strip()
+
+
+def list_go_packages():
+    output = capture(["go", "list", "-json", "./..."])
+    decoder = json.JSONDecoder()
+    packages = []
+    while output:
+        output = output.lstrip()
+        package, end = decoder.raw_decode(output)
+        packages.append(package)
+        output = output[end:].strip()
+    return packages
+
+
+def changed_files(base):
+    merge_base = capture(["git", "merge-base", base, "HEAD"])
+    tracked = capture(["git", "diff", "--name-only", merge_base, "--"])
+    untracked = capture(["git", "ls-files", "--others", "--exclude-standard"])
+    return sorted(set(tracked.splitlines() + untracked.splitlines()))
+
+
+def empty_plan(changed):
+    return {
+        "full": False,
+        "changed": changed,
+        "build": False,
+        "internal_collie": False,
+        "go_packages": [],
+        "frontend": False,
+    }
+
+
+def full_plan(changed, packages):
+    return {
+        "full": True,
+        "changed": changed,
+        "build": True,
+        "internal_collie": True,
+        "go_packages": sorted(
+            package["ImportPath"]
+            for package in packages
+            if package["ImportPath"] != INTERNAL_COLLIE
+        ),
+        "frontend": True,
+    }
+
+
+def is_documentation(path):
+    if path.startswith(("docs/privacy/", "docs/support/")):
+        return False
+    return (
+        path.startswith(("docs/", ".claude/"))
+        or ("/" not in path and path.endswith(".md"))
+        or path in {".gitignore", ".gitattributes"}
+    )
+
+
+def is_platform_only(path):
+    return path.startswith(("android/", "ios/")) or (
+        path.startswith(".github/workflows/") and path != ".github/workflows/go.yml"
+    )
+
+
+def make_plan(changed, packages):
+    if not changed:
+        return empty_plan(changed)
+    if all(is_documentation(path) or is_platform_only(path) for path in changed):
+        return empty_plan(changed)
+
+    # Scripts, extension assets, and unknown paths can affect more than their directory.
+    if any(
+        path.startswith(("scripts/", "extensions/"))
+        or path in {"go.mod", "go.sum", ".github/workflows/go.yml"}
+        or (not is_documentation(path) and not is_platform_only(path)
+            and not path.endswith(".go") and not path.startswith("web/"))
+        for path in changed
+    ):
+        return full_plan(changed, packages)
+
+    by_directory = {package["Dir"]: package["ImportPath"] for package in packages}
+    dependents = {package["ImportPath"]: set() for package in packages}
+    for package in packages:
+        imports = package.get("Imports", [])
+        imports += package.get("TestImports", []) + package.get("XTestImports", [])
+        for imported in imports:
+            if imported in dependents:
+                dependents[imported].add(package["ImportPath"])
+
+    affected = set()
+    pending = []
+    for path in changed:
+        if not path.endswith(".go"):
+            continue
+        package = by_directory.get(str(ROOT / Path(path).parent))
+        if package is None:
+            return full_plan(changed, packages)
+        pending.append(package)
+    while pending:
+        package = pending.pop()
+        if package in affected:
+            continue
+        affected.add(package)
+        pending.extend(dependents.get(package, ()))
+
+    plan = empty_plan(changed)
+    plan["build"] = True
+    plan["internal_collie"] = INTERNAL_COLLIE in affected
+    plan["go_packages"] = sorted(affected - {INTERNAL_COLLIE})
+    plan["frontend"] = any(path.startswith("web/") for path in changed)
+    return plan
+
+
+def plan_for(base):
+    packages = list_go_packages()
+    if base:
+        return make_plan(changed_files(base), packages)
+    return full_plan([], packages)
+
+
+def run_frontend():
+    sources = sorted(glob.glob(str(ROOT / "web" / "*.js")))
+    if not sources:
+        raise CheckError("no web JavaScript sources found")
+    for source in sources:
+        run(["node", "--check", source])
+    run(["node", "scripts/check-design-system.mjs"])
+    tests = sorted(glob.glob(str(ROOT / "scripts" / "test" / "*.test.mjs")))
+    if not tests:
+        raise CheckError("no frontend tests found")
+    run(["node", "--test", *tests])
+
+
+def run_internal_shards():
+    started = time.monotonic()
+
+    def run_shard(index):
+        command = [
+            sys.executable,
+            str(ROOT / "scripts" / "go_test_shards.py"),
+            "--package",
+            "./internal/collie",
+            "--shard-index",
+            str(index),
+            "--shard-count",
+            str(SHARD_COUNT),
+        ]
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        return index, result
+
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=SHARD_COUNT) as executor:
+        futures = [executor.submit(run_shard, index) for index in range(SHARD_COUNT)]
+        for future in concurrent.futures.as_completed(futures):
+            index, result = future.result()
+            print(f"--- internal/collie shard {index + 1}/{SHARD_COUNT} ---")
+            print(result.stdout, end="")
+            if result.returncode:
+                failures.append(index + 1)
+    print(f"internal/collie sharded wall time: {time.monotonic() - started:.1f}s")
+    if failures:
+        raise CheckError(f"Go test shard(s) failed: {failures}")
+
+
+def execute(plan, component):
+    if component in ("all", "build") and plan["build"]:
+        run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"])
+        run(["go", "build", "./..."])
+        run(["go", "vet", "./..."])
+    if component in ("all", "internal") and plan["internal_collie"]:
+        run_internal_shards()
+    if component in ("all", "other") and plan["go_packages"]:
+        run(["go", "test", *plan["go_packages"], "-count=1"])
+    if component in ("all", "frontend") and plan["frontend"]:
+        run_frontend()
+    if component == "all" and not any(
+        (plan["build"], plan["internal_collie"], plan["go_packages"], plan["frontend"])
+    ):
+        print("No changed files require this gate; nothing to run.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="", help="Git revision to compare with; empty means full")
+    parser.add_argument("--component", choices=COMPONENTS, default="all")
+    parser.add_argument("--plan", action="store_true", help="print the selected checks as JSON")
+    args = parser.parse_args(argv)
+
+    try:
+        plan = plan_for(args.base)
+        if args.plan:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+            return 0
+        execute(plan, args.component)
+    except (CheckError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("ERROR: interrupted", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
