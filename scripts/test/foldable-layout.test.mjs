@@ -419,7 +419,7 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
     const sample = await page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const app = document.querySelector("#app");
-      const side = box(".side"), search = box(".side-search-field"), batch = box("#side-batch-read");
+      const side = box(".side"), search = box(".side-search-field"), batch = box("#side-unread-jump");
       const nav = box("#nav-collie"), searchIcon = box(".side-search-field > svg"), navIcon = box("#nav-collie .nav-ico");
       return {
         width: innerWidth, height: innerHeight, sideWidth: side.width, appScrollWidth: app.scrollWidth,
