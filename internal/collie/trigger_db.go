@@ -54,11 +54,11 @@ func writeWorker(tx *sql.Tx, w *Worker) error {
 }
 
 func (sp *Super) persistTriggerLocked(tx *sql.Tx, t *Trigger, th *Thread) error {
-	if t == nil {
-		return nil
-	}
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 		return err
+	}
+	if t == nil {
+		return nil
 	}
 	if err := writeTrigger(tx, t); err != nil {
 		return err
@@ -85,10 +85,18 @@ func (sp *Super) ingestDurableLocked(source, thread, from, text, key, target, re
 // commitTriggerLocked publishes the new event only after its related records
 // have been committed in the same transaction.
 func (sp *Super) commitTriggerLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, replacements ...*Entry) error {
-	return sp.commitTriggerProgressLocked(t, th, entry, worker, nil, replacements...)
+	return sp.commitTriggerProgressAutoPickLocked(t, th, entry, worker, nil, nil, replacements...)
+}
+
+func (sp *Super) commitTriggerWithAutoPickLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, changes *autoPickChanges) error {
+	return sp.commitTriggerProgressAutoPickLocked(t, th, entry, worker, nil, changes)
 }
 
 func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, replacements ...*Entry) error {
+	return sp.commitTriggerProgressAutoPickLocked(t, th, entry, worker, progress, nil, replacements...)
+}
+
+func (sp *Super) commitTriggerProgressAutoPickLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, replacements ...*Entry) error {
 	sp.tagEntryLocked(entry) // saved with its topic
 	doneTopic, doneAt, closesTopic, reopenTopic := sp.topicDoneTransitionLocked(entry, worker)
 	topicDoneJSON, hasTopicDoneKV, err := sp.prepareTopicDoneKVLocked(doneTopic, doneAt, closesTopic, reopenTopic)
@@ -146,12 +154,16 @@ func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entr
 			return err
 		}
 	}
+	if err := changes.writeTx(tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if hasTopicDoneKV {
 		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, closesTopic, reopenTopic)
 	}
+	sp.applyAutoPickChangesLocked(changes)
 	if progress != nil {
 		progress.publish(sp)
 	}

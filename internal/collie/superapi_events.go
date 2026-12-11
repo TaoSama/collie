@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,7 +35,12 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 }
 
 func sortedTimers(ts []*Timer) []*Timer {
-	out := slices.Clone(ts)
+	out := make([]*Timer, 0, len(ts))
+	for _, timer := range ts {
+		if timer.DecisionID == "" {
+			out = append(out, timer)
+		}
+	}
 	endAt := func(t *Timer) time.Time {
 		if t.LastRun != nil && !t.LastRun.IsZero() {
 			return *t.LastRun
@@ -250,7 +254,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	now := sp.now()
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
-		if t.ID == id {
+		if t.ID == id && t.DecisionID == "" {
 			nextSpec := t.Spec
 			if body.Spec != nil {
 				nextSpec = spec
@@ -362,7 +366,7 @@ func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for i, t := range sp.st.Timers {
-		if t.ID == id {
+		if t.ID == id && t.DecisionID == "" {
 			if (t.WakeOn != nil || t.LinkedWatchID != "") && watchStatus != http.StatusOK {
 				writeWatchAuthError(w, watchStatus)
 				return

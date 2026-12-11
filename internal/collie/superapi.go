@@ -40,6 +40,9 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/decision", s.superDecision)
 	api("POST /api/super/decide", s.superDecide)
 	api("POST /api/super/decided", s.superDecided)
+	api("POST /api/super/auto-pick/cancel", s.superCancelAutoPick)
+	api("POST /api/super/auto-pick/correct", s.superCorrectAutoPick)
+	api("GET /api/super/auto-picks", s.superAutoPickReceipts)
 	api("GET /api/super/attention-summary", s.superAttentionSummary)
 	api("GET /api/super/activity-logs", s.superActivityLogs)
 	api("POST /api/super/resource-alert/mute", s.superMuteResourceAlert)
@@ -297,6 +300,13 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if _, ok := fields["promise_check"]; !ok {
 			ns.PromiseCheck = sp.st.Settings.PromiseCheck
 		}
+		if _, ok := fields["auto_pick_seconds"]; !ok {
+			ns.AutoPickSeconds = sp.st.Settings.AutoPickSeconds
+		} else if _, valid := autoPickDuration(ns.AutoPickSeconds); !valid {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid auto_pick_seconds"})
+			return
+		}
 		if _, ok := kinds[ns.RouterKind]; !ok {
 			ns.RouterKind = sp.st.Settings.RouterKind
 		}
@@ -383,7 +393,15 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 				sp.saveRouterLaunchLocked(launch)
 			}
 		}
-		sp.st.Settings = ns
+		if prev.AutoPickSeconds > 0 && ns.AutoPickSeconds == 0 {
+			if err := sp.disableAllAutoPicksLocked(ns, sp.now()); err != nil {
+				sp.mu.Unlock()
+				queuedWriteError(w, err)
+				return
+			}
+		} else {
+			sp.st.Settings = ns
+		}
 		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)
 	}
 	if body.Policies != nil {

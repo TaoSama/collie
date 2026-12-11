@@ -437,6 +437,10 @@ func (sp *Super) Reply(thread, text, reID string, options []string, check ...boo
 }
 
 func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd, topic string) (*Entry, string, error) {
+	return sp.replyWithAutoPick(thread, text, reID, options, check, reminder, files, origin, cwd, topic, nil)
+}
+
+func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd, topic string, declaration *autoPickDeclaration) (*Entry, string, error) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -457,7 +461,37 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 		return nil, "", err
 	}
 	sp.fileQuotedLocked(e.Topic, re, reID)
-	sp.appendEntryLocked(e)
+	autoWarn := ""
+	var changes *autoPickChanges
+	if declaration != nil {
+		reason := autoPickBlockedReason(e.Text, e.Options, declaration.Rollback)
+		duration, validDuration := autoPickDuration(sp.st.Settings.AutoPickSeconds)
+		switch {
+		case reason != "":
+			autoWarn = autoPickWarning(reason)
+		case !validDuration || duration <= 0:
+			autoWarn = autoPickWarning("disabled by settings")
+		default:
+			timer := &Timer{
+				ID: sp.st.nextID("ap"), Spec: autoPickSource, Thread: mainThread, Target: routerName,
+				Topic: e.Topic, Text: "automatic recommended option settlement", DecisionID: e.ID,
+				NextRun: e.At.Add(duration), Enabled: true, CreatedAt: e.At,
+			}
+			e.AutoPick = &AutoPick{Choice: declaration.Choice, Rollback: declaration.Rollback, TimerID: timer.ID, State: autoPickScheduled}
+			changes = &autoPickChanges{
+				Timers:   []*Timer{timer},
+				Activity: autoPickActivity("auto-pick-scheduled", "已为推荐项开启倒计时代选", e, e.At, map[string]string{"choice": declaration.Choice, "timer_id": timer.ID}),
+			}
+		}
+	}
+	if changes != nil {
+		if err := sp.commitTriggerWithAutoPickLocked(nil, nil, e, nil, changes); err != nil {
+			sp.mu.Unlock()
+			return nil, "", err
+		}
+	} else {
+		sp.appendEntryLocked(e)
+	}
 	sp.confirmReferencedReceiptLocked(reID, routerName, "", e.At)
 	sp.mu.Unlock()
 	var warn string
@@ -466,6 +500,12 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	}
 	if n := replyLen(text); limit > 0 && n > limit && len(opts) == 0 && len(files) == 0 {
 		warn = fmt.Sprintf("reply is %d characters; chat replies are usually ≤%d. Fine if the human asked for detail or the result needs a list; otherwise keep the next one shorter", n, limit)
+	}
+	if autoWarn != "" {
+		if warn != "" {
+			autoWarn += "; " + warn
+		}
+		warn = autoWarn
 	}
 	return e, warn, nil
 }

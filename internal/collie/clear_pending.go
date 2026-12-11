@@ -214,13 +214,13 @@ type clearPendingReq struct {
 }
 
 type clearPendingResult struct {
-	OK              bool               `json:"ok"`
-	Cleared         int                `json:"cleared"`
-	Dismissed       int                `json:"dismissed"`
-	Muted           int                `json:"muted"`
-	InboxRead       int                `json:"inbox_read"`
-	SkippedGone     int                `json:"skipped_gone"`
-	SkippedRequired int                `json:"skipped_required"`
+	OK              bool `json:"ok"`
+	Cleared         int  `json:"cleared"`
+	Dismissed       int  `json:"dismissed"`
+	Muted           int  `json:"muted"`
+	InboxRead       int  `json:"inbox_read"`
+	SkippedGone     int  `json:"skipped_gone"`
+	SkippedRequired int  `json:"skipped_required"`
 	// FailedCount: requested items that errored instead of being cleared or
 	// marked read. SyncWarnings: local marks that succeeded while the chat
 	// app's read-back could not be confirmed. Neither is ever folded into
@@ -467,7 +467,20 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (sp *Super) applyClearedAutoPickChangesLocked(changes *autoPickChanges, dropped map[string]*Entry) {
+	sp.applyAutoPickChangesLocked(changes)
+	if changes == nil {
+		return
+	}
+	for _, entry := range changes.Entries {
+		if _, ok := dropped[entry.ID]; ok {
+			dropped[entry.ID] = entry
+		}
+	}
+}
+
 func (sp *Super) commitClearPendingLocked(dismissIDs []string, addMuted map[string]MutedAsk, now time.Time) error {
+	autoChanges := sp.autoPickBatchCancellationChangesLocked(dismissIDs, "bulk-dismiss", now)
 	nextDismissed := make(map[string]bool, len(sp.st.Dismissed)+len(dismissIDs))
 	for k, on := range sp.st.Dismissed {
 		if on {
@@ -509,6 +522,7 @@ func (sp *Super) commitClearPendingLocked(dismissIDs []string, addMuted map[stri
 		sp.st.Dismissed = nextDismissed
 		sp.st.Held = nextHeld
 		sp.st.MutedAsks = nextMuted
+		sp.applyClearedAutoPickChangesLocked(autoChanges, droppedCleared)
 		for _, dropID := range dropHeld {
 			delete(sp.heldCache, dropID)
 		}
@@ -553,12 +567,13 @@ func (sp *Super) commitClearPendingLocked(dismissIDs []string, addMuted map[stri
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
 	nextState.MutedAsks = nextMuted
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
 	sp.st.Held = nextHeld
 	sp.st.MutedAsks = nextMuted
+	sp.applyClearedAutoPickChangesLocked(autoChanges, droppedCleared)
 	for _, dropID := range dropHeld {
 		delete(sp.heldCache, dropID)
 	}

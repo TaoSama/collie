@@ -85,14 +85,15 @@ const pendingMaxAge = 7 * 24 * time.Hour
 // PendingItem is one Collie message in chat:main (--opt or --check) that still
 // awaits the human's answer, acknowledgement or dismissal.
 type PendingItem struct {
-	RequireChoice bool      `json:"require_choice,omitempty"`
-	ID            string    `json:"id"`
-	At            time.Time `json:"at"`
-	Summary       string    `json:"summary"`
-	Options       []string  `json:"options,omitempty"`
-	Check         bool      `json:"check,omitempty"`
-	Explicit      bool      `json:"explicit,omitempty"` // a chat reply must quote this message
-	Task          string    `json:"task,omitempty"`     // the worker it is about, or Collie
+	RequireChoice bool             `json:"require_choice,omitempty"`
+	ID            string           `json:"id"`
+	At            time.Time        `json:"at"`
+	Summary       string           `json:"summary"`
+	Options       []string         `json:"options,omitempty"`
+	Check         bool             `json:"check,omitempty"`
+	Explicit      bool             `json:"explicit,omitempty"` // a chat reply must quote this message
+	Task          string           `json:"task,omitempty"`     // the worker it is about, or Collie
+	AutoPick      *AutoPickPending `json:"auto_pick,omitempty"`
 }
 
 // PinnedItem is one message in chat:main manually pinned by the human. Unlike
@@ -232,6 +233,7 @@ func (sp *Super) dismissLocked(id string) error {
 	if closesTopic {
 		sp.recordTopicDoneAtLocked(doneTopic, now)
 	}
+	sp.applyAutoPickChangesLocked(sp.autoPickCancellationChangesLocked(id, "dismiss", now))
 	sp.changed()
 	return nil
 }
@@ -262,7 +264,8 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	autoChanges := sp.autoPickCancellationChangesLocked(id, "dismiss", doneAt)
+	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
@@ -275,6 +278,7 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, true, "")
 	}
 	sp.markTopicMetaSavedLocked(extraKV)
+	sp.applyAutoPickChangesLocked(autoChanges)
 	sp.st.trim()
 	sp.pruneSearchHashesLocked()
 	sp.dirty, sp.deletedTimers = false, nil
@@ -318,6 +322,7 @@ func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 		Check:         e.Check,
 		Explicit:      true,
 		Task:          entryTask(e),
+		AutoPick:      sp.pendingAutoPickLocked(e),
 	}
 }
 

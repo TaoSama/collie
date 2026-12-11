@@ -194,6 +194,7 @@ type Timer struct {
 	Owner         string       `json:"owner,omitempty"`
 	Timezone      string       `json:"timezone,omitempty"`
 	CreatedAt     time.Time    `json:"created_at,omitzero"`
+	DecisionID    string       `json:"decision_id,omitempty"` // internal auto-pick timer; hidden from ordinary timer APIs
 	WakeOn        *WatchFilter `json:"wake_on,omitempty"`
 	LinkedWatchID string       `json:"linked_watch_id,omitempty"`
 	WakeGen       int          `json:"wake_gen,omitempty"`
@@ -271,6 +272,7 @@ type Settings struct {
 	WorkerTitle      string `json:"worker_title,omitempty"`
 	AutoArchive      bool   `json:"auto_archive"`
 	AutoArchiveHours int    `json:"auto_archive_hours"`
+	AutoPickSeconds  int    `json:"auto_pick_seconds"`
 	// Extensions (extensions/README.md §4): the word that hands a message in
 	// an open conversation to its agent ("" for /ai), and the line under
 	// every answer sent back ("" for the default template).
@@ -353,6 +355,7 @@ func defaultState() *State {
 			RouterKind: "claude", WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude", WorkerCwd: "~"},
 			NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
 			WorkerTitle: workerTitleTopic, AutoArchiveHours: defaultAutoArchiveHours,
+			AutoPickSeconds:    defaultAutoPickSeconds,
 			AutoApproveCommand: true,
 		},
 	}
@@ -430,7 +433,7 @@ func (st *State) trigger(id string) *Trigger {
 }
 
 func (st *State) policyFor(source string) Policy {
-	if source == "chat" || source == "worker" || source == "timer" || source == watchSource || source == "system" || source == "router" || source == taskFollowupSource || source == extFeedbackSource {
+	if source == "chat" || source == "worker" || source == "timer" || source == watchSource || source == "system" || source == "router" || source == taskFollowupSource || source == extFeedbackSource || source == autoPickSource || source == autoPickCorrectionSource {
 		return Policy{Source: source, Action: "respond"}
 	}
 	var wildcard *Policy

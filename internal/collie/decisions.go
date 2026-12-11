@@ -249,6 +249,12 @@ func (sp *Super) decisionLocked(id string) *Decision {
 // entryOutcomeLocked says whether a --opt/--check message is still waiting,
 // by the rules pendingLocked applies, and how it was settled.
 func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
+	if e.AutoPick != nil && e.AutoPick.State == autoPickFired {
+		if correction := e.AutoPick.Correction; correction != nil {
+			return decisionDone, &Answer{Choice: correction.Choice, By: byYou, At: correction.At}
+		}
+		return decisionDone, &Answer{Choice: e.AutoPick.Choice, By: byCollie, At: e.AutoPick.SettledAt}
+	}
 	if e.Tone != "leader-decision" && sp.st.Dismissed[e.ID] {
 		return decisionDone, &Answer{By: byYou, Dismissed: true}
 	}

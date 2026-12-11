@@ -325,8 +325,17 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 		next.Detail = detail
 	}
 	next.Version++
-	if err := sp.saveTaskLocked(&next, nil, nil, decision); err != nil {
+	var autoChanges *autoPickChanges
+	var autoTrigger *Trigger
+	var autoThread *Thread
+	if update.Action == "resolve" || update.Action == "close" {
+		autoChanges, autoTrigger, autoThread = sp.autoPickTaskInvalidationLocked(current.Decision, update.Action, detail, now)
+	}
+	if err := sp.saveTaskLocked(&next, autoTrigger, autoThread, decision, autoChanges); err != nil {
 		return nil, false, err
+	}
+	if autoTrigger != nil {
+		sp.wakeRouterLoop()
 	}
 	reclaimDue := false
 	if boundWorker != nil {

@@ -113,7 +113,12 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	e, t, err := sp.sayWithOptionsLocked(body.Text, body.Re, body.Topic, note, clientID, body.Answer, body.Pick, body.TabID, body.Uploading)
 	sp.mu.Unlock()
 	if err != nil {
-		queuedWriteError(w, err)
+		var settled *optionSettledError
+		if errors.As(err, &settled) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "已经处理过了", "decision": settled.decision})
+		} else {
+			queuedWriteError(w, err)
+		}
 		return
 	}
 	resp := sayAckJSON(e.ID, t.ID, e.Topic, e.Text)
@@ -184,6 +189,10 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 		sp.clearWebTypingClientLocked(tabID, now)
 	}
 	re := sp.sayQuoteLocked(reID)
+	settlement, err := sp.settleOptionLocked(reID, text, answer, false, now)
+	if err != nil {
+		return nil, nil, err
+	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.sayTopicLocked(topic, reID, text)}
 	prompt := text
 	if re != nil { // which message they mean: Collie need not guess
@@ -198,7 +207,11 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 	t.Immediate = immediate
 	e.ClientID = clientID
 	trackReceipt(e, t, routerName, sp.routerOnLocked())
-	if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {
+	if settlement.changes != nil {
+		if err := sp.commitTriggerWithAutoPickLocked(t, th, e, nil, settlement.changes); err != nil {
+			return nil, nil, err
+		}
+	} else if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {
 		return nil, nil, err
 	}
 	if immediate || routerTriggerTrack(t) == routerTrackImmediate {
@@ -215,26 +228,28 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 
 func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text         string     `json:"text"`
-		Thread       string     `json:"thread"`
-		Re           string     `json:"re"`
-		Options      []string   `json:"options"`
-		Check        bool       `json:"check"`
-		To           string     `json:"to"`
-		Progress     bool       `json:"progress"`
-		Files        []sendFile `json:"files"`
-		Cwd          string     `json:"cwd"`
-		Paths        []string   `json:"file_paths"`
-		Inbox        string     `json:"inbox"`
-		Draft        string     `json:"draft"`
-		Topic        string     `json:"topic"`
-		WakeTimeout  string     `json:"wake_timeout"`
-		WakeFrom     []string   `json:"wake_from"`
-		WakeKeywords []string   `json:"wake_keywords"`
-		WakeRegex    string     `json:"wake_regex"`
-		WakeNote     string     `json:"wake_note"`
-		WakeTarget   string     `json:"wake_target"`
-		WakeThread   string     `json:"wake_thread"`
+		Text             string     `json:"text"`
+		Thread           string     `json:"thread"`
+		Re               string     `json:"re"`
+		Options          []string   `json:"options"`
+		AutoPick         *int       `json:"auto_pick"`
+		AutoPickRollback *string    `json:"auto_pick_rollback"`
+		Check            bool       `json:"check"`
+		To               string     `json:"to"`
+		Progress         bool       `json:"progress"`
+		Files            []sendFile `json:"files"`
+		Cwd              string     `json:"cwd"`
+		Paths            []string   `json:"file_paths"`
+		Inbox            string     `json:"inbox"`
+		Draft            string     `json:"draft"`
+		Topic            string     `json:"topic"`
+		WakeTimeout      string     `json:"wake_timeout"`
+		WakeFrom         []string   `json:"wake_from"`
+		WakeKeywords     []string   `json:"wake_keywords"`
+		WakeRegex        string     `json:"wake_regex"`
+		WakeNote         string     `json:"wake_note"`
+		WakeTarget       string     `json:"wake_target"`
+		WakeThread       string     `json:"wake_thread"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -295,6 +310,20 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		len(body.WakeKeywords) > 0 || strings.TrimSpace(body.WakeRegex) != "" ||
 		strings.TrimSpace(body.WakeNote) != "" || strings.TrimSpace(body.WakeTarget) != "" ||
 		strings.TrimSpace(body.WakeThread) != ""
+	autoPickIncompatible := ""
+	switch {
+	case !isMainThread(body.Thread) || body.To != "":
+		autoPickIncompatible = "external or non-main thread"
+	case body.Check || body.Progress || body.Inbox != "" || body.Draft != "":
+		autoPickIncompatible = "check, progress, inbox or draft reply"
+	case len(body.Files)+len(body.Paths) > 0 || hasWakeOpts:
+		autoPickIncompatible = "files or wake options"
+	}
+	autoPick, err := parseAutoPickDeclaration(body.AutoPick, body.AutoPickRollback, body.Options, autoPickIncompatible)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
 	var wakeOwner string
 	if hasWakeOpts {
 		var ok bool
@@ -366,7 +395,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		cwd = path.Clean(body.Cwd)
 	}
 	actionScope := s.promiseActionScope(r)
-	e, warn, err := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic)
+	e, warn, err := s.sup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick)
 	if err != nil {
 		queuedWriteError(w, err)
 		return

@@ -2,12 +2,16 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"path/filepath"
 	"time"
 )
 
-func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Thread, decision *Entry) error {
+func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Thread, decision *Entry, autoChanges ...*autoPickChanges) error {
+	if len(autoChanges) > 1 {
+		return fmt.Errorf("save task accepts at most one auto-pick change set")
+	}
 	data, err := json.Marshal(task)
 	if err != nil {
 		return err
@@ -32,6 +36,11 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 			return err
 		}
 	}
+	if len(autoChanges) == 1 {
+		if err := autoChanges[0].writeTx(tx); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -39,6 +48,9 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 		sp.st.TaskFollowups = map[string]*TaskFollowup{}
 	}
 	sp.st.TaskFollowups[task.Path] = task
+	if len(autoChanges) == 1 {
+		sp.applyAutoPickChangesLocked(autoChanges[0])
+	}
 	if sp.s != nil {
 		sp.s.tasksVersion.Add(1)
 	}
