@@ -42,6 +42,35 @@
 .ext-field-note { margin-top: -4px; font-size: var(--fs-small); }
 .form .ext-proxy { grid-template-columns: auto minmax(0, 1fr); justify-content: stretch; }
 .form .ext-proxy input { width: 100%; max-width: 420px; min-width: 0; }
+
+/* Choose the reaction Collie leaves on a Feishu request. */
+.reaction-setting { position: relative; display: grid; grid-template-columns: auto auto minmax(180px, 1fr); align-items: center; gap: 6px 12px; min-width: 0; }
+.reaction-setting:has(.emoji-picker[open]) { z-index: 30; }
+.reaction-title { font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); white-space: nowrap; }
+.reaction-hint { min-width: 0; font-size: var(--fs-small); font-weight: var(--fw-normal); color: var(--t-desc); line-height: var(--lh-ui); }
+.emoji-picker { position: relative; min-width: 0; }
+.emoji-current { display: flex; align-items: center; gap: 7px; width: 152px; height: var(--input-h); padding: 0 9px; border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round)); background: var(--bg); color: var(--fg); font-size: var(--fs-meta); line-height: calc(var(--lh-ui) - 0.05); cursor: pointer; list-style: none; outline: none; transition: border-color .15s, box-shadow .15s; }
+.emoji-current::-webkit-details-marker { display: none; }
+.emoji-current:hover { border-color: var(--fg-4); }
+.emoji-current:focus-visible, .emoji-picker[open] .emoji-current { border-color: var(--fg-2); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent); }
+.emoji-current img { width: 22px; height: 22px; flex: none; object-fit: contain; }
+.emoji-current > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.emoji-current svg { width: 14px; height: 14px; margin-left: auto; flex: none; color: var(--t-icon); }
+.emoji-menu { position: absolute; top: calc(100% + 6px); left: 0; width: 344px; max-width: calc(100vw - 48px); padding: 8px; border: var(--bw) solid var(--line-2); border-radius: calc(12px * var(--round)); background: var(--bg); box-shadow: var(--shadow-pop); z-index: 30; }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; max-height: 288px; overflow-y: auto; overscroll-behavior: contain; }
+.emoji-choice { display: grid; place-items: center; width: 100%; height: 34px; padding: 4px; border: var(--bw) solid transparent; border-radius: calc(8px * var(--round)); background: transparent; }
+.emoji-choice img { width: 24px; height: 24px; object-fit: contain; }
+.emoji-choice:hover { background: var(--bg-3); }
+.emoji-choice[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.emoji-choice:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 16%, transparent); }
+.reply-settings-card:has(.emoji-picker[open]) { overflow: visible; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .reaction-setting { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
+  .reaction-hint { grid-column: 1 / -1; }
+  .emoji-menu { left: auto; right: 0; width: calc(100vw - 64px); max-width: none; }
+  .emoji-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); max-height: min(320px, 45vh); }
+  .emoji-choice { height: 44px; }
+}
 .form .ext-avatar { display: grid; gap: 6px; align-content: start; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); min-width: 0; }
 .form .ext-avatar small { font-weight: var(--fw-normal); color: var(--t-desc); font-size: var(--fs-small); }
 .ext-avatar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: var(--input-h); }

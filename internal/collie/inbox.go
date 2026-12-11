@@ -26,10 +26,12 @@ const (
 	extContextChars = 4000
 	defaultTrigger  = "/ai"
 	defaultFooter   = "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}"
-	handlerCollie   = "collie"
-	handlerAgent    = "agent"
-	convsOwner      = "owner" // manifest defaults.conversations: the bound person's chat is on, no trigger word
-	triggerMostLen  = 16
+	// defaultWorkingReaction is Feishu's 「在做了」 reaction.
+	defaultWorkingReaction = "OnIt"
+	handlerCollie          = "collie"
+	handlerAgent           = "agent"
+	convsOwner             = "owner" // manifest defaults.conversations: the bound person's chat is on, no trigger word
+	triggerMostLen         = 16
 )
 
 // incomingMsg is a message from either way in (archive or receive).
@@ -351,6 +353,28 @@ func triggerWord(s string) string {
 		return defaultTrigger
 	}
 	return s
+}
+
+// workingReaction is the Feishu reaction key sent to larkx. An absent or
+// invalid stored value keeps the original 「在做了」 behavior.
+func (s Settings) workingReaction() string {
+	if r := strings.TrimSpace(s.ExtWorkingReaction); validWorkingReaction(r) {
+		return r
+	}
+	return defaultWorkingReaction
+}
+
+func validWorkingReaction(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (h *extHost) footer() string {

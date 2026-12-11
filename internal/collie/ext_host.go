@@ -640,6 +640,7 @@ func (r *extRun) sendSettings(ctx context.Context) {
 		DeferGroup: r.man.ID == larkxID && r.h.setting(larkBotID).Enabled}
 	if r.man.ID == larkxID {
 		args.OtherTriggerEnabled = set.ExtOtherTriggerEnabled
+		args.WorkingReaction = set.workingReaction()
 		if args.OtherTriggerEnabled {
 			args.OtherTrigger = otherWord
 		}

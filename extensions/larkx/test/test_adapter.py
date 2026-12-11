@@ -271,6 +271,26 @@ class Post(unittest.TestCase):
         f.react("doc:d1")
         self.assertEqual(asked, [("reactions.PutReactionRequest", {"messageId": "7001", "reactionType": "OnIt"})])
 
+    def test_mark_working_uses_configured_reaction_then_default(self):
+        import threading
+
+        f = self.feishu(answer("1"))
+        asked, reacted = [], threading.Event()
+
+        def api(_, data):
+            asked.append((data["messageId"], data["reactionType"]))
+            reacted.set()
+
+        f.client.api = api
+        f.working_reaction = "DONE"
+        f.mark_working("7001")
+        self.assertTrue(reacted.wait(2), "configured reaction was not sent")
+        reacted.clear()
+        f.working_reaction = ""
+        f.mark_working("7002")
+        self.assertTrue(reacted.wait(2), "default reaction was not sent")
+        self.assertEqual(asked, [("7001", "DONE"), ("7002", "OnIt")])
+
     def test_folded(self):
         f = self.feishu(answer("1"))
         f.client.api = lambda name, data: {"cards": {"c1": {"parentCardId": 1000000000000000001}, "c2": {"parentCardId": 0}}}
@@ -320,7 +340,7 @@ class Post(unittest.TestCase):
         f.me, f.trigger = "u_me", "/ai"
         asked = []
         f.client.api = lambda name, data: asked.append(data["messageId"])
-        f.react = lambda mid: asked.append(mid)
+        f.react = lambda mid, *_args: asked.append(mid)
         now = int(time.time())
 
         def msg(mid, text, **kw):

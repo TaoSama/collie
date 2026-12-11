@@ -177,6 +177,7 @@ class Feishu(FeishuConversations, FeishuSending):
                                   on_read_change=lambda pairs: self.history.changed_receipts(pairs))
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
+        self.working_reaction = ""  # empty keeps WORKING_REACTION
         self.other_trigger_enabled = False
         self.other_trigger = ""
         self.defer_group = False

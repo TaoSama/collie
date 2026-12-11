@@ -79,7 +79,7 @@ test("directed trigger settings work in desktop light/dark and mobile Chromium",
         assert.equal(await other.inputValue(), "/wt");
         const layout = await page.evaluate(() => {
           const form = document.querySelector("#ext-settings-form");
-          const controls = [...form.querySelectorAll("input, button")].map((el) => {
+          const controls = [...form.querySelectorAll("input, button:not(.emoji-choice)")].map((el) => {
             const r = el.getBoundingClientRect();
             return { name: el.name || el.textContent.trim(), height: r.height, left: r.left, right: r.right };
           });

@@ -119,7 +119,9 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
 		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
-		"default_trigger": defaultTrigger, "default_other_trigger": defaultOtherTrigger, "default_footer": defaultFooter,
+		"working_reaction": set.ExtWorkingReaction,
+		"default_trigger":  defaultTrigger, "default_other_trigger": defaultOtherTrigger,
+		"default_working_reaction": defaultWorkingReaction, "default_footer": defaultFooter,
 	})
 }
 
@@ -140,6 +142,7 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 		Trigger             *string `json:"trigger"`
 		OtherTriggerEnabled *bool   `json:"other_trigger_enabled"`
 		OtherTrigger        *string `json:"other_trigger"`
+		WorkingReaction     *string `json:"working_reaction"`
 		Footer              *string `json:"footer"`
 	}
 	if !decode(w, r, &body) {
@@ -169,6 +172,15 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.OtherTriggerEnabled != nil {
 		next.ExtOtherTriggerEnabled = *body.OtherTriggerEnabled
 	}
+	if body.WorkingReaction != nil {
+		r := strings.TrimSpace(*body.WorkingReaction)
+		if r != "" && !validWorkingReaction(r) {
+			sp.mu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": "回应表情 key 只能包含字母、数字和下划线，最长 64 位"})
+			return
+		}
+		next.ExtWorkingReaction = r
+	}
 	if next.ExtOtherTriggerEnabled && otherTriggerWord(next.ExtOtherTrigger, next.ExtTrigger) == "" {
 		sp.mu.Unlock()
 		writeJSON(w, 400, map[string]any{"error": "他人唤起词不能与触发词相同，也不能以触发词加冒号开头"})
@@ -181,10 +193,10 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	set := next
 	sp.changed()
 	sp.mu.Unlock()
-	if body.Trigger != nil || body.OtherTriggerEnabled != nil || body.OtherTrigger != nil {
+	if body.Trigger != nil || body.OtherTriggerEnabled != nil || body.OtherTrigger != nil || body.WorkingReaction != nil {
 		s.ext.pushSettings()
 	}
-	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "footer": set.ExtFooter})
+	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter})
 }
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
