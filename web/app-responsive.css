@@ -5,8 +5,8 @@
   .d-meta > .mono { min-width: 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .app { grid-template-columns: 1fr; }
-  .side { border-right: 0; padding-right: env(safe-area-inset-right); }
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .side { min-width: 0; border-right: 0; padding-right: env(safe-area-inset-right); }
   .side-foot { padding: 6px 8px max(6px, env(safe-area-inset-bottom)) 14px; }
   .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; border-radius: calc(10px * var(--round)); }
   .side-foot .icon-btn svg { width: 19px; height: 19px; }

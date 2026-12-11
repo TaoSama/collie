@@ -22,7 +22,8 @@
   align-items: center;
   gap: 6px;
   height: var(--input-h);
-  padding: 0 8px;
+  /* Subtract the field border to align its icon with navigation rows. */
+  padding: 0 calc(var(--row-px) - var(--bw));
   border: var(--bw) solid var(--line-2);
   border-radius: var(--btn-radius);
   background: var(--bg);
@@ -246,7 +247,7 @@
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .side-search-field { height: 44px; }
+  .side-search-field { height: 44px; border-radius: 999px; }
   .side-search-clear { width: 44px; height: 44px; }
   .side-batch-read { width: 44px; height: 44px; }
   /* Match the global 16px mobile input rule so focusing never zooms iOS. */

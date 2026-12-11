@@ -373,3 +373,87 @@ test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { ski
     });
   }
 });
+
+test("Phone search stays capsule, aligned and fluid through fold transitions", { skip: !endpoint }, async (t) => {
+  const require = createRequire(import.meta.url);
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext({
+    viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true,
+    deviceScaleFactor: 2.5, serviceWorkers: "block", reducedMotion: "reduce", locale: "zh-CN",
+  });
+  t.after(() => context.close());
+  const page = await openDemo(context, { width: 360 });
+  const pageErrors = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  t.after(() => assert.deepEqual(pageErrors, []));
+  const search = page.locator(".side-search-field");
+  const showSidebar = async () => {
+    if (!await search.isVisible()) {
+      await page.evaluate(() => document.activeElement?.blur());
+      const back = page.locator(".back:visible").first();
+      if (await back.count()) await back.tap();
+    }
+    await search.waitFor({ state: "visible" });
+  };
+  await showSidebar();
+  await page.evaluate(() => {
+    // A zero-height shrinkable child makes the intrinsic grid minimum deterministic.
+    const probe = document.createElement("div");
+    probe.setAttribute("aria-hidden", "true");
+    probe.style.cssText = "height:0;min-width:0;overflow:hidden;white-space:nowrap";
+    probe.textContent = "intrinsic-width-".repeat(12);
+    document.querySelector(".side").append(probe);
+  });
+  const alignmentTolerancePx = 0.75;
+  const samples = [];
+  const check = async (label, width, height) => {
+    await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, { width, height });
+    await showSidebar();
+    const sample = await page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const app = document.querySelector("#app");
+      const side = box(".side"), search = box(".side-search-field"), batch = box("#side-batch-read");
+      const nav = box("#nav-collie"), searchIcon = box(".side-search-field > svg"), navIcon = box("#nav-collie .nav-ico");
+      return {
+        width: innerWidth, height: innerHeight, sideWidth: side.width, appScrollWidth: app.scrollWidth,
+        searchRight: search.right, batchRight: batch.right, searchHeight: search.height,
+        radius: parseFloat(getComputedStyle(document.querySelector(".side-search-field")).borderTopLeftRadius),
+        outerLeftDelta: search.x - nav.x, outerRightDelta: batch.right - nav.right,
+        iconLeftDelta: searchIcon.x - navIcon.x,
+        batchCenterDelta: batch.y + batch.height / 2 - search.y - search.height / 2,
+      };
+    });
+    const issues = [];
+    if (Math.abs(sample.sideWidth - width) > 1) issues.push("sidebar-track-not-fluid");
+    if (sample.appScrollWidth > width + 1) issues.push("app-content-clipped");
+    if (sample.searchRight > width + 1 || sample.batchRight > width + 1) issues.push("search-row-outside-viewport");
+    if (sample.radius + 1 < sample.searchHeight / 2) issues.push("search-not-capsule");
+    for (const key of ["outerLeftDelta", "outerRightDelta", "iconLeftDelta", "batchCenterDelta"]) {
+      if (Math.abs(sample[key]) > alignmentTolerancePx) issues.push(key + "-misaligned");
+    }
+    samples.push({ label, ...sample, issues });
+    await saveScreenshot(page, "search-fold-" + label);
+  };
+  for (const width of [344, 360, 384, 412]) {
+    await page.setViewportSize({ width, height: 800 });
+    await check(String(width), width, 800);
+  }
+  for (const [width, height] of [[768, 900], [1024, 800]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(width => innerWidth === width, width);
+  }
+  await page.setViewportSize({ width: 844, height: 390 });
+  await check("844-landscape", 844, 390);
+  for (const width of [412, 360, 384, 344]) {
+    await page.setViewportSize({ width, height: 800 });
+    await check(width + "-return", width, 800);
+  }
+  for (const stateClass of ["has-file", "has-run"]) {
+    await page.evaluate(name => document.querySelector("#app").classList.add(name), stateClass);
+    await check("344-" + stateClass, 344, 800);
+    await page.evaluate(name => document.querySelector("#app").classList.remove(name), stateClass);
+  }
+  assert.deepEqual(samples.flatMap(sample => sample.issues.map(issue => `${sample.label}:${issue}`)), []);
+});
