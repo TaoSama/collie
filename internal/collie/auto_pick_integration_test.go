@@ -106,6 +106,22 @@ func assertStoredAutoPickCancelled(t *testing.T, db *sql.DB, id string) {
 	}
 }
 
+func markAutoPickTriggerAttempted(t *testing.T, db *sql.DB, trigger *Trigger, at time.Time) {
+	t.Helper()
+	trigger.FirstDeliveryAttemptAt = at
+	trigger.Deliveries = nil
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTrigger(tx, trigger); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAutoPickTaskInvalidationAfterFire(t *testing.T) {
 	for _, attempted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("attempted=%v", attempted), func(t *testing.T) {
@@ -117,28 +133,12 @@ func TestAutoPickTaskInvalidationAfterFire(t *testing.T) {
 			if err := fireTestAutoPick(t, sp, entry); err != nil {
 				t.Fatal(err)
 			}
-			var original *Trigger
-			for _, trigger := range sp.st.Triggers {
-				if trigger.Source == autoPickSource && trigger.Entry == entry.ID {
-					original = trigger
-				}
-			}
+			original := sp.latestAutoPickTriggerLocked(entry)
 			if original == nil {
 				t.Fatal("missing original trigger")
 			}
 			if attempted {
-				original.FirstDeliveryAttemptAt = now.Add(2 * time.Second)
-				original.Deliveries = nil
-				tx, err := db.Begin()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := writeTrigger(tx, original); err != nil {
-					t.Fatal(err)
-				}
-				if err := tx.Commit(); err != nil {
-					t.Fatal(err)
-				}
+				markAutoPickTriggerAttempted(t, db, original, now.Add(2*time.Second))
 			}
 			changeTask(t, sp, now.Add(3*time.Second), TaskUpdate{Action: "resolve", Detail: "人已确认另一个业务结果"})
 			reloaded, err := loadState(db)
@@ -170,6 +170,76 @@ func TestAutoPickTaskInvalidationAfterFire(t *testing.T) {
 			sp.mu.Unlock()
 			if current {
 				t.Fatal("invalidated original trigger can still be delivered")
+			}
+		})
+	}
+}
+
+func TestAutoPickTaskWaitRebindInvalidatesFiredDecision(t *testing.T) {
+	for _, attempted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("attempted=%v", attempted), func(t *testing.T) {
+			sp, db, _ := newPendingTestEnv(t)
+			entry := createTestAutoPick(t, sp, "改绑任务后旧自动选择必须失效")
+			now := sp.now()
+			changeTask(t, sp, now, TaskUpdate{Action: "start"})
+			changeTask(t, sp, now.Add(time.Second), TaskUpdate{Action: "wait", Decision: entry.ID})
+			if err := fireTestAutoPick(t, sp, entry); err != nil {
+				t.Fatal(err)
+			}
+			original := sp.latestAutoPickTriggerLocked(entry)
+			if original == nil {
+				t.Fatal("missing original trigger")
+			}
+			if attempted {
+				markAutoPickTriggerAttempted(t, db, original, now.Add(2*time.Second))
+			}
+			replacement, warning := sp.Reply(mainThread, "后续人工问题", "", []string{"继续", "暂停"})
+			if warning != "" || replacement == nil {
+				t.Fatalf("replacement reply: warning=%q entry=%+v", warning, replacement)
+			}
+			changeTask(t, sp, now.Add(3*time.Second), TaskUpdate{Action: "wait", Decision: replacement.ID, Detail: "改绑后续问题"})
+
+			reloaded, err := loadState(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, _ := reloaded.entryByIDForTest(entry.ID)
+			if stored.AutoPick.InvalidatedAt.IsZero() {
+				t.Fatal("wait rebind did not persist auto-pick invalidation")
+			}
+			task := reloaded.TaskFollowups[followupTestPath]
+			if task == nil || task.Decision != replacement.ID || len(task.PastDecisions) != 1 || task.PastDecisions[0] != entry.ID {
+				t.Fatalf("task rebind did not commit: %+v", task)
+			}
+			corrections := 0
+			for _, trigger := range reloaded.Triggers {
+				if trigger.ID == original.ID && !attempted && trigger.Status != "ignored" {
+					t.Fatalf("unattempted original trigger status = %s", trigger.Status)
+				}
+				if trigger.Source == autoPickCorrectionSource && trigger.Entry == entry.ID {
+					corrections++
+				}
+			}
+			wantCorrections := 0
+			if attempted {
+				wantCorrections = 1
+			}
+			if corrections != wantCorrections {
+				t.Fatalf("correction triggers = %d, want %d", corrections, wantCorrections)
+			}
+			var auditAction string
+			if err := db.QueryRow(`SELECT detail_json->>'$.action' FROM activity_logs
+				WHERE kind='auto-pick-invalidated' AND detail_json->>'$.decision_id'=?`, entry.ID).Scan(&auditAction); err != nil {
+				t.Fatalf("wait rebind invalidation audit: %v", err)
+			}
+			if auditAction != "wait" {
+				t.Fatalf("invalidation audit action = %q, want wait", auditAction)
+			}
+			sp.mu.Lock()
+			current := sp.autoPickTriggerCurrentLocked(original)
+			sp.mu.Unlock()
+			if current {
+				t.Fatal("rebound task still allows the old automatic trigger")
 			}
 		})
 	}
