@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"strings"
@@ -9,12 +10,7 @@ import (
 
 func (s *Server) inboxSearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	account := ""
-	if run := s.ext.run(larkxID); run != nil {
-		run.mu.Lock()
-		account = run.status.AccountID
-		run.mu.Unlock()
-	}
+	account := s.ext.larkAccountID()
 	matches, err := s.ext.store.searchMessages(r.Context(), query, account)
 	if err != nil {
 		log.Printf("inbox: search messages: %v", err)
@@ -24,19 +20,21 @@ func (s *Server) inboxSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]string{"matches": matches})
 }
 
+const inboxSearchScope = `
+		FROM ext_msgs m JOIN ext_convs c ON c.id = m.conv
+		WHERE CASE WHEN json_extract(c.data, '$.kind') = 'doc' THEN
+			json_extract(c.data, '$.doc_alias') IS NULL
+			AND (json_extract(c.data, '$.doc_source') IS NULL OR json_extract(c.data, '$.doc_source.account') = ?)
+		ELSE json_extract(c.data, '$.on') = 1 OR json_extract(m.data, '$.ref') <> '' END`
+
 func (st *extStore) searchMessages(ctx context.Context, query, docAccount string) ([]string, error) {
 	matches := []string{}
 	if query == "" {
 		return matches, nil
 	}
-	// Match the history the inbox can show from storage. Closed chats only
-	// expose Collie's sends from this table, as in inboxConv.
-	rows, err := st.db.QueryContext(ctx, `SELECT m.conv, json_extract(m.data, '$.text') || ' ' || COALESCE(json_extract(m.data, '$.sender_name'), '')
-		FROM ext_msgs m JOIN ext_convs c ON c.id = m.conv
-		WHERE CASE WHEN json_extract(c.data, '$.kind') = 'doc' THEN
-			json_extract(c.data, '$.doc_alias') IS NULL
-			AND (json_extract(c.data, '$.doc_source') IS NULL OR json_extract(c.data, '$.doc_source.account') = ?)
-		ELSE json_extract(c.data, '$.on') = 1 OR json_extract(m.data, '$.ref') <> '' END`, docAccount)
+	// Keep the HTTP path lightweight: it only needs conversation IDs, not each
+	// message's full structured view.
+	rows, err := st.db.QueryContext(ctx, `SELECT m.conv, json_extract(m.data, '$.text') || ' ' || COALESCE(json_extract(m.data, '$.sender_name'), '')`+inboxSearchScope, docAccount)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +49,36 @@ func (st *extStore) searchMessages(ctx context.Context, query, docAccount string
 			seen[id] = true
 			matches = append(matches, id)
 		}
+	}
+	return matches, rows.Err()
+}
+
+// searchMessageRows is the action path, which returns complete matching rows.
+// The same visibility rules as the HTTP search apply.
+func (st *extStore) searchMessageRows(ctx context.Context, query, docAccount string, limit int) ([]InboxMsg, error) {
+	matches := []InboxMsg{}
+	if query == "" {
+		return matches, nil
+	}
+	const match = `
+		AND instr(lower(COALESCE(json_extract(m.data, '$.text'), '') || ' ' ||
+			COALESCE(json_extract(m.data, '$.sender_name'), '')), ?) > 0
+		LIMIT ?`
+	rows, err := st.db.QueryContext(ctx, `SELECT m.data`+inboxSearchScope+match, docAccount, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var m InboxMsg
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, err
+		}
+		matches = append(matches, m)
 	}
 	return matches, rows.Err()
 }

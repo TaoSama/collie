@@ -1,0 +1,476 @@
+"""Agent-facing larkx actions #5-27 (get_chat .. mark_doc_read).
+
+Entry for the host's ``connector.actions.do`` frame:
+``execute(ext, name, args, request_id) -> {"text", "items", "files"}`` mirroring
+extproto.ActionResult; the result is JSON safe. Sends go through ``ext.send``
+with request_id as the durable ref and the fixed AI footer. Reads reuse the
+signed-in backend; one message uses ``actions._render_message``; docs use
+``DocumentInbox.action``.
+"""
+import base64
+import binascii
+import json
+import logging
+import mimetypes
+import os
+import re
+import stat
+import tempfile
+
+import peer
+import actions
+
+AI_FOOTER = "AI 代发（Collie）"
+DOWNLOAD_DIR = "downloads"
+log = logging.getLogger("larkx")
+REPLY_MODES = ("quote", "comment", "create_topic", "publish")
+SPLIT_RE = re.compile(r"[\r\n,，]+")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+NAME_MOST = 120
+MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
+            "image/webp": ".webp", "application/pdf": ".pdf", "text/plain": ".txt",
+            "video/mp4": ".mp4", "audio/mpeg": ".mp3"}
+
+def _as_args(args):
+    if args is None:
+        return {}
+    if not isinstance(args, dict):
+        raise ValueError("动作参数必须是 JSON 对象")
+    return args
+
+def _text(args, key):
+    value = args.get(key)
+    return "" if value is None else (value.strip() if isinstance(value, str) else str(value).strip())
+
+def _require(args, key, label=None):
+    value = _text(args, key)
+    if not value:
+        raise ValueError("%s 不能为空" % (label or key))
+    return value
+
+def _bool(args, key, required=False, default=False):
+    if key not in args or args[key] is None:
+        if required:
+            raise ValueError("%s 不能为空" % key)
+        return default
+    value = args[key]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    token = str(value).strip().lower()
+    if token in ("true", "1", "yes", "y", "是"):
+        return True
+    if token in ("false", "0", "no", "n", "否"):
+        return False
+    raise ValueError("%s 必须是布尔值" % key)
+
+def _nonneg_int(value, label):
+    if isinstance(value, bool):
+        raise ValueError("%s 必须是整数" % label)
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("%s 必须是非负整数" % label) from exc
+    if number < 0:
+        raise ValueError("%s 不能为负数" % label)
+    return number
+
+def _split_tokens(value):
+    """Newline/comma separated ids; order preserved and de-duplicated."""
+    raw = [str(v) for v in value] if isinstance(value, (list, tuple)) else SPLIT_RE.split(str(value or ""))
+    out = []
+    for item in (x.strip() for x in raw):
+        if item and item not in out:
+            out.append(item)
+    return out
+
+def _split_paths(value):
+    """Absolute local paths, one per line (commas are legal in filenames)."""
+    raw = [str(v) for v in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
+    paths = []
+    for item in (x.strip() for x in raw):
+        if item and item not in paths:
+            paths.append(item)
+    if not paths:
+        raise ValueError("paths 不能为空")
+    return paths
+
+def _json_default(value):
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    return str(value)
+
+def _safe(value):
+    return json.loads(json.dumps(value, ensure_ascii=False, default=_json_default))
+
+def _result(text, items=None, files=None):
+    out = {"text": text or ""}
+    if items is not None:
+        out["items"] = [_safe(item) for item in items]
+    if files:
+        out["files"] = [_safe(item) for item in files]
+    return out
+
+def _clip(text, limit=200):
+    flat = re.sub(r"\s+", " ", str(text or "")).strip()
+    return flat if len(flat) <= limit else flat[:limit - 1] + "…"
+
+def _image_limits():
+    from lark_images import IMAGE_MOST, BATCH_MOST
+    return int(IMAGE_MOST), int(BATCH_MOST)
+
+def _file_limit():
+    from lark_files import FILE_MOST
+    return int(FILE_MOST)
+
+def _validate_local_path(path):
+    if not os.path.isabs(path):
+        raise ValueError("文件路径必须是扩展所在机器上的绝对路径：%s" % path)
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        raise ValueError("文件不存在或无法读取：%s" % path) from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("不是常规文件：%s" % path)
+    if st.st_size <= 0:
+        raise ValueError("文件为空：%s" % path)
+    return st.st_size
+
+def _read_blobs(paths, kind):
+    per_most, total_most = _image_limits() if kind == "images" else (_file_limit(), None)
+    unit = "图片" if kind == "images" else "文件"
+    blobs, total = [], 0
+    for path in paths:
+        size = _validate_local_path(path)
+        if size > per_most:
+            raise ValueError("单个%s不能超过 %d MiB：%s" % (unit, per_most >> 20, os.path.basename(path)))
+        total += size
+        if total_most is not None and total > total_most:
+            raise ValueError("一次发送的%s合计不能超过 %d MiB" % (unit, total_most >> 20))
+        try:
+            with open(path, "rb") as handle:
+                content = handle.read()
+        except OSError as exc:
+            raise ValueError("文件无法读取：%s" % path) from exc
+        blobs.append({"name": os.path.basename(path), "mime": mimetypes.guess_type(path)[0] or "",
+                      "data": base64.b64encode(content).decode("ascii")})
+    return blobs
+
+def _mime_ext(mime):
+    mime = str(mime or "").split(";")[0].strip().lower()
+    return MIME_EXT.get(mime) or mimetypes.guess_extension(mime) or ".bin"
+
+def _safe_download_name(name, mid, key, mime):
+    if name:
+        base = CONTROL_RE.sub("_", os.path.basename(str(name).replace("\\", "/"))).strip(" .")
+        if base not in ("", ".", ".."):
+            stem, dot, ext = base.rpartition(".")
+            if not dot or len(ext) >= NAME_MOST:
+                return base[:NAME_MOST]
+            return stem[:NAME_MOST - len(ext) - 1] + "." + ext
+    safe_mid = re.sub(r"[^A-Za-z0-9_-]", "", str(mid))[-20:] or "message"
+    safe_key = re.sub(r"[^A-Za-z0-9_-]", "", str(key))[:24] or "media"
+    return "media-%s-%s%s" % (safe_mid, safe_key, _mime_ext(mime))
+
+def _atomic_write_0600(path, content):
+    fd, tmp = tempfile.mkstemp(prefix=".collie-tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)  # mkstemp already 0600; state it explicitly
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError as cleanup_error:
+            log.warning("could not remove temporary download: %s", cleanup_error)
+        raise
+
+def _download_media(ext, args, rid):
+    backend = ext._backend()
+    chat, mid, key = (_require(args, k) for k in ("chat", "message_id", "key"))
+    media = backend.history.media(chat, mid, key) or {}
+    try:
+        content = base64.b64decode(media.get("data") or "", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("飞书返回的附件内容无法解码") from exc
+    data_dir = os.path.abspath(ext.data or ".")
+    directory = os.path.abspath(os.path.join(data_dir, DOWNLOAD_DIR))
+    if os.path.commonpath((data_dir, directory)) != data_dir:
+        raise ValueError("下载目录越界")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    name = _safe_download_name(_text(args, "name"), mid, key, media.get("mime"))
+    path = os.path.abspath(os.path.join(directory, name))
+    if os.path.commonpath((directory, path)) != directory:
+        raise ValueError("附件文件名不合法")
+    _atomic_write_0600(path, content)
+    mime = str(media.get("mime") or "application/octet-stream").split(";")[0]
+    return _result("已保存附件 %s（%d 字节）到扩展所在机器" % (name, len(content)),
+                   items=[{"name": name, "size": len(content), "mime": mime, "path": path}],
+                   files=[{"path": path, "mime": mime}])
+
+def _send_params(args, request_id):
+    chat = _require(args, "chat")
+    mode = _text(args, "reply_mode")
+    if mode and mode not in REPLY_MODES:
+        raise ValueError("无效的 reply_mode：%s" % mode)
+    params = {"ref": request_id, "chat": chat, "footer": AI_FOOTER}
+    if _text(args, "reply_to"):
+        params["reply_to"] = _text(args, "reply_to")
+    if mode:
+        params["reply_mode"] = mode
+    return chat, params
+
+def _send_message(ext, args, request_id):
+    chat, params = _send_params(args, request_id)
+    params["text"] = _require(args, "text")
+    result = ext.send(params) or {}
+    mid = str(result.get("message_id") or "")
+    return _result("已发送到会话 %s%s" % (chat, ("（消息 %s）" % mid) if mid else ""), items=[result])
+
+def _send_media(ext, args, request_id, kind):
+    chat, params = _send_params(args, request_id)
+    blobs = _read_blobs(_split_paths(args.get("paths")), kind)
+    # Media-only sends keep the fixed AI mark in the body; ext.send dedups it
+    # against the footer so the mark is rendered once.
+    params["text"] = _text(args, "text") or AI_FOOTER
+    params["images" if kind == "images" else "files"] = blobs
+    result = ext.send(params) or {}
+    mid = str(result.get("message_id") or "")
+    noun = "图片" if kind == "images" else "文件"
+    return _result("已发送 %d 个%s到会话 %s%s" % (len(blobs), noun, chat, ("（消息 %s）" % mid) if mid else ""),
+                   items=[result])
+
+def _native_action(backend, payload, ok_text):
+    return _result(ok_text, items=[backend.inbox_lark_action(payload) or {}])
+
+def _recall_message(ext, args, rid):
+    b = ext._backend()
+    chat, mid = _require(args, "chat"), _require(args, "message_id")
+    return _native_action(b, {"action": "recall", "chat_id": chat, "message_id": mid},
+                          "已撤回消息 %s" % mid)
+
+def _react_message(ext, args, rid):
+    b = ext._backend()
+    chat, mid, key = _require(args, "chat"), _require(args, "message_id"), _require(args, "key")
+    active = _bool(args, "active", required=True)
+    return _native_action(b, {"action": "reaction", "chat_id": chat, "message_id": mid,
+                              "key": key, "active": active}, "已%s表情回应 %s" % ("添加" if active else "取消", key))
+
+def _forward_message(ext, args, rid):
+    b = ext._backend()
+    chat, mid, target = _require(args, "chat"), _require(args, "message_id"), _require(args, "target")
+    return _native_action(b, {"action": "forward", "chat_id": chat, "message_id": mid, "target": target},
+                          "已把消息 %s 转发到会话 %s" % (mid, target))
+
+def _forward_topic(ext, args, rid):
+    b = ext._backend()
+    chat, tid, target = _require(args, "chat"), _require(args, "thread_id"), _require(args, "target")
+    payload = {"action": "forward", "chat_id": chat, "thread_id": tid, "target": target}
+    if _text(args, "message_id"):
+        payload["message_id"] = _text(args, "message_id")
+    return _native_action(b, payload, "已把话题 %s 转发到会话 %s" % (tid, target))
+
+def _subscribe_topic(ext, args, rid):
+    b = ext._backend()
+    chat, tid = _require(args, "chat"), _require(args, "thread_id")
+    active = _bool(args, "active", required=True)
+    payload = {"action": "subscribe", "chat_id": chat, "thread_id": tid, "active": active}
+    if _text(args, "message_id"):
+        payload["message_id"] = _text(args, "message_id")
+    return _native_action(b, payload, "已%s话题 %s 订阅" % ("订阅" if active else "取消订阅", tid))
+
+def _mark_read(ext, args, rid):
+    b = ext._backend()
+    chats = _split_tokens(_require(args, "chats"))
+    raw_max = args.get("max_unread")
+    if raw_max is None or raw_max == "":
+        max_unread = {}
+    else:
+        max_unread = {chat: _nonneg_int(raw_max, "max_unread") for chat in chats}
+    marked, failed = b.mark_read(chats, max_unread)
+    text = "已把 %d 个会话标为已读" % len(marked)
+    if failed:
+        text += "；%d 个失败：%s" % (len(failed), "、".join(sorted(failed)))
+    return _result(text, items=[{"marked": marked, "failed": failed}])
+
+def _message_readers(ext, args, rid):
+    b = ext._backend()
+    chat, mid = _require(args, "chat"), _require(args, "message_id")
+    payload = b.inbox_lark_action({"action": "readers", "chat_id": chat, "message_id": mid}) or {}
+    readers = payload.get("group_readers") or {}
+    return _result("消息 %s 已读 %d 人、未读 %d 人" % (
+        mid, len(readers.get("read") or []), len(readers.get("unread") or [])), items=[payload])
+
+def _list_emojis(ext, args, rid):
+    catalog = ext._backend().emoji_picker() or {}
+    emojis = catalog.get("emoji") or []
+    return _result("可用表情 %d 个，最近常用 %d 个" % (
+        len(emojis), len(catalog.get("recent_emoji") or [])), items=[catalog])
+
+def _card_action(ext, args, rid):
+    b = ext._backend()
+    chat, mid, action_id = _require(args, "chat"), _require(args, "message_id"), _require(args, "action_id")
+    params = args.get("params")
+    if isinstance(params, str):
+        try:
+            params = json.loads(params) if params.strip() else {}
+        except ValueError as exc:
+            raise ValueError("params 不是合法的 JSON 对象：%s" % exc) from exc
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise ValueError("params 必须是 JSON 对象")
+    payload = b.inbox_action({"chat_id": chat, "message_id": mid, "action_id": action_id,
+                              "value": _text(args, "value"), "params": params}) or {}
+    return _result("卡片操作已执行", items=[payload])
+
+def _calendar_rsvp(ext, args, rid):
+    b = ext._backend()
+    chat, mid = _require(args, "chat"), _require(args, "message_id")
+    response = _require(args, "response").lower()
+    if response not in actions.CAL_REPLY:
+        raise ValueError("response 必须是 accept、decline 或 tentative")
+    payload = b.inbox_action({"chat_id": chat, "message_id": mid, "action_id": "cal:rsvp",
+                               "kind": "calendar", "value": response}) or {}
+    return _result("已回复日程 %s" % response, items=[payload])
+
+def _get_chat(ext, args, rid):
+    b = ext._backend()
+    chat = _require(args, "chat")
+    known = b.chats_now([chat]) or {}
+    raw = known.get(chat)
+    unread = (b.unread([chat], known=known) or {}).get(chat) or {}
+    if raw is None and not unread:
+        raise ValueError("飞书里没有这个会话或当前账号无权查看")
+    name = unread.get("name") or (raw or {}).get("name") or ""
+    count = unread.get("unread")
+    text = "会话 %s%s" % (chat, ("（%s）" % name) if name else "")
+    if count is not None:
+        text += "，未读 %s" % count
+    return _result(text, items=[{"chat": chat, "info": raw or {}, "unread": unread}])
+
+def _read_messages(ext, args, rid):
+    b = ext._backend()
+    chat = _require(args, "chat")
+    before = _text(args, "before")
+    payload = b.inbox_recent(chat, before) or {}
+    messages = payload.get("messages") or []
+    text = "会话 %s 最近 %d 条消息" % (chat, len(messages))
+    if before:
+        text += "（向更早翻页：before=%s）" % before
+    preview = "；".join(_clip(m.get("text") or m.get("preview"), 60) for m in messages[:3])
+    if preview:
+        text += "：" + preview
+    return _result(text, items=[payload])
+
+def _read_message(ext, args, rid):
+    b = ext._backend()
+    chat, mid = _require(args, "chat"), _require(args, "message_id")
+    message = actions._render_message(b, actions._pull_message(b, chat, mid), chat)
+    sender = message.get("sender_name") or message.get("sender") or ""
+    return _result("%s：%s" % (sender, _clip(message.get("text") or message.get("preview"), 500)), items=[message])
+
+def _read_topic(ext, args, rid):
+    b = ext._backend()
+    chat = _require(args, "chat")
+    tid, mid = _text(args, "thread_id"), _text(args, "message_id")
+    if not tid and not mid:
+        raise ValueError("thread_id 和 message_id 至少提供一个")
+    payload = b.inbox_lark_action({"action": "topic", "chat_id": chat,
+                                    "thread_id": tid, "message_id": mid}) or {}
+    return _result("话题 %s 读取到 %d 条消息" % (tid or mid, len(payload.get("messages") or [])), items=[payload])
+
+def _documents(ext):
+    if getattr(ext, "documents", None) is None:
+        raise peer.Error("not_ready", "文档评论正在初始化")
+    return ext.documents
+
+def _doc_source(backend, args, resolve=True):
+    account = _text(args, "account") or backend.personal_account()
+    source = {"account": account, "token": _require(args, "token"), "feed_id": _require(args, "feed_id")}
+    # The web comment layer needs feed type + document URL. Resolve them from
+    # the live feed because they are not part of the agent action contract.
+    if resolve:
+        client = getattr(backend, "client", None)
+        refresh = getattr(getattr(backend, "doc_feed", None), "refresh", None)
+        if client is not None and callable(refresh):
+            feed, _messages = refresh(client, source["feed_id"])
+            source["type"] = _nonneg_int(feed.get("type") or 0, "feed type")
+            if feed.get("url"):
+                source["url"] = str(feed["url"])
+    return source
+
+def _doc_call(ext, args, action, **extra):
+    backend = ext._backend()
+    request = {"source": _doc_source(backend, args, resolve=action != "generate"), "action": action}
+    request.update(extra)
+    return _documents(ext).action(backend, request) or {}
+
+def _read_doc_comments(ext, args, rid):
+    comment, cursor = _text(args, "comment"), _text(args, "cursor")
+    action = "replies" if comment else "list"
+    extra = {k: v for k, v in (("comment", comment), ("cursor", cursor)) if v}
+    payload = _doc_call(ext, args, action, **extra)
+    if action == "list":
+        text = "文档评论列表 %d 条" % len(payload.get("comments") or [])
+    else:
+        text = "评论 %s 的回复 %d 条" % (comment, len(payload.get("replies") or payload.get("comments") or []))
+    return _result(text, items=[payload])
+
+def _draft_doc_reply(ext, args, rid):
+    payload = _doc_call(ext, args, "generate", ref=rid, text=_text(args, "hint"),
+                        draft_context=_text(args, "context"))
+    return _result("已起草文档回复（未发送）：%s" % _clip(payload.get("draft"), 500), items=[payload])
+
+def _reply_doc_comment(ext, args, rid):
+    comment, text = _require(args, "comment"), _require(args, "text")
+    payload = _doc_call(ext, args, "reply", comment=comment, text=text, ref=rid)
+    return _result("已回复文档评论 %s" % comment, items=[payload])
+
+def _set_doc_comment_status(ext, args, rid):
+    comment = _require(args, "comment")
+    solved = _bool(args, "solved", required=True)
+    payload = _doc_call(ext, args, "resolve" if solved else "reopen", comment=comment)
+    return _result("文档评论 %s 已%s" % (comment, "解决" if solved else "重开"), items=[payload])
+
+def _mark_doc_read(ext, args, rid):
+    notices = _split_tokens(_require(args, "notices"))
+    payload = _doc_call(ext, args, "read_many", notices=notices)
+    return _result("已同步 %d 条文档通知已读：%s" % (len(notices), payload.get("status") or "ok"), items=[payload])
+
+HANDLERS = {
+    "get_chat": _get_chat, "read_messages": _read_messages, "read_message": _read_message,
+    "read_topic": _read_topic, "download_media": _download_media, "send_message": _send_message,
+    "send_images": lambda e, a, r: _send_media(e, a, r, "images"),
+    "send_files": lambda e, a, r: _send_media(e, a, r, "files"),
+    "recall_message": _recall_message, "react_message": _react_message,
+    "forward_message": _forward_message, "forward_topic": _forward_topic,
+    "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
+    "message_readers": _message_readers, "list_emojis": _list_emojis,
+    "card_action": _card_action, "calendar_rsvp": _calendar_rsvp,
+    "read_doc_comments": _read_doc_comments, "draft_doc_reply": _draft_doc_reply,
+    "reply_doc_comment": _reply_doc_comment, "set_doc_comment_status": _set_doc_comment_status,
+    "mark_doc_read": _mark_doc_read,
+}
+
+def execute(ext, name, args, request_id):
+    """Run one action; ValueError/JSON problems become invalid_params.
+
+    peer.Error is preserved (uncertain/not_signed_in/media errors...); other
+    unexpected exceptions propagate to the peer frame layer.
+    """
+    try:
+        handler = HANDLERS.get(str(name or ""))
+        if handler is None:
+            raise peer.Error("unknown_action", "未知的飞书动作：%s" % name)
+        return handler(ext, _as_args(args), str(request_id or ""))
+    except peer.Error:
+        raise
+    except (ValueError, binascii.Error) as exc:
+        raise peer.Error("invalid_params", str(exc) or "参数无效") from exc

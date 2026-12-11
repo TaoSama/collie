@@ -1,0 +1,497 @@
+"""Offline tests for adapter/agent_actions.py (#5-27); no network/account."""
+import base64
+import json
+import os
+import stat
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "pkg", "adapter"))
+
+import agent_actions as aa  # noqa: E402
+import peer  # noqa: E402
+
+FOOTER = "AI 代发（Collie）"
+ALL_NAMES = {"get_chat", "read_messages", "read_message", "read_topic", "download_media",
+             "send_message", "send_images", "send_files", "recall_message", "react_message",
+             "forward_message", "forward_topic", "subscribe_topic", "mark_read", "message_readers",
+             "list_emojis", "card_action", "calendar_rsvp", "read_doc_comments", "draft_doc_reply",
+             "reply_doc_comment", "set_doc_comment_status", "mark_doc_read"}
+
+
+def write_file(path, content=b"abc"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(content)
+    return path
+
+
+def err(code, msg="m"):
+    return peer.Error(code, msg)
+
+
+class FakeNative:
+    def __init__(self, result=None, error=None):
+        self.calls, self.result, self.error = [], {} if result is None else result, error
+    def action(self, payload):
+        self.calls.append(payload)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class FakeHistory:
+    def __init__(self, media=None, error=None):
+        self.media_calls = []
+        self.media_result = media or {"mime": "text/plain", "data": base64.b64encode(b"hello").decode()}
+        self.error = error
+    def media(self, chat, mid, key):
+        self.media_calls.append((chat, mid, key))
+        if self.error is not None:
+            raise self.error
+        return self.media_result
+
+class FakeBackend:
+    def __init__(self, history=None):
+        self.native_inbox = FakeNative()
+        self.history = history or FakeHistory()
+        self.chats_calls, self.unread_calls = [], []
+        self.recent_calls, self.mark_calls = [], []
+        self.emoji_calls, self.inbox_action_calls = [], []
+        self.chats = {"41": {"id": "41", "name": "测试群", "chatMode": 1}}
+        self.unread_map = {"41": {"unread": 3, "name": "测试群"}}
+        self.recent = {"messages": [{"id": "m1", "text": "你好", "preview": "你好"}], "history": {"cursor": "c1"}}
+        self.emoji = {"emoji": [{"key": "THUMBSUP", "label": "赞"}], "recent_emoji": ["THUMBSUP"]}
+        self.inbox_action_result = {"toast": "ok", "message": {"id": "m9"}}
+        self.mark_result = (["41"], {"99": "飞书里没有这个会话"})
+        self.client = types.SimpleNamespace()
+        self.doc_feed = None
+        self.account = "feishu:u1"
+    def personal_account(self):
+        return self.account
+    def chats_now(self, ids):
+        self.chats_calls.append(list(ids))
+        return {k: v for k, v in self.chats.items() if k in ids}
+    def unread(self, ids, known=None):
+        self.unread_calls.append(list(ids))
+        if known is None:
+            self.chats_now(ids)
+        return {k: v for k, v in self.unread_map.items() if k in ids}
+    def inbox_recent(self, chat, before=""):
+        self.recent_calls.append((chat, before))
+        return self.recent
+    def mark_read(self, chats, max_unread=None):
+        self.mark_calls.append((list(chats), dict(max_unread or {})))
+        return self.mark_result
+    def emoji_picker(self):
+        return self.emoji
+    def inbox_action(self, params):
+        self.inbox_action_calls.append(params)
+        return self.inbox_action_result
+    def inbox_lark_action(self, params):
+        return self.native_inbox.action(params)
+
+
+class FakeExt:
+    def __init__(self, backend=None, data=None, send_error=None):
+        self.backend = backend or FakeBackend()
+        self.data, self.documents = data, None
+        self.send_calls, self.send_error = [], send_error
+        self.send_result = {"message_id": "sent-1"}
+    def _backend(self):
+        return self.backend
+    def send(self, params):
+        self.send_calls.append(params)
+        if self.send_error is not None:
+            raise self.send_error
+        return self.send_result
+
+
+class FakeDocs:
+    def __init__(self, result=None, error=None):
+        self.calls, self.result, self.error = [], {} if result is None else result, error
+    def action(self, backend, request):
+        self.calls.append((backend, request))
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def execute(ext, name, args=None, rid="r1"):
+    return aa.execute(ext, name, args or {}, rid)
+
+class DispatchTests(unittest.TestCase):
+    def test_registry_covers_23_actions(self):
+        self.assertEqual(set(aa.HANDLERS), ALL_NAMES)
+        self.assertEqual(len(aa.HANDLERS), 23)
+    def test_unknown_action_and_bad_args(self):
+        with self.assertRaises(peer.Error) as cm:
+            execute(FakeExt(), "nope")
+        self.assertEqual(cm.exception.code, "unknown_action")
+        with self.assertRaises(peer.Error) as cm:
+            aa.execute(FakeExt(), "get_chat", ["x"], "r")
+        self.assertEqual(cm.exception.code, "invalid_params")
+    def test_missing_required(self):
+        cases = [("get_chat", {}), ("send_message", {"chat": "c"}),
+                 ("react_message", {"chat": "c", "message_id": "m"}), ("mark_read", {}),
+                 ("download_media", {"chat": "c"}),
+                 ("calendar_rsvp", {"chat": "c", "message_id": "m"})]
+        for name, args in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(peer.Error) as cm:
+                    execute(FakeExt(), name, args)
+                self.assertEqual(cm.exception.code, "invalid_params")
+    def test_peer_error_preserved_value_error_mapped(self):
+        b = FakeBackend()
+        b.native_inbox.error = err("uncertain", "可能已发出")
+        with self.assertRaises(peer.Error) as cm:
+            execute(FakeExt(b), "recall_message", {"chat": "41", "message_id": "m1"})
+        self.assertEqual((cm.exception.code, cm.exception.message), ("uncertain", "可能已发出"))
+        b2 = FakeBackend()
+        b2.inbox_recent = lambda chat, before="": (_ for _ in ()).throw(ValueError("坏参数"))
+        with self.assertRaises(peer.Error) as cm:
+            execute(FakeExt(b2), "read_messages", {"chat": "41"})
+        self.assertEqual(cm.exception.code, "invalid_params")
+        self.assertIn("坏参数", cm.exception.message)
+    def test_unexpected_exception_propagates(self):
+        b = FakeBackend()
+        b.chats_now = lambda ids: (_ for _ in ()).throw(RuntimeError("boom"))
+        with self.assertRaises(RuntimeError):
+            execute(FakeExt(b), "get_chat", {"chat": "41"})
+
+class SendTests(unittest.TestCase):
+    def test_send_message_params_footer_ref_reply(self):
+        ext = FakeExt()
+        out = execute(ext, "send_message",
+                      {"chat": "41", "text": "你好", "footer": "伪造", "reply_to": "m9",
+                       "reply_mode": "quote", "extra": 1}, "req-1")
+        self.assertEqual(ext.send_calls[0], {"ref": "req-1", "chat": "41", "footer": FOOTER,
+                                              "reply_to": "m9", "reply_mode": "quote", "text": "你好"})
+        self.assertEqual(out["items"][0], {"message_id": "sent-1"})
+        self.assertIn("sent-1", out["text"])
+    def test_caller_footer_never_used_and_mode_validated(self):
+        ext = FakeExt()
+        execute(ext, "send_message", {"chat": "41", "text": "x", "footer": "伪造尾标"})
+        self.assertEqual(ext.send_calls[0]["footer"], FOOTER)
+        with self.assertRaises(peer.Error):
+            execute(FakeExt(), "send_message", {"chat": "41", "text": "x", "reply_mode": "nope"})
+    def test_action_does_not_dedupe_but_ext_send_claims_ref(self):
+        ext = FakeExt()
+        for _ in range(2):
+            execute(ext, "send_message", {"chat": "41", "text": "x"}, "same")
+        self.assertEqual(len(ext.send_calls), 2)  # delegation: ext.send owns idempotency
+    def test_real_ext_send_claims_ref_once(self):
+        from main import Extension
+        with tempfile.TemporaryDirectory() as data:
+            ext = Extension()
+            ext.data, ext.account, ext.backend = data, "acc", types.SimpleNamespace()
+            ext.lark = types.SimpleNamespace(NotSent=type("N", (Exception,), {}),
+                                             Unsure=type("U", (Exception,), {}))
+            posts = []
+
+            class B:
+                def post(self, chat, text, footer, reply_to="", reply_mode="", **kw):
+                    posts.append((chat, text, footer, reply_to, reply_mode))
+                    return "mid-%d" % len(posts)
+
+            ext.backend = B()
+            args = {"chat": "41", "text": "同一条"}
+            r1, r2, r3 = (execute(ext, "send_message", args, "ref-1"),
+                          execute(ext, "send_message", args, "ref-1"),
+                          execute(ext, "send_message", args, "ref-2"))
+            self.assertEqual(len(posts), 2)
+            self.assertEqual([r["items"][0]["message_id"] for r in (r1, r2, r3)],
+                             ["mid-1", "mid-1", "mid-2"])
+            self.assertEqual(posts[0][2], FOOTER)
+
+class MediaPathTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = self.tmp.name
+        self.img = write_file(os.path.join(self.data, "a.png"), b"PNGDATA")
+        self.file = write_file(os.path.join(self.data, "b.pdf"), b"PDFDATA")
+    def test_images_blob_marker_and_text(self):
+        ext = FakeExt(data=self.data)
+        out = execute(ext, "send_images", {"chat": "41", "paths": self.img}, "r-img")
+        p = ext.send_calls[0]
+        self.assertEqual((p["ref"], p["footer"], p["text"]), ("r-img", FOOTER, FOOTER))
+        blob = p["images"][0]
+        self.assertEqual((blob["name"], blob["mime"], base64.b64decode(blob["data"])),
+                         ("a.png", "image/png", b"PNGDATA"))
+        self.assertNotIn("files", p)
+        self.assertIn("1 个图片", out["text"])
+        ext2 = FakeExt()
+        execute(ext2, "send_images", {"chat": "41", "paths": self.img, "text": "看图"})
+        self.assertEqual(ext2.send_calls[0]["text"], "看图")
+    def test_files_blob_limit_and_injection(self):
+        self.assertGreater(aa._file_limit(), 0)
+        ext = FakeExt()
+        execute(ext, "send_files", {"chat": "41", "paths": self.file}, "r-file")
+        p = ext.send_calls[0]
+        self.assertEqual(p["text"], FOOTER)
+        blob = p["files"][0]
+        self.assertEqual((blob["name"], blob["mime"], base64.b64decode(blob["data"])),
+                         ("b.pdf", "application/pdf", b"PDFDATA"))
+        fake_mod = types.ModuleType("lark_files")
+        fake_mod.FILE_MOST = 4
+        with patch.dict(sys.modules, {"lark_files": fake_mod}):
+            with self.assertRaises(peer.Error) as cm:
+                execute(FakeExt(), "send_files", {"chat": "41", "paths": self.file})
+        self.assertEqual(cm.exception.code, "invalid_params")
+    def test_newline_paths_dedup_and_validation(self):
+        other = write_file(os.path.join(self.data, "c.txt"), b"ccc")
+        ext = FakeExt()
+        execute(ext, "send_files", {"chat": "41",
+                                    "paths": "\n%s\n%s\n%s\n" % (self.file, other, self.file)})
+        self.assertEqual([b["name"] for b in ext.send_calls[0]["files"]], ["b.pdf", "c.txt"])
+        cases = [os.path.relpath(self.img), os.path.join(self.data, "nope"), self.data,
+                 write_file(os.path.join(self.data, "empty"), b"")]
+        for path in cases:
+            with self.subTest(path=path):
+                with self.assertRaises(peer.Error):
+                    execute(FakeExt(), "send_images", {"chat": "41", "paths": path})
+        with self.assertRaises(peer.Error):
+            execute(FakeExt(), "send_images", {"chat": "41", "paths": "  \n "})
+    def test_image_size_limit(self):
+        big = write_file(os.path.join(self.data, "big.png"), b"x" * 11)
+        with patch.object(aa, "_image_limits", return_value=(10, 100)):
+            with self.assertRaises(peer.Error) as cm:
+                execute(FakeExt(), "send_images", {"chat": "41", "paths": big})
+        self.assertIn("单个图片不能超过", cm.exception.message)
+        self.assertIn("big.png", cm.exception.message)
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = self.tmp.name
+    def test_write_0600_atomic_under_data(self):
+        backend = FakeBackend(FakeHistory(media={"mime": "image/png", "data": base64.b64encode(b"\x89PNG").decode()}))
+        out = execute(FakeExt(backend, data=self.data), "download_media",
+                      {"chat": "41", "message_id": "8002", "key": "img_v3_x", "name": "图.png"})
+        self.assertEqual(backend.history.media_calls, [("41", "8002", "img_v3_x")])
+        f = out["files"][0]
+        self.assertTrue(os.path.isabs(f["path"]) and f["path"].startswith(os.path.join(self.data, "downloads")))
+        with open(f["path"], "rb") as h:
+            self.assertEqual(h.read(), b"\x89PNG")
+        self.assertEqual(stat.S_IMODE(os.stat(f["path"]).st_mode), 0o600)
+        self.assertEqual(os.listdir(os.path.join(self.data, "downloads")), ["图.png"])
+    def test_traversal_name_confined_and_fallback(self):
+        out = execute(FakeExt(data=self.data), "download_media",
+                      {"chat": "41", "message_id": "1", "key": "k", "name": "../../evil.sh"})
+        path = out["files"][0]["path"]
+        self.assertEqual(os.path.basename(path), "evil.sh")
+        self.assertTrue(path.startswith(os.path.join(self.data, "downloads")))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "evil.sh")))
+        out2 = execute(FakeExt(data=self.data), "download_media",
+                       {"chat": "41", "message_id": "8002", "key": "img_v3_example"})
+        name = os.path.basename(out2["files"][0]["path"])
+        self.assertTrue(name.startswith("media-8002-img_v3_example") and name.endswith(".txt"))
+        out3 = execute(FakeExt(data=self.data), "download_media",
+                       {"chat": "41", "message_id": "1", "key": "k", "name": "x." + "a" * 130})
+        self.assertLessEqual(len(os.path.basename(out3["files"][0]["path"])), aa.NAME_MOST)
+    def test_bad_base64_and_peer_error(self):
+        b = FakeBackend(FakeHistory(media={"mime": "text/plain", "data": "not base64!!"}))
+        with self.assertRaises(peer.Error) as cm:
+            execute(FakeExt(b, data=self.data), "download_media",
+                    {"chat": "41", "message_id": "1", "key": "k"})
+        self.assertEqual(cm.exception.code, "invalid_params")
+        b2 = FakeBackend(FakeHistory(error=err("media_forbidden", "没有权限")))
+        with self.assertRaises(peer.Error) as cm:
+            execute(FakeExt(b2, data=self.data), "download_media",
+                    {"chat": "41", "message_id": "1", "key": "k"})
+        self.assertEqual(cm.exception.code, "media_forbidden")
+
+class ReadMappingTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = FakeBackend()
+        self.ext = FakeExt(self.backend)
+    def test_get_chat_merge_and_unknown(self):
+        out = execute(self.ext, "get_chat", {"chat": "41"})
+        self.assertEqual(self.backend.chats_calls, [["41"]])
+        self.assertEqual(self.backend.unread_calls, [["41"]])
+        item = out["items"][0]
+        self.assertEqual((item["info"]["name"], item["unread"]["unread"]), ("测试群", 3))
+        self.assertIn("未读 3", out["text"])
+        self.backend.chats, self.backend.unread_map = {}, {}
+        with self.assertRaises(peer.Error):
+            execute(self.ext, "get_chat", {"chat": "999"})
+    def test_read_messages_before(self):
+        out = execute(self.ext, "read_messages", {"chat": "41", "before": "c0"})
+        self.assertEqual(self.backend.recent_calls, [("41", "c0")])
+        self.assertEqual(out["items"][0]["messages"][0]["id"], "m1")
+        self.assertIn("你好", out["text"])
+    def test_read_message_uses_render(self):
+        rendered = {"id": "m1", "sender_name": "乙", "text": "正文", "preview": "正文"}
+        with patch.object(aa.actions, "_pull_message", return_value={"id": "m1"}) as pull, \
+                patch.object(aa.actions, "_render_message", return_value=rendered) as render:
+            out = execute(self.ext, "read_message", {"chat": "41", "message_id": "m1"})
+        pull.assert_called_once_with(self.backend, "41", "m1")
+        render.assert_called_once_with(self.backend, {"id": "m1"}, "41")
+        self.assertEqual(out["items"][0]["text"], "正文")
+        self.assertIn("乙", out["text"])
+    def test_topic_readers_emojis(self):
+        with self.assertRaises(peer.Error):
+            execute(self.ext, "read_topic", {"chat": "41"})
+        self.backend.native_inbox.result = {"messages": [{"id": "t1"}]}
+        out = execute(self.ext, "read_topic", {"chat": "41", "thread_id": "t1"})
+        self.assertEqual(self.backend.native_inbox.calls[0],
+                         {"action": "topic", "chat_id": "41", "thread_id": "t1", "message_id": ""})
+        self.assertEqual(len(out["items"][0]["messages"]), 1)
+        self.backend.native_inbox.result = {"group_readers": {"read": [{"name": "a"}], "unread": []}}
+        out = execute(self.ext, "message_readers", {"chat": "41", "message_id": "m9"})
+        self.assertEqual(self.backend.native_inbox.calls[-1]["action"], "readers")
+        self.assertIn("已读 1 人", out["text"])
+        out = execute(self.ext, "list_emojis", {})
+        self.assertEqual(out["items"][0]["emoji"][0]["key"], "THUMBSUP")
+    def test_mark_read_split_and_max_unread(self):
+        execute(self.ext, "mark_read", {"chats": "41,42\n43", "max_unread": 2})
+        self.assertEqual(self.backend.mark_calls[0], (["41", "42", "43"], {"41": 2, "42": 2, "43": 2}))
+        with self.assertRaises(peer.Error):
+            execute(self.ext, "mark_read", {"chats": "41", "max_unread": {"41": 5}})
+        out = execute(self.ext, "mark_read", {"chats": "41"})
+        self.assertEqual(out["items"][0]["failed"], {"99": "飞书里没有这个会话"})
+        self.assertIn("失败", out["text"])
+
+class ActionMappingTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = FakeBackend()
+        self.ext = FakeExt(self.backend)
+    def test_native_actions_payloads(self):
+        execute(self.ext, "recall_message", {"chat": "41", "message_id": "m1"})
+        self.assertEqual(self.backend.native_inbox.calls[-1]["action"], "recall")
+        execute(self.ext, "react_message",
+                {"chat": "41", "message_id": "m1", "key": "THUMBSUP", "active": True})
+        self.assertEqual(self.backend.native_inbox.calls[-1],
+                         {"action": "reaction", "chat_id": "41", "message_id": "m1",
+                          "key": "THUMBSUP", "active": True})
+        execute(self.ext, "forward_message", {"chat": "41", "message_id": "m1", "target": "77"})
+        self.assertEqual(self.backend.native_inbox.calls[-1]["target"], "77")
+        execute(self.ext, "forward_topic",
+                {"chat": "41", "thread_id": "t1", "target": "77", "message_id": "m1"})
+        self.assertEqual(self.backend.native_inbox.calls[-1],
+                         {"action": "forward", "chat_id": "41", "thread_id": "t1",
+                          "target": "77", "message_id": "m1"})
+        execute(self.ext, "subscribe_topic", {"chat": "41", "thread_id": "t1", "active": False})
+        self.assertFalse(self.backend.native_inbox.calls[-1]["active"])
+        with self.assertRaises(peer.Error):
+            execute(self.ext, "react_message",
+                    {"chat": "41", "message_id": "m1", "key": "k", "active": "maybe"})
+    def test_card_action_params(self):
+        execute(self.ext, "card_action",
+                {"chat": "41", "message_id": "m1", "action_id": "a1", "value": "v", "params": '{"x": 1}'})
+        call = self.backend.inbox_action_calls[0]
+        self.assertEqual((call["params"], call["action_id"], call["value"]), ({"x": 1}, "a1", "v"))
+        execute(self.ext, "card_action",
+                {"chat": "41", "message_id": "m1", "action_id": "a1", "params": {"y": 2}})
+        self.assertEqual(self.backend.inbox_action_calls[1]["params"], {"y": 2})
+        with self.assertRaises(peer.Error):
+            execute(self.ext, "card_action",
+                    {"chat": "41", "message_id": "m1", "action_id": "a", "params": "{bad"})
+    def test_calendar_rsvp(self):
+        for response in ("accept", "decline", "tentative"):
+            execute(self.ext, "calendar_rsvp",
+                    {"chat": "41", "message_id": "m1", "response": response.upper()})
+            call = self.backend.inbox_action_calls[-1]
+            self.assertEqual((call["kind"], call["value"], call["action_id"]),
+                             ("calendar", response, "cal:rsvp"))
+        with self.assertRaises(peer.Error):
+            execute(self.ext, "calendar_rsvp", {"chat": "41", "message_id": "m1", "response": "maybe"})
+
+class DocTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = FakeBackend()
+        self.docs = FakeDocs(result={"comments": [], "draft": "草稿正文"})
+        self.ext = FakeExt(self.backend)
+        self.ext.documents = self.docs
+        self.backend.doc_feed = types.SimpleNamespace(
+            refresh=lambda client, feed_id: ({"type": 22, "url": "https://x/docx/TOK", "token": "TOK"}, {}))
+    def req(self, index=-1):
+        return self.docs.calls[index][1]
+    def test_list_resolves_source_and_comment_variants(self):
+        execute(self.ext, "read_doc_comments", {"account": "feishu:u1", "token": "TOK", "feed_id": "123"})
+        self.assertEqual(self.req(0)["action"], "list")
+        self.assertEqual(self.req(0)["source"],
+                         {"account": "feishu:u1", "token": "TOK", "feed_id": "123",
+                          "type": 22, "url": "https://x/docx/TOK"})
+        execute(self.ext, "read_doc_comments", {"token": "TOK", "feed_id": "1", "comment": "c1"})
+        self.assertEqual(self.req()["action"], "replies")
+        execute(self.ext, "read_doc_comments",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "cursor": "cur"})
+        self.assertEqual((self.req()["action"], self.req()["cursor"]), ("replies", "cur"))
+    def test_draft_reply_refs_and_status_read(self):
+        execute(self.ext, "draft_doc_reply",
+                {"token": "TOK", "feed_id": "1", "hint": "更简短", "context": "原文"}, "req-doc-1")
+        self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["text"],
+                          self.req()["draft_context"]), ("generate", "req-doc-1", "更简短", "原文"))
+        execute(self.ext, "reply_doc_comment",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "收到"}, "req-doc-2")
+        self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["comment"]),
+                         ("reply", "req-doc-2", "c1"))
+        execute(self.ext, "set_doc_comment_status",
+                {"token": "T", "feed_id": "1", "comment": "c", "solved": True})
+        self.assertEqual(self.req()["action"], "resolve")
+        execute(self.ext, "set_doc_comment_status",
+                {"token": "T", "feed_id": "1", "comment": "c", "solved": False})
+        self.assertEqual(self.req()["action"], "reopen")
+        execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "101,102\n103"})
+        self.assertEqual((self.req()["action"], self.req()["notices"]),
+                         ("read_many", ["101", "102", "103"]))
+    def test_default_account_no_feed_not_ready_and_preserved_error(self):
+        self.backend.client, self.backend.doc_feed = None, None
+        execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
+        self.assertEqual(self.req()["source"]["account"], "feishu:u1")
+        self.assertNotIn("type", self.req()["source"])
+        self.ext.documents = None
+        with self.assertRaises(peer.Error) as cm:
+            execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
+        self.assertEqual(cm.exception.code, "not_ready")
+        self.ext.documents = self.docs
+        self.docs.error = err("disabled", "文档已读同步未开启")
+        with self.assertRaises(peer.Error) as cm:
+            execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})
+        self.assertEqual(cm.exception.code, "disabled")
+
+class SmokeTests(unittest.TestCase):
+    def test_every_action_runs_and_is_json_safe(self):
+        with tempfile.TemporaryDirectory() as data:
+            backend = FakeBackend()
+            ext = FakeExt(backend, data=data)
+            ext.documents = FakeDocs(result={"comments": [], "draft": "d", "status": "read"})
+            backend.doc_feed = types.SimpleNamespace(refresh=lambda c, f: ({"type": 22, "url": "u"}, {}))
+            blob = write_file(os.path.join(data, "a.png"), b"x")
+            args = {
+                "get_chat": {"chat": "41"}, "read_messages": {"chat": "41"},
+                "read_topic": {"chat": "41", "thread_id": "t"},
+                "download_media": {"chat": "41", "message_id": "m", "key": "k"},
+                "send_message": {"chat": "41", "text": "hi"},
+                "send_images": {"chat": "41", "paths": blob}, "send_files": {"chat": "41", "paths": blob},
+                "recall_message": {"chat": "41", "message_id": "m"},
+                "react_message": {"chat": "41", "message_id": "m", "key": "k", "active": True},
+                "forward_message": {"chat": "41", "message_id": "m", "target": "7"},
+                "forward_topic": {"chat": "41", "thread_id": "t", "target": "7"},
+                "subscribe_topic": {"chat": "41", "thread_id": "t", "active": True},
+                "mark_read": {"chats": "41"}, "message_readers": {"chat": "41", "message_id": "m"},
+                "list_emojis": {}, "card_action": {"chat": "41", "message_id": "m", "action_id": "a"},
+                "calendar_rsvp": {"chat": "41", "message_id": "m", "response": "accept"},
+                "read_doc_comments": {"token": "T", "feed_id": "1"},
+                "draft_doc_reply": {"token": "T", "feed_id": "1"},
+                "reply_doc_comment": {"token": "T", "feed_id": "1", "comment": "c", "text": "t"},
+                "set_doc_comment_status": {"token": "T", "feed_id": "1", "comment": "c", "solved": True},
+                "mark_doc_read": {"token": "T", "feed_id": "1", "notices": "1"}}
+            with patch.object(aa.actions, "_pull_message", return_value={}), \
+                    patch.object(aa.actions, "_render_message", return_value={"id": "m", "text": "x"}):
+                for name, arg in args.items():
+                    with self.subTest(name=name):
+                        out = execute(ext, name, arg, "smoke-" + name)
+                        self.assertIsInstance(out["text"], str)
+                        json.dumps(out, ensure_ascii=False)
+                json.dumps(execute(ext, "read_message", {"chat": "41", "message_id": "m"}))
+
+if __name__ == "__main__":
+    unittest.main()

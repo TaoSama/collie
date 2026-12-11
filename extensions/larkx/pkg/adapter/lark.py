@@ -407,7 +407,7 @@ class Feishu(FeishuConversations, FeishuSending):
             out.update(r.get("chats") or {})
         return out
 
-    def unread(self, chats):
+    def unread(self, chats, known=None):
         """Each chat's unread count in Feishu, and whether an unread message there @-mentions you or
         everyone; chats it doesn't know are left out. When the @ list can't be read, at_me isn't said."""
         try:
@@ -417,7 +417,7 @@ class Feishu(FeishuConversations, FeishuSending):
             at = None
         out, looked = {}, 0
         sample = history.read_sample()
-        for k, v in self.chats_now(chats).items():
+        for k, v in (self.chats_now(chats) if known is None else known).items():
             out[k] = {"unread": unread_of(v)}
             stream = "t" if v.get("chatMode") == CHAT_TOPICS else "m"
             if boundary := history.read_boundary(v, stream, self.me):

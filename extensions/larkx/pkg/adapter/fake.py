@@ -211,8 +211,15 @@ class Fake:
     # Unread counts as the fake Feishu has them: more than came while Collie ran.
     UNREAD = {"c_dm": 3, "c_group": 2}
 
-    def unread(self, chats):
-        return {c: {"unread": self.UNREAD[c], "at_me": c == "c_group"} for c in chats if c in self.UNREAD}
+    def chats_now(self, chats):
+        known = set(CHAT_NAMES) | {"c_self"}
+        return {chat: {"id": chat, "name": ACCOUNT if chat == "c_self" else CHAT_NAMES[chat],
+                       "chatMode": 3 if chat == TOPICS else 0}
+                for chat in chats if chat in known}
+
+    def unread(self, chats, known=None):
+        known = self.chats_now(chats) if known is None else known
+        return {c: {"unread": self.UNREAD[c], "at_me": c == "c_group"} for c in known if c in self.UNREAD}
 
     def mark_read(self, chats, max_unread=None):
         self.UNREAD = dict(self.UNREAD)  # this Feishu's own, not the class's

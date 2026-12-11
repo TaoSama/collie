@@ -94,7 +94,11 @@ type actionOut struct {
 }
 
 func isHubExtAction(m *ExtManifest, name string) bool {
-	return m.Runtime.Feature == featureUsage || (m.ID == larkxID && isLarkPersonalToneAction(name))
+	return m.Runtime.Feature == featureUsage || (m.ID == larkxID && (isLarkPersonalToneAction(name) || isLarkInboxAction(name)))
+}
+
+func hubExtActionNeedsRun(m *ExtManifest, name string) bool {
+	return m.ID == larkxID && name == larkActionDraftMessage
 }
 
 func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool) (*actionOut, error) {
@@ -109,7 +113,7 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 	switch {
 	case a == nil:
 		return nil, extproto.Errorf(errRefused, "%s has no action %q (collie ext list)", id, name)
-	case !set.Enabled || (r == nil && !hubAction):
+	case !set.Enabled || (r == nil && (!hubAction || hubExtActionNeedsRun(m, name))):
 		return nil, extproto.Errorf(errRefused, "%s is off: turn it on in 自动化 → 接入", id)
 	case !a.Readonly && readOnlyCaller:
 		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话不能执行，请本人在 Collie 主聊里发起", id, name)
@@ -137,6 +141,18 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 	if id == larkxID && isLarkPersonalToneAction(name) {
 		started := time.Now()
 		out, err := h.doLarkPersonalToneAction(name, args)
+		h.audit(id, name, time.Since(started), err)
+		if err != nil {
+			return nil, err
+		}
+		out.Untrusted = a.Untrusted
+		return out, nil
+	}
+	if id == larkxID && isLarkInboxAction(name) {
+		ctx, cancel := context.WithTimeout(ctx, a.wait())
+		defer cancel()
+		started := time.Now()
+		out, err := h.doLarkInboxAction(ctx, name, args)
 		h.audit(id, name, time.Since(started), err)
 		if err != nil {
 			return nil, err
