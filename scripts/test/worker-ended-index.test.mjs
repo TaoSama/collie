@@ -315,3 +315,85 @@ test("a legacy placeholder without a creation timestamp still accepts its detail
   assert.equal(applied.ended_index, undefined, "the timestamp-less placeholder is replaced once the detail lands");
   assert.equal(applied.task, "full-legacy");
 });
+
+test("the hydration cache fast path rejects a record from another generation", async () => {
+  const shared = loadPresence();
+  shared.sup = shared.normSup({
+    workers: [],
+    ended_worker_index: [
+      { name: "old-1", kind: "claude", status: "done", ended: true, created_at: "2026-12-11T01:00:00Z" },
+    ],
+    router: {}, pending: [], entries: [],
+  });
+  shared.api = (path) => {
+    shared.apiCalls.push(path);
+    return Promise.resolve({ worker: { name: "old-1", task: "full-t1", ended: true, created_at: "2026-12-11T01:00:00Z" } });
+  };
+  await shared.hydrateWorker("old-1");
+  assert.equal(shared.apiCalls.length, 1);
+
+  // A later frame reuses the name for a new generation while the cache still
+  // holds t1. The fast path must not hand back the stale cached record.
+  shared.sup = shared.normSup({
+    workers: [],
+    ended_worker_index: [
+      { name: "old-1", kind: "claude", status: "done", ended: true, created_at: "2026-12-11T02:00:00Z" },
+    ],
+    router: {}, pending: [], entries: [],
+  });
+  shared.api = (path) => {
+    shared.apiCalls.push(path);
+    return Promise.resolve({ worker: { name: "old-1", task: "full-t2", ended: true, created_at: "2026-12-11T02:00:00Z" } });
+  };
+  const next = await shared.hydrateWorker("old-1");
+  assert.equal(shared.apiCalls.length, 2, "a generation mismatch issues a fresh detail request");
+  assert.equal(next.task, "full-t2");
+  const applied = shared.sup.workers.find((w) => w.name === "old-1");
+  assert.equal(applied.task, "full-t2");
+  assert.equal(applied.created_at, "2026-12-11T02:00:00Z");
+});
+
+test("in-flight hydration is keyed by generation, not the reused name alone", async () => {
+  const shared = loadPresence();
+  shared.sup = shared.normSup({
+    workers: [],
+    ended_worker_index: [
+      { name: "old-1", kind: "claude", status: "done", ended: true, created_at: "2026-12-11T01:00:00Z" },
+    ],
+    router: {}, pending: [], entries: [],
+  });
+  const resolvers = [];
+  const payloads = [
+    { worker: { name: "old-1", task: "task-1", ended: true, created_at: "2026-12-11T01:00:00Z" } },
+    { worker: { name: "old-1", task: "task-2", ended: true, created_at: "2026-12-11T02:00:00Z" } },
+  ];
+  shared.api = (path) => {
+    shared.apiCalls.push(path);
+    const payload = payloads[resolvers.length]; // captured at request time, not resolve time
+    return new Promise((resolve) => resolvers.push(() => resolve(payload)));
+  };
+  const t1Inflight = shared.hydrateWorker("old-1");
+  assert.equal(shared.apiCalls.length, 1);
+
+  // Before t1 resolves, a t2 placeholder takes the name. A second hydration
+  // must not await the t1 promise; it opens its own generation-scoped request.
+  shared.sup = shared.normSup({
+    workers: [],
+    ended_worker_index: [
+      { name: "old-1", kind: "claude", status: "done", ended: true, created_at: "2026-12-11T02:00:00Z" },
+    ],
+    router: {}, pending: [], entries: [],
+  });
+  const t2Inflight = shared.hydrateWorker("old-1");
+  assert.notEqual(t1Inflight, t2Inflight, "different generations get distinct in-flight promises");
+  assert.equal(shared.apiCalls.length, 2, "the new generation issues its own detail request");
+
+  resolvers[1]();
+  const t2 = await t2Inflight;
+  assert.equal(t2.task, "task-2");
+  assert.equal(shared.sup.workers.find((w) => w.name === "old-1").task, "task-2", "t2 placeholder is filled by its own response");
+  resolvers[0]();
+  await t1Inflight;
+  assert.equal(shared.sup.workers.find((w) => w.name === "old-1").task, "task-2",
+    "the late t1 response cannot downgrade the t2 generation that already applied");
+});
