@@ -337,6 +337,22 @@ class FileDelivery(unittest.TestCase):
         post.assert_not_called()
         self.assertFalse(f.client.sent)
 
+    def test_overflow_link_before_footer_renders_the_footer_once(self):
+        # R3: the hub puts the download block ahead of the trailing footer, so
+        # the adapter's suffix strip keeps working and the rich post carries
+        # one footer instead of a body copy plus the footer quote.
+        footer = "🤖 AI 代答，仅供参考 · TestAgent · TestModel · 1秒"
+        block = "文件太大，发下载链接（24 小时内有效）：\nsecond.bin：https://hub.example/dl/o1/1?exp=1&sig=a"
+        wire_text = "正文\n\n" + block + "\n\n" + footer
+        f = backend()
+        ext = extension(self.data, f)
+        ext.send({"ref": "out-answer-overflow", "chat": "41", "text": wire_text, "footer": footer})
+        req = U.L.messages.PutMessageRequest.FromString(f.client.sent[0].payload)
+        inner = req.content.richText.innerText
+        self.assertEqual(inner.count(footer), 1, inner)
+        self.assertIn(block, inner)
+        self.assertTrue(inner.rstrip().endswith(footer), inner)
+
     def test_result_link_is_forwarded_to_the_backend(self):
         f = backend()
         ext = extension(self.data, f)

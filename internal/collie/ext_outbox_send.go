@@ -178,13 +178,11 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 			send.Link = strings.Join(resultLinks, "\n")
 		}
 		if len(inlineLinks) > 0 {
-			// Mutate the local copy only: o.Text stays clean so a retried ref
-			// renders this block once, not once per attempt.
-			if suffix := bigFileLinkText(inlineLinks); send.Text != "" {
-				send.Text += "\n\n" + suffix
-			} else {
-				send.Text = suffix
-			}
+			// Local copy only: o.Text stays clean so a retried ref renders
+			// this block once instead of stacking it per attempt. The block
+			// goes before the trailing footer, which the adapter strips by
+			// suffix before rendering the footer once as its own quote.
+			send.Text = withBigFileLinks(send.Text, o.Footer, inlineLinks)
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, extSendWait(r.man.ID, send))
 		err = r.call(sendCtx, extproto.MChannelSend, send, &res)
