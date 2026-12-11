@@ -85,8 +85,11 @@ function surfacesHarness() {
   };
   const bar = makeEl({ id: "bar" });
   bar.offsetWidth = 200;
-  const barButton = { hasAttribute: (a) => a === "data-main", contains: () => true };
-  bar.closest = (sel) => (sel === ".chat-quote-bar button" ? barButton : null);
+  const copyButton = { hasAttribute: (a) => a === "data-copy-fragment", contains: () => true };
+  const mainButton = { hasAttribute: () => false, contains: () => true };
+  const toCollieButton = { hasAttribute: (a) => a === "data-quote-to-collie", contains: () => true };
+  let pressedButton = mainButton;
+  bar.closest = (sel) => (sel === ".chat-quote-bar button" ? pressedButton : null);
   bar.getBoundingClientRect = () => ({ height: 36, width: 200, left: 500, right: 700, top: 0, bottom: 36, toJSON() { return this; } });
   const selection = {
     isCollapsed: true, rangeCount: 0, anchorNode: null, _range: null,
@@ -119,7 +122,7 @@ function surfacesHarness() {
       body: { append: noop },
       createElement: () => bar,
       querySelector: (sel) => nodes[sel] || null,
-      elementFromPoint: () => barButton,
+      elementFromPoint: () => ({}),
     },
     getSelection: () => selection,
     window: { addEventListener: noop, visualViewport: undefined },
@@ -153,18 +156,22 @@ function surfacesHarness() {
     timers.clear();
     return range;
   }
-  async function clickMain() {
+  async function clickButton(button) {
+    pressedButton = button;
     events.pointerdown({ target: bar, isPrimary: true, button: 0, pointerType: "mouse", pointerId: 1, preventDefault: noop });
     events.pointerup({ pointerId: 1, clientX: 10, clientY: 10, preventDefault: noop });
+    pressedButton = mainButton;
   }
+  const clickMain = () => clickButton(mainButton);
   const superMsg = makeMessage(superThread, { selectableClass: ".chat-quote-body" });
   superMsg.msg.dataset.id = "e1";
   return {
     bindings, events, selection, bar, forms, calls, shared,
+    buttons: { copy: copyButton, main: mainButton, toCollie: toCollieButton },
     superMsg,
     xMsg: makeMessage(xThread),
     paneMsg: makeMessage(paneThread),
-    selectIn, clickMain,
+    selectIn, clickMain, clickButton,
     setExtWritable(writable) { forms["x-composer"].hidden = !writable; cboxHidden = !writable; },
   };
 }
@@ -227,6 +234,8 @@ test("the main chat still builds a chat quote chip and never uses thread routing
   const h = surfacesHarness();
   h.selectIn("super", h.superMsg.body, "并行");
   assert.equal(h.bar.hidden, false);
+  // The main chat cannot quote to itself.
+  assert.doesNotMatch(h.bar._html, /data-quote-to-collie/);
   // The main path needs a draft; provide the minimal composer contract.
   const form = h.forms["super-composer"];
   const draft = { quotes: [], loading: null };
@@ -243,5 +252,36 @@ test("the main chat still builds a chat quote chip and never uses thread routing
   assert.equal(draft.quotes[0].kind, "chat");
   assert.equal(draft.quotes[0].entry, "e1");
   assert.equal(draft.quotes[0].text, "并行");
+});
+
+test("external and managed surfaces show the quote-to-Collie button beside the local quote", () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  assert.match(h.bar._html, /data-quote-to-collie/);
+  assert.match(h.bar._html, /q-main/);
+  h.selectIn("pane", h.paneMsg.body, "pane 片段");
+  assert.match(h.bar._html, /data-quote-to-collie/);
+});
+
+test("the quote-to-Collie button routes an external fragment straight to the main composer", async () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  await h.clickButton(h.buttons.toCollie);
+  assert.deepEqual(h.calls.toCollie, ["连接池片段"]);
+  // The local reply composer must not be touched.
+  assert.equal(h.calls.threadQuote.length, 0);
+  assert.equal(h.calls.threadApply.length, 0);
+  assert.equal(h.bar.hidden, true);
+  assert.equal(h.selection.isCollapsed, true);
+});
+
+test("a managed pane can quote to Collie even when its own reply composer is writable", async () => {
+  const h = surfacesHarness();
+  h.selectIn("pane", h.paneMsg.body, "pane 片段");
+  await h.clickButton(h.buttons.toCollie);
+  assert.deepEqual(h.calls.toCollie, ["pane 片段"]);
+  assert.equal(h.calls.threadApply.length, 0);
 });
 

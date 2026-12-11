@@ -2,7 +2,6 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get extMessageRow() { return extMessageRow; },
-    get quoteExternalText() { return quoteExternalText; },
     get quoteSelectionToCollie() { return quoteSelectionToCollie; },
     get completedExternalSessions() { return completedExternalSessions; },
     get notifyExternalCompletions() { return notifyExternalCompletions; },
@@ -18,34 +17,33 @@ collieApp.register(function* (shared) {
   const externalKey = (item) => item.session
     ? (0, shared.markKey)(item.machine || "", item.kind || "", item.session)
     : [item.hub || "", item.machine || "", item.kind || "", item.id].join("|");
-  const copyLabel = (label = tx("ext.copyQuote", null, "复制引用")) => `${(0, shared.ico)("quote")}<span>${(0, shared.esc)(label)}</span>`;
 
+  // Selection quotes now live in the floating selection bar; the row only
+  // carries the share-card action.
   function extMessageRow(msg, index, className, body, virtualId = "") {
     const user = msg.kind === "user";
-    const label = tx("ext.copyQuote", null, "复制引用");
     const share = virtualId && typeof shared.nonMainShare?.shareActHTML === "function"
       ? (0, shared.nonMainShare.shareActHTML)(msg)
       : "";
-    const copy = String(msg.text || "").trim()
-      ? `<button type="button" class="msg-act-pill" data-x-copy-quote="${index}" aria-label="${(0, shared.esc)(label)}" title="${(0, shared.esc)(label)}">${copyLabel(label)}</button>`
-      : "";
-    const actions = share || copy ? `<div class="msg-acts">${share}${copy}</div>` : "";
+    const actions = share ? `<div class="msg-acts">${share}</div>` : "";
     const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
     return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}" data-x-msg="${index}"${dataId}>${body}</div>${actions}</div>`;
   }
 
-  function quoteExternalText(item, msg) {
-    const head = tx("ext.quoteClipboard", { name: externalName(item) }, `[引用 · 外部会话「${externalName(item)}」]`);
-    return `${head} ${String(msg.text || "")}`;
-  }
-
-  function sourceWho(name) {
-    const raw = tx("ext.quoteSource", { name }, `外部会话 · ${name}`);
+  function cleanWho(raw) {
     const clean = (0, shared.plainLine)(raw).replace(/[：:]/g, " ").replace(/\s+/g, " ").trim();
     return clean.length > 40 ? clean.slice(0, 39) + "…" : clean;
   }
+  function sourceWho(name) {
+    return cleanWho(tx("ext.quoteSource", { name }, `外部会话 · ${name}`));
+  }
   function externalQuoteWho(item) {
     return sourceWho(externalName(item));
+  }
+  function paneQuoteWho() {
+    const v = shared.find?.(shared.current);
+    const name = v ? (shared.title?.(v) || v.name || shared.KIND_LABEL?.[v.kind] || v.kind || "") : "";
+    return cleanWho(tx("ext.quoteSourcePane", { name }, name ? `终端会话 · ${name}` : "终端会话"));
   }
 
   function completedExternalSessions(previous, next) {
@@ -75,51 +73,14 @@ collieApp.register(function* (shared) {
     return completed;
   }
 
-  let copiedButton = null, copiedTimer = 0;
-  function markCopied(button) {
-    clearTimeout(copiedTimer);
-    if (copiedButton?.isConnected) {
-      copiedButton.classList.remove("copied");
-      copiedButton.innerHTML = copyLabel();
-    }
-    copiedButton = button;
-    button.classList.add("copied");
-    button.innerHTML = `${(0, shared.ico)("check")}<span>${(0, shared.esc)(tx("ext.copiedQuoteShort", null, "已复制引用"))}</span>`;
-    copiedTimer = setTimeout(() => {
-      if (copiedButton !== button) return;
-      button.classList.remove("copied");
-      button.innerHTML = copyLabel();
-      copiedButton = null;
-    }, 2600);
-  }
-
   function gotoCollie() {
     if (shared.view !== "collie") {
       location.hash = "#/collie";
       (0, shared.route)();
     }
   }
-  function quoteInCollie(item, msg) {
-    gotoCollie();
-    (0, shared.setReply)({ who: externalQuoteWho(item), text: String(msg.text || "") });
-  }
-  // The open external session, or the history record behind an h: route.
-  function currentExtItem() {
+  function extSourceWho() {
     const cur = shared.extCur || "";
-    if (cur.startsWith("h:")) {
-      const hist = shared.historyEntry?.(cur.slice(2));
-      // A record that disappeared from the list must not fall back to the raw
-      // h:<id> route key, which would leak an internal identifier.
-      if (hist) return hist;
-      return { name: tx("hist.endedTitle", null, "已结束的会话") };
-    }
-    return shared.ext.find((row) => row.id === cur) || { id: cur };
-  }
-  // Read-only external and history sessions: carry the selection to the main
-  // Collie composer, naming the session it came from.
-  function quoteSelectionToCollie(text) {
-    const cur = shared.extCur || "";
-    let who;
     if (cur.startsWith("h:")) {
       // Prefer the same canonical name the history header uses; fall back to a
       // generic, identifier-free label when the record is gone.
@@ -127,42 +88,17 @@ collieApp.register(function* (shared) {
       const name = hist
         ? (shared.histName?.(hist) || (0, shared.extName)(hist))
         : tx("hist.endedTitle", null, "已结束的会话");
-      who = sourceWho(name);
-    } else {
-      who = externalQuoteWho(shared.ext.find((row) => row.id === cur) || { id: cur });
+      return sourceWho(name);
     }
+    return externalQuoteWho(shared.ext.find((row) => row.id === cur) || { id: cur });
+  }
+  // Non-main surfaces carry the selection to the main Collie composer,
+  // naming the session it came from.
+  function quoteSelectionToCollie(text) {
+    const who = shared.view === "pane" ? paneQuoteWho() : extSourceWho();
     gotoCollie();
     (0, shared.setReply)({ who, text });
   }
-
-  document.addEventListener("click", async (ev) => {
-    const button = ev.target.closest("[data-x-copy-quote]");
-    if (!button) return;
-    ev.preventDefault();
-    const thread = button.closest("#x-thread");
-    const index = Number(button.dataset.xCopyQuote);
-    const msg = Number.isInteger(index) && thread?._renderedMsgs?.[index];
-    const item = currentExtItem();
-    if (!msg || !String(msg.text || "").trim()) {
-      (0, shared.toast)(tx("dev.copyFail", null, "复制失败"), "attn");
-      return;
-    }
-    button.disabled = true;
-    let ok = false;
-    try { ok = await (0, shared.copyText)(quoteExternalText(item, msg)); } catch { ok = false; }
-    button.disabled = false;
-    if (!ok) {
-      (0, shared.toast)(tx("dev.copyFail", null, "复制失败"), "attn");
-      return;
-    }
-    markCopied(button);
-    (0, shared.toast)(tx("ext.copiedQuote", null, "已复制外部会话引用"), "", {
-      action: {
-        label: tx("ext.quoteToCollie", null, "带入 Collie 输入框"),
-        onClick: () => Promise.resolve().then(() => quoteInCollie(item, msg)),
-      },
-    });
-  });
 
   const RESULT_WAIT_MS = 10000, REVEAL_MS = 1600;
   let pendingResult = null, activeReveal = null;

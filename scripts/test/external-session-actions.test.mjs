@@ -7,11 +7,15 @@ const source = readFileSync(new URL("../../web/app-external-session-actions.js",
 
 function fixture() {
   const listeners = new Map(), toasts = [], timers = new Map();
-  let copied = "", reply = null, timerID = 0;
+  let reply = null, timerID = 0;
   const item = { id: "x1", kind: "codex", title: "Redis 排查", session: "s1", machine: "devbox", status: "working", live: true, source_updated: "2026-12-10T10:00:02Z" };
+  const pane = { pane_id: "p1", kind: "codex", name: "auto-1", topic: "订单履约重构", cwd: "/srv/shop-api" };
   const location = { hash: "#/x/x1" };
   const shared = {
-    ext: [item], extCur: "x1", view: "ext",
+    ext: [item], extCur: "x1", view: "ext", current: "p1",
+    KIND_LABEL: { codex: "codex" },
+    find: (id) => (id === "p1" ? pane : null),
+    title: (v) => v?.topic || v?.name || "",
     $: () => shared._thread || null,
     extName: (row) => row.title,
     markKey: (machine, kind, session) => `${machine}|${kind}|${session}`,
@@ -20,7 +24,6 @@ function fixture() {
     ico: (name) => `<i>${name}</i>`,
     nonMainShare: { shareActHTML: (msg) => `<button type="button" class="share-card-btn" data-share-card="nm:7">${msg.text}</button>` },
     toast: (msg, kind, options) => toasts.push({ msg, kind, options }),
-    copyText: async (text) => { copied = text; return true; },
     setReply: (value) => { reply = value; },
     replayClass: (el, name) => el.classList.add(name),
     route() {
@@ -42,8 +45,8 @@ function fixture() {
   });
   vm.runInContext(source, context);
   return {
-    shared, item, location, toasts, listeners,
-    copied: () => copied, reply: () => reply,
+    shared, item, pane, location, toasts, listeners,
+    reply: () => reply,
     runTimers: () => { for (const { fn } of timers.values()) fn(); timers.clear(); },
   };
 }
@@ -53,29 +56,45 @@ function classList() {
   return { add: (name) => values.add(name), remove: (name) => values.delete(name), contains: (name) => values.has(name) };
 }
 
-test("external rows contain only the reference action bound to the source message", () => {
+test("external rows no longer render the legacy copy-quote pill", () => {
   const f = fixture();
   const html = f.shared.extMessageRow({ kind: "user", text: "正文" }, 3, "msg user", "正文");
   assert.match(html, /ext-msg-wrap is-user/);
   assert.match(html, /data-x-msg="3"/);
-  assert.match(html, /data-x-copy-quote="3"/);
-  assert.match(html, /复制引用/);
-  assert.doesNotMatch(html, /data-copy=|data-re=|pin-btn/);
+  assert.doesNotMatch(html, /msg-acts|data-x-copy-quote|复制引用/);
 });
 
-test("assistant share and reference actions share one non-overlapping row", () => {
+test("assistant rows keep only the share action in one row", () => {
   const f = fixture();
   const html = f.shared.extMessageRow({ kind: "assistant", text: "正文" }, 3, "msg assistant", "正文", "nm:7");
   assert.equal((html.match(/<div class="msg-acts">/g) || []).length, 1);
   assert.match(html, /data-share-card="nm:7"/);
-  assert.match(html, /data-x-copy-quote="3"/);
+  assert.doesNotMatch(html, /data-x-copy-quote|msg-act-pill/);
 });
 
-test("external rows omit the reference action when assistant text is empty", () => {
+test("rows without a share id render no action row", () => {
   const f = fixture();
   const html = f.shared.extMessageRow({ kind: "assistant", text: " \n" }, 4, "msg assistant", "");
   assert.match(html, /ext-msg-wrap/);
   assert.doesNotMatch(html, /msg-acts|data-x-copy-quote/);
+});
+
+test("a pane selection is carried to the Collie composer under its session name", () => {
+  const f = fixture();
+  f.shared.view = "pane";
+  f.shared.quoteSelectionToCollie("连接池片段");
+  assert.equal(f.location.hash, "#/collie");
+  assert.equal(f.reply().who, "终端会话 · 订单履约重构");
+  assert.equal(f.reply().text, "连接池片段");
+});
+
+test("a pane without a resolvable title falls back to the generic terminal label", () => {
+  const f = fixture();
+  f.shared.view = "pane";
+  f.shared.find = () => null;
+  f.shared.quoteSelectionToCollie("片段");
+  assert.equal(f.reply().who, "终端会话");
+  assert.doesNotMatch(f.reply().who, /undefined|null/);
 });
 
 test("completion detection requires a live working or waiting to idle transition and survives id changes", () => {
@@ -99,52 +118,7 @@ test("completion detection requires a live working or waiting to idle transition
   assert.equal(f.toasts.length, 1, "repeated polling does not duplicate the toast");
 });
 
-test("copy writes the structured source and its toast fills only the Collie reply slot", async () => {
-  const f = fixture();
-  const msg = { kind: "assistant", text: "已修复\n回归通过" };
-  const thread = { _renderedMsgs: [msg] };
-  const button = {
-    dataset: { xCopyQuote: "0" }, disabled: false, isConnected: true,
-    classList: classList(), innerHTML: "",
-    closest: (selector) => selector === "#x-thread" ? thread : null,
-  };
-  let prevented = false;
-  await f.listeners.get("click")({ target: { closest: () => button }, preventDefault: () => { prevented = true; } });
-  assert.equal(prevented, true);
-  assert.equal(f.copied(), "[引用 · 外部会话「Redis 排查」] 已修复\n回归通过");
-  assert.equal(button.classList.contains("copied"), true);
-  assert.equal(f.toasts.length, 1);
-  assert.equal(f.toasts[0].options.action.label, "带入 Collie 输入框");
-  await f.toasts[0].options.action.onClick();
-  assert.equal(f.location.hash, "#/collie");
-  assert.equal(f.reply().who, "外部会话 · Redis 排查");
-  assert.equal(f.reply().text, msg.text);
-  f.runTimers();
-  assert.equal(button.classList.contains("copied"), false);
-  f.item.title = "排查：" + "长".repeat(50);
-  f.shared.view = "ext"; f.shared.extCur = "x1"; f.location.hash = "#/x/x1";
-  await f.listeners.get("click")({ target: { closest: () => button }, preventDefault() {} });
-  await f.toasts.at(-1).options.action.onClick();
-  const who = f.reply().who;
-  assert.equal(who.length, 40);
-  assert.match(who, /…$/);
-  assert.doesNotMatch(who, /[：:\n]/);
-});
-
-test("copy and result timeout fall back to the current external id", async () => {
-  const copying = fixture();
-  copying.shared.ext = [];
-  const msg = { kind: "assistant", text: "正文" };
-  const thread = { _renderedMsgs: [msg] };
-  const button = {
-    dataset: { xCopyQuote: "0" }, disabled: false, isConnected: true,
-    classList: classList(), innerHTML: "",
-    closest: (selector) => selector === "#x-thread" ? thread : null,
-  };
-  await copying.listeners.get("click")({ target: { closest: () => button }, preventDefault() {} });
-  assert.match(copying.copied(), /外部会话「x1」/);
-  assert.equal(copying.toasts.at(-1).msg, "已复制外部会话引用");
-
+test("a result timeout for a missing session reports the problem with a usable name", () => {
   const waiting = fixture();
   waiting.shared.showExternalResult("x1");
   waiting.shared.ext = [];

@@ -194,6 +194,7 @@
     "chat.loadNewer": ["加载更新消息", "Load newer messages"],
     "chat.quoteBarAria": ["选中的原文", "Selected text"],
     "chat.quoteToInput": ["引用到输入框", "Quote to input"],
+    "chat.quoteToMain": ["引用到 Collie 主会话", "Quote to Collie main chat"],
     "chat.copiedSelection": ["已复制选中的文字", "Copied selected text"],
     "chat.copyFailed": ["复制失败", "Copy failed"],
     "chat.replyCount": ["{n} 条回复", "{n} replies"],
