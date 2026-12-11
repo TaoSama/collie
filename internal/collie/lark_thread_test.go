@@ -3,7 +3,6 @@ package collie
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +12,13 @@ import (
 	"github.com/TaoSama/collie/internal/extproto"
 	"github.com/TaoSama/collie/web"
 )
+
+func assertLarkThreadSummary(t *testing.T, got, want larkThreadSummary) {
+	t.Helper()
+	if got.Name != want.Name || got.IsTopic != want.IsTopic || got.From != want.From || !got.At.Equal(want.At) {
+		t.Fatalf("summary = %+v, want %+v", got, want)
+	}
+}
 
 func TestLarkThreadOnlyShowsItsRequestsAndSentReplies(t *testing.T) {
 	for _, tc := range []struct{ ext, chat string }{
@@ -66,8 +72,10 @@ func testLarkThreadRequestsAndSentReplies(t *testing.T, ext, chat string) {
 	s := sp.s
 	summaries := s.larkThreadSummaries([]Thread{*th, {ID: "chat:main"}})
 	want := larkThreadSummary{Name: "项目群", IsTopic: true, From: "小林", At: now.Add(3 * time.Minute)}
-	if got := summaries[thread]; got != want || len(summaries) != 1 {
-		t.Fatalf("summaries = %+v, want %+v for the Feishu thread only", summaries, want)
+	if got := summaries[thread]; len(summaries) != 1 {
+		t.Fatalf("summaries = %+v, want only %+v", summaries, want)
+	} else {
+		assertLarkThreadSummary(t, got, want)
 	}
 
 	s.token, s.web = "test-token", web.FS
@@ -233,7 +241,14 @@ func TestLarkThreadMetadataFallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := sp.s.larkThreadSummaries(threads)
-	if !maps.Equal(got, want) {
+	if len(got) != len(want) {
 		t.Fatalf("summaries = %+v, want %+v", got, want)
+	}
+	for id, expected := range want {
+		actual, ok := got[id]
+		if !ok {
+			t.Fatalf("summaries missing %q: %+v", id, got)
+		}
+		assertLarkThreadSummary(t, actual, expected)
 	}
 }
