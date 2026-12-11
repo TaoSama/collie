@@ -83,17 +83,41 @@ done
   - 在 `.claude/worktrees/` 下的 worktree 里，Go 认不出 worktree 的 `.git` 文件，会往上找到主仓库，把主工作区的 HEAD 记成 `vcs.revision`；
   - 放在 `/tmp` 下的 worktree 则完全不记录提交。
 - 确认后运行 `sh scripts/release.sh "$V" --publish`。脚本核对当前提交、标签、四平台产物、darwin 代码签名和校验和，再推送标签并把同一批产物上传到 Release（需要 `gh` 已登录，发布阶段不再读取私钥）。
-- 资产上传遇到代理超时、长时间停滞或 HTTP 408/500，先终止仍在运行的发布命令。查询远端标签是否指向 `$TARGET`，附注标签以 `^{}` 解引用后的提交为准。再检查 Release 状态：
+- 资产上传或 Release 创建遇到代理超时、长时间停滞、HTTP 408/5xx 或连接中断，先终止仍在运行的发布命令。写操作报错不代表服务端没生效：先读远端实际状态再动手，**沿用同一版本号恢复，不顺延版本号、不重复创建 Release**。附注标签以 `^{}` 解引用后的提交为准：
 
   ```bash
   git ls-remote --tags origin "refs/tags/$V" "refs/tags/$V^{}"
-  gh release view "$V" --repo TaoSama/duomu --json isDraft,assets \
-    --jq '{isDraft, assets: [.assets[] | {name, size, state}]}'
+  gh release view "$V" --repo TaoSama/duomu --json tagName,isDraft,assets \
+    --jq '{tagName, isDraft, assets: [.assets[] | {name, size, state}]}'
+  # view 查不到时再用 REST 复核；两条读路径都 404，才能认定 Release 不存在
+  gh api "repos/TaoSama/duomu/releases/tags/$V" \
+    --jq '{id, tag_name, draft, assets: [.assets[].name]}'
   ```
 
-  - 已发布、标签指向目标且四个平台的二进制与 `checksums.txt` 都已上传完成，继续部署该版本。
-  - 确认是本次发布留下的残缺草稿时，用 `gh release delete "$V" --repo TaoSama/duomu --yes` 删除草稿并保留标签。草稿清理后，或确认无 Release、已发布但资产残缺时，选下一个未用版本号，重新运行 `--dry` 并核对产物。标签指向异常、状态查不到或草稿归属不清时，先停下核对。
-  - 确认故障出在代理上传，且执行机能直连 GitHub API 和资产上传入口时，可在本次发布中只让 `gh` 直连，Git 推标签继续走已验证的路由。下面的函数只在这个子 shell 中生效。新版本的构建产物校验仍由发布脚本执行。
+  按读到的状态分支处理：
+
+  - **已发布且资产齐全**：标签解引用等于 `$TARGET`、`isDraft=false`、六个资产（四个平台二进制、`LICENSE`、`checksums.txt`）全部 `state=uploaded`，不重发，直接做独立下载复验，通过后继续部署。
+  - **草稿存在，或已发布但资产不全**：沿用当前 `$V` 续传，不要重跑 `release.sh --publish`——脚本对已存在的 Release 会再次 `gh release create` 并以 422 失败。先确认本地 `dist/` 与 `checksums.txt` 一致、`go version -m` 仍是 `vcs.revision=$TARGET` 且 `vcs.modified=false`、darwin 签名校验不变；`dist/` 已销毁就用同一 `$V` 重新 `--dry` 并完成上述核对。然后只补缺的资产（已存在且大小一致的不重传，确需替换才带 `--clobber`，替换后重新核对校验和），再取消草稿完成发布：
+
+    ```bash
+    existing=$(gh release view "$V" --repo TaoSama/duomu --json assets --jq '.assets[].name')
+    missing=''
+    for f in collie-darwin-amd64 collie-darwin-arm64 collie-linux-amd64 \
+             collie-linux-arm64 LICENSE checksums.txt; do
+      printf '%s\n' "$existing" | grep -qx "$f" || missing="$missing dist/$f"
+    done
+    # $missing 需要按空格分词展开为多个文件参数
+    gh release upload "$V" $missing --repo TaoSama/duomu
+    gh release edit "$V" --draft=false --repo TaoSama/duomu
+    ```
+
+    续传或取消草稿再遇 5xx 时，不重复创建，回到读路径核对实际状态；没到位就幂等重试同一写操作，并保存响应头中的 `X-GitHub-Request-Id`。空响应体的 500 可能是写已生效、只是响应中断，一律以读路径结果为准。
+  - **确认 Release 不存在**：`view` 与 REST 都返回 404 时才允许重新创建。标签仍在且指向 `$TARGET` 就用同一 `$V` 重跑发布；标签也缺失时重跑 `release.sh "$V" --publish`，脚本会重推标签再创建。
+  - **归属不清就停下**：标签解引用不是 `$TARGET`、Release 属于并发部署，或状态反复查不到时，不动任何远端对象，先核对再继续。
+
+  发布后在全新临时目录做独立复验：`gh release download "$V"` 后 `shasum -a 256 -c checksums.txt`，四个二进制逐个 `go version -m` 核对 revision、`vcs.modified=false` 与 GOOS/GOARCH，再用 `gh release view` 断言 `isDraft=false` 且六个资产均 `state=uploaded`，并确认 `gh api repos/TaoSama/duomu/releases/latest --jq .tag_name` 等于 `$V`。
+
+  确认故障出在代理上传、执行机又能直连 GitHub API 和资产上传入口时，可只让 `gh` 直连，Git 推标签继续走已验证的路由，下面的函数只在这个子 shell 中生效。续传分支在子 shell 里同样走 `gh release upload` / `gh release edit`；只有「确认 Release 不存在」的分支才重跑发布脚本：
 
     ```bash
     (
@@ -103,9 +127,12 @@ done
       }
       export -f gh
       gh api rate_limit --silent &&
-        bash scripts/release.sh "$V" --publish
+        gh release upload "$V" $missing --repo TaoSama/duomu &&
+        gh release edit "$V" --draft=false --repo TaoSama/duomu
     )
     ```
+
+- **多余空草稿的清理**只在同时满足以下条件时进行：`isDraft=true`、资产列表为空、标签解引用提交与本次构建记录一致（归属明确）、`/api/version` 与 `/api/state` 中没有任何 hub 或 node 运行该版本。删除用 `gh release delete "$V" --repo TaoSama/duomu --yes`（不带 `--cleanup-tag`，保留附注标签）。删除返回 5xx 时先回读确认，可能已经生效；仍存在就退避重试。持续失败则记录 Release ID 与请求 ID 作为遗留上报，不宣称清理成功，也不顺延版本号。
 
 ## 2. 切换 hub
 
