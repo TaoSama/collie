@@ -50,6 +50,10 @@
   font-size: var(--fs-meta);
   color: var(--fg);
 }
+/* The wrapping field owns the focus border and ring; the global input focus
+   shadow would draw a second bubble inside it. Scoped to :focus so it wins on
+   specificity rather than depending on stylesheet load order. */
+.side-search-field input:focus { box-shadow: none; }
 .side-search-field input::placeholder { color: var(--fg-4); }
 /* The field carries its own clear button; never show the WebKit native one. */
 .side-search-field input::-webkit-search-cancel-button,
