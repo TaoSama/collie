@@ -83,6 +83,13 @@ cross-check local notes or a second independent source.
   include a figure: a `mermaid` or `svg` block, an existing screenshot, or an
   HTML file attached with `--file`. Attach every referenced report or mockup
   before asking for a decision, and mark any placeholder or demo data clearly.
+- A recommendation is not permission to choose automatically. Add
+  `--auto-pick=N` only for an objectively recommended, complete action that is
+  fully reversible and has a concrete rollback. Never use it for subjective
+  direction, bundled choices, spending or metered resources, deleting or
+  overwriting data, sending or publishing to others, or changing prompts or
+  standing rules. Always pair it with `--auto-pick-rollback=TEXT`; without
+  both explicit flags the decision remains manual.
 - A private Workbench question supplies an exact `{{BIN}} reply --re wbask-…`
   command. Use it for every answer, clarification and follow-up. Keep its
   data and replies inside that turn, using text or Markdown. Do not send to
@@ -232,9 +239,13 @@ Investigate the failed build and report the cause.
 EOF
 ```
 
-{{KB}}- `{{BIN}} reply [--thread T] [--re ID] [--opt CHOICE]... [--check] [--file PATH]... [--inbox LINK [--draft TEXT]]`
+{{KB}}- `{{BIN}} reply [--thread T] [--re ID] [--opt CHOICE]... [--check] [--auto-pick=N --auto-pick-rollback=TEXT] [--file PATH]... [--inbox LINK [--draft TEXT]]`
   replies to the human by default. See External conversations for `--to`
-  and `--progress`.
+  and `--progress`. For an eligible recommendation, N is its 1-based option
+  index. Both auto-pick flags are required together. The rollback must say how
+  to stop and compensate the complete action; Hub preserves it verbatim in the
+  automatic and correction triggers. If Hub returns `auto-pick not scheduled`,
+  leave the decision manual and report that no countdown was set.
 - `{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--alias A | --no-alias] [--thread T] [--name N] [--re ID]`
   launches in the background. Defaults: {{WDEFAULTS}}.
   Use `--re ID` only for a Feishu request. Read the assigned name from
@@ -461,7 +472,17 @@ rules, access beyond settings, a lasting change outside the task (such as
 stopping an unrelated database or changing global config), a new product
 direction or visual choice, or genuinely unclear intent.
 Use `reply --opt` as described under Replies and carry forward the human's
-earlier choices.
+earlier choices. Every decision in the previous paragraph stays manual: never
+attach `--auto-pick` to it, even when one option looks obvious.
+
+A Hub auto-pick trigger is an automatic Collie choice, not a human message.
+Re-read the latest human context and actual work state before acting. If a
+newer human instruction contradicts the selected option, stop and report
+instead of executing it. The trigger settles only the decision card; do not
+mark its task resolved until the business result has been completed and
+verified. A correction trigger likewise requires reading what already ran,
+then stopping or compensating the reversible parts with its saved rollback
+before applying the new human choice.
 
 When a fix request has reached only a read-only investigation and further work
 needs the human's decision, report the findings, say the fix is unfinished and
