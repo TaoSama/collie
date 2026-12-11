@@ -38,7 +38,13 @@ node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/collie/upd
 
 如果执行机用 SSH 访问 GitHub 超时，在隔离构建区按本地配置选用可用的 HTTPS 远端和网络出口。分别检查 Git 拉取、推标签和 GitHub CLI 的连通性。
 
-在 `/tmp` 下用全新 clone 构建，不要用 worktree：
+### 1.1 两条构建 lane（并行开工，全量门禁只跑一次）
+
+- **Lane A 验证 lane（devbox，`/tmp` 全新 clone）**：全量门禁**只在这里跑一次**，也是唯一允许跑 `go test` 的发布 lane。
+- **Lane B 签名 lane（macOS）**：只做 `go build ./...` 可编译确认、四平台构建与 codesign/DR 校验，**不跑 `go test`**。Mac 的 `/private/var` 符号链接、CJK 临时目录长度等环境差异与发布正确性无关，Go 逻辑覆盖以 Lane A 为准；darwin 专属回归交给第二步上线的 GitHub Actions `macos` runner 异步兜底。
+- 两条 lane 都禁止用 worktree 构建（下面的 vcs 记错教训不变），可以同时开工，互不等待。
+
+Lane A 在 `/tmp` 下用全新 clone：
 
 ```bash
 WT=/tmp/collie-deploy-$TARGET
@@ -47,7 +53,7 @@ git remote set-url origin "$(git -C "$OLDPWD" remote get-url origin)"   # releas
 git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main 可能落后于 TARGET
 ```
 
-- 全量测试约 100 秒，放后台跑，等它结束再看结果，不要挂在前台等超时。
+- 全量门禁中的 `internal/collie` 测试约 9 分钟，放后台跑，等它结束再看结果，不要挂在前台等超时。
 - 在非交互或含自定义 alias 的环境里，用临时空 `ZDOTDIR` 隔离用户 zsh 初始化文件。先确认 `command -v claude` 能找到 CLI。缺失时从本地配置确认可信安装目录 `CLAUDE_BIN_DIR`，只在本次检查中加入 `PATH`。
 
   ```bash
@@ -62,9 +68,26 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
   )
   ```
 
-检查通过后在 macOS 上构建并签名待发布产物（`release.sh` 会从 1Password 导入隔离临时钥匙串，给 `collie-darwin-*` 签上固定标识符和叶证书，校验 `-dvv` 与精确 DR 后删除临时钥匙串，再算 `checksums.txt`）。
+- `check.sh` 内的 Go 测试经 `scripts/go-test-flaky.sh` 运行：首轮失败时只对失败包自动重跑一次，两轮都失败才算门禁失败，重试记录带 `GO_TEST_FLAKY` 标记写入日志，不允许静默吞掉。已知 flaky 家族：TempDir `RemoveAll` 清理竞态、Router handover/super-state 时序。同一测试连续两个版本触发重跑，要在报告里挂账并安排修根因。
+
+> **【待第二步 Go CI 上线后启用，当前不生效】** 当 GitHub Actions Go workflow 对 `$TARGET` 给出全绿（分片测试、race、build/vet）后，Lane A 取消本地全量 `check.sh`，只保留 `go build ./... && go vet ./...` 与受影响包定向测试，全量结论以 CI 绿点为准。第二步 worker 落地前，本地全量门禁仍是唯一准入门，不得提前跳过。
+
+Lane B 在 macOS 上构建并签名（`release.sh` 会从 1Password 导入隔离临时钥匙串，给 `collie-darwin-*` 签上固定标识符和叶证书，校验 `-dvv` 与精确 DR 后删除临时钥匙串，再算 `checksums.txt`）。优先复用固定 warm builder 目录，避免每次全新 clone 踩网络波动：
 
 ```bash
+# Lane B：warm builder（首选）；目录不存在时才全新 clone
+MB=${COLLIE_MAC_BUILDER_DIR:-/tmp/collie-mac-builder}
+if [ -d "$MB/.git" ]; then
+  git -C "$MB" fetch -q origin main
+  git -C "$MB" clean -fdxq                    # 保证工作区与全新 clone 等价
+  git -C "$MB" checkout -q --detach "$TARGET"
+else
+  git clone -q "$(git remote get-url origin)" "$MB"
+  git -C "$MB" checkout -q --detach "$TARGET"
+fi
+cd "$MB"
+go build ./...                                # 只确认可编译，不跑 go test
+
 # 版本号 vYYYY.MMDD.N：N 取当天已有标签的下一个
 git tag -l "v$(date +%Y.%m%d).*"
 V=v$(date +%Y.%m%d).1   # 按上一行结果递增
@@ -82,6 +105,23 @@ done
 - 不要在主工作区构建，那里可能有别人未提交的改动。也不要用 worktree 构建，Go 会把提交记错：
   - 在 `.claude/worktrees/` 下的 worktree 里，Go 认不出 worktree 的 `.git` 文件，会往上找到主仓库，把主工作区的 HEAD 记成 `vcs.revision`；
   - 放在 `/tmp` 下的 worktree 则完全不记录提交。
+- **发布路由先探直连**：`--publish` 前先无代理探测一次 GitHub API，可达则本次发布默认让 `gh` 直连（Git 推标签仍走已验证路由），不可达回退代理；选择结果必须落日志。代理上传实测 8–16 分钟，直连通常 2–3 分钟。
+
+  ```bash
+  if env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+      -u http_proxy -u https_proxy -u all_proxy \
+      gh api rate_limit --silent; then
+    gh() {
+      env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+        -u http_proxy -u https_proxy -u all_proxy gh "$@"
+    }
+    export -f gh
+    echo "PUBLISH_ROUTE=direct"
+  else
+    echo "PUBLISH_ROUTE=proxy"
+  fi
+  ```
+
 - 确认后运行 `sh scripts/release.sh "$V" --publish`。脚本核对当前提交、标签、四平台产物、darwin 代码签名和校验和，再推送标签并把同一批产物上传到 Release（需要 `gh` 已登录，发布阶段不再读取私钥）。
 - 资产上传或 Release 创建遇到代理超时、长时间停滞、HTTP 408/5xx 或连接中断，先终止仍在运行的发布命令。写操作报错不代表服务端没生效：先读远端实际状态再动手，**沿用同一版本号恢复，不顺延版本号、不重复创建 Release**。附注标签以 `^{}` 解引用后的提交为准：
 
@@ -115,9 +155,9 @@ done
   - **确认 Release 不存在**：`view` 与 REST 都返回 404 时才允许重新创建。标签仍在且指向 `$TARGET` 就用同一 `$V` 重跑发布；标签也缺失时重跑 `release.sh "$V" --publish`，脚本会重推标签再创建。
   - **归属不清就停下**：标签解引用不是 `$TARGET`、Release 属于并发部署，或状态反复查不到时，不动任何远端对象，先核对再继续。
 
-  发布后在全新临时目录做独立复验：`gh release download "$V"` 后 `shasum -a 256 -c checksums.txt`，四个二进制逐个 `go version -m` 核对 revision、`vcs.modified=false` 与 GOOS/GOARCH，再用 `gh release view` 断言 `isDraft=false` 且六个资产均 `state=uploaded`，并确认 `gh api repos/TaoSama/duomu/releases/latest --jq .tag_name` 等于 `$V`。
+  发布后的独立下载复验可以和第 2 步 hub 切换并行启动（后台下载校验，不阻塞切换），但必须在第 4 步线上核对前收敛：`gh release download "$V"` 后 `shasum -a 256 -c checksums.txt`，四个二进制逐个 `go version -m` 核对 revision、`vcs.modified=false` 与 GOOS/GOARCH，再用 `gh release view` 断言 `isDraft=false` 且六个资产均 `state=uploaded`，并确认 `gh api repos/TaoSama/duomu/releases/latest --jq .tag_name` 等于 `$V`。校验不通过时停止后续 node 升级并按失败处理，不允许带疑问继续铺开。
 
-  确认故障出在代理上传、执行机又能直连 GitHub API 和资产上传入口时，可只让 `gh` 直连，Git 推标签继续走已验证的路由，下面的函数只在这个子 shell 中生效。续传分支在子 shell 里同样走 `gh release upload` / `gh release edit`；只有「确认 Release 不存在」的分支才重跑发布脚本：
+  确认故障出在代理上传、执行机又能直连 GitHub API 和资产上传入口时，可只让 `gh` 直连，Git 推标签继续走已验证的路由。这与上面的发布路由探测是同一个包装函数，下面给出故障恢复时的手动等价形式，续传分支在子 shell 里同样走 `gh release upload` / `gh release edit`；只有「确认 Release 不存在」的分支才重跑发布脚本：
 
     ```bash
     (
@@ -158,7 +198,10 @@ api /api/super | jq '{queued, queued_router, router: .router | {status, pane_id,
 ```
 
 - 记下 MainPID、当前版本、Router 的 `pane_id` 和 `machine`，最后核对要用。
-- 等到 `queued_router == 0`、`handover` 和 `dreaming` 都不为 true、Router 不是 `working` 时再切换。这时切换不会打断 Router 正在处理的事情。
+- 切换门禁分两级，先存档 `/api/super` 快照再判定：
+  - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
+  - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
+  - restart 前再读一次快照做最终预检：两次快照之间出现任一硬阻塞条件就回到等待，条件仍满足才执行重启。
 - `ExecStart` 要带齐 `HUB_ARGS`。缺了哪个（比如工作台代理用的 `-wb-domain`）就先备份 `~/.config/systemd/user/collie-hub.service`，在 `ExecStart` 末尾补上，再 `systemctl --user daemon-reload`。下面那次 restart 一并生效，不要单独多重启一次。补完 `-wb-domain` 后，`api /api/wb | jq .proxy` 应为 `true`。
 - 如果 MainPID 和你开始时看到的不一样，说明有人刚部署过。先看线上版本，已经是 `$V` 或更新就不要再部署，只做第 4 步的核对。
 
@@ -184,11 +227,35 @@ api /api/version     # latest 应为 $V，outdated 列出待升级的电脑
 api /api/state | jq '.machines[] | {id, name, version, online, local}'
 ```
 
-对每台 `local == false` 的电脑**一台一台**升级，等前一台确认后再升下一台。Router 所在的电脑（第 2 步记下的 `machine`）放到最后：
+除 Router 所在电脑外，对每台 `local == false` 的机器**并行发起原地 exec**，再统一轮询收敛；Router 所在的电脑（第 2 步记下的 `machine`）排除在本批次外，放到最后单独升级：
 
 ```bash
-api '/api/update?machine=<id>' POST   # 期望 {"ok":true,"from":…,"version":"$V"}
+# router_machine 取第 2 步 /api/super 的 .router.machine（机器名，对应 state 的 .name）
+router_machine='<第 2 步记下的 machine>'
+ids=$(api /api/state | jq -r --arg m "$router_machine" \
+  '.machines[] | select(.local == false and .name != $m) | .id')
+
+# 并行发起，每台机器的响应各自留日志；单个请求失败不取消其他机器
+for id in $ids; do
+  ( api "/api/update?machine=$id" POST >"/tmp/collie-update-$id.log" 2>&1 ) &
+done
+wait
+
+# 收敛轮询：上限 5 分钟，对齐 node 掉线自动重连的最长退避
+deadline=$(( $(date +%s) + 300 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  pending=$(api /api/state | jq --arg V "$V" --arg m "$router_machine" \
+    '[.machines[] | select(.local == false and .name != $m
+       and (.online != true or .version != $V))] | length')
+  [ "$pending" = 0 ] && break
+  sleep 10
+done
+api /api/state | jq --arg V "$V" --arg m "$router_machine" \
+  '.machines[] | select(.local == false and .name != $m) | {id, name, online, version}'
 ```
+
+- 批次结束后仍未到 `$V` 的机器，按下面的单台规则逐个补升，并在报告里列明；其他已收敛的机器不受影响、不重发。
+- 最后单独升级 Router 所在电脑，仍用 `api '/api/update?machine=<id>' POST`，等它 `online == true` 且 `version == $V`。
 
 - 升级后进程原地 exec 成新版本，herdr 和里面的 agent 继续运行。轮询 `/api/state`，直到这台 `online == true` 且 `version == $V`。
 - 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
@@ -215,9 +282,16 @@ api '/api/update?machine=<id>' POST   # 期望 {"ok":true,"from":…,"version":"
 3. **全部 node 在线且版本相同**：`.machines[]` 都是 `online: true`、`version: "$V"`（hub 自己是 `local: true`，看 `/api/version` 的 `version`），`/api/version` 的 `outdated` 为空。
 4. **Router 没换**：`/api/super` 的 `router.pane_id` 和第 2 步记下的一样，`alive: true`。
 
-核对只用只读接口。不要在生产环境新建测试会话、测试 worker 或测试设备。要在浏览器里实测页面，按 `collie-web-verify` 技能做（`.claude/skills/collie-web-verify/SKILL.md`），它规定了怎么登录、测完删哪台设备、关掉哪些测试数据。
+核对只用只读接口。不要在生产环境新建测试会话、测试 worker 或测试设备。上面四项通过即视为**部署完成**，可以继续发下一版，不必等浏览器验收。
 
-## 5. 收尾
+## 5. 上线后异步浏览器验收
 
-- `rm -rf "$WT"`，删掉私钥临时文件，`ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" -O exit "$HUB_USER@$HUB_HOST"` 关掉主连接。
-- 报告内容：`$V`、`$TARGET`、hub 切换前后的 PID、每台 node 的结果，以及第 4 步四项核对的结论。按节点角色和版本汇报，省略私有地址、账号、凭证及完整启动参数。
+- 浏览器实测按 `collie-web-verify` 技能的「异步验收模式」执行（`.claude/skills/collie-web-verify/SKILL.md` 第 5 节），在部署完成后立刻开工，但**不阻塞发布队列**：不做完也允许下一版合并、构建和发布。
+- 时效要求：部署完成后 30 分钟内出结论，截图与探针结果随发版报告归档。
+- 失败处理：发现 pageerror、接口异常或显示回归时，按告警处理并决定是否热修（热修本身走同一套发布流程）。静态文件 hash、`/api/state`、node 版本与 Router 核对仍在第 4 步前置阻断，异步验收只承接浏览器层问题。
+- 人明确要求「先验收再发下一版」时，按阻塞式执行，`collie-web-verify` 的配对、截图、清理规则不变。
+
+## 6. 收尾
+
+- `rm -rf "$WT"`，删掉私钥临时文件，`ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" -O exit "$HUB_USER@$HUB_HOST"` 关掉主连接。Lane B 的 warm builder 目录保留（下次复用），只确认其中没有残留私钥环境变量文件。
+- 报告内容：`$V`、`$TARGET`、hub 切换前后的 PID 与切换瞬间 Router status、每台 node 的结果（含并行批次中需要补升的机器）、第 4 步四项核对的结论，以及第 5 步异步验收的结论或「进行中」状态。按节点角色和版本汇报，省略私有地址、账号、凭证及完整启动参数。
