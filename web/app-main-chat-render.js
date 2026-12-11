@@ -59,7 +59,8 @@ collieApp.register(function* (shared) {
     const dismissButtonHTML = (id) => {
       const label = globalThis.CollieI18n?.t("chat.clearHintOpt") ?? "忽略提醒（不代做选择）";
       const aria = globalThis.CollieI18n?.t("chat.replyDismissAria") ?? "忽略这条回复提醒，不代做选择";
-      return `<button type="button" class="reply-dismiss" data-reply-dismiss="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(aria)}">${DISMISS_SVG}</button>`;
+      const text = globalThis.CollieI18n?.t("chat.dismiss") ?? "忽略";
+      return `<button type="button" class="reply-dismiss" data-reply-dismiss="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(aria)}">${DISMISS_SVG}<span class="reply-dismiss-txt">${(0, shared.esc)(text)}</span></button>`;
     };
     const pendById = new Map((0, shared.activePending)().map((p) => [p.id, p]));
     const entryPending = (idx, id, options) => {
