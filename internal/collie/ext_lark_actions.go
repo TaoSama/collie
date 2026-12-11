@@ -103,7 +103,7 @@ func (h *extHost) searchLarkMessages(ctx context.Context, args map[string]any) (
 	}
 	account := h.larkAccountID()
 	limit := actionLimit(args, 20, 100)
-	rows, err := h.store.searchMessageRows(ctx, query, account, limit)
+	rows, err := h.store.searchMessageRows(ctx, larkxID, query, account, limit)
 	if err != nil {
 		return nil, fmt.Errorf("搜索收件箱消息: %w", err)
 	}

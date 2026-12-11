@@ -53,9 +53,9 @@ func (st *extStore) searchMessages(ctx context.Context, query, docAccount string
 	return matches, rows.Err()
 }
 
-// searchMessageRows is the action path, which returns complete matching rows.
-// The same visibility rules as the HTTP search apply.
-func (st *extStore) searchMessageRows(ctx context.Context, query, docAccount string, limit int) ([]InboxMsg, error) {
+// searchMessageRows is the action path, which returns complete matching rows
+// within one extension. The HTTP search's visibility rules still apply.
+func (st *extStore) searchMessageRows(ctx context.Context, ext, query, docAccount string, limit int) ([]InboxMsg, error) {
 	matches := []InboxMsg{}
 	if query == "" {
 		return matches, nil
@@ -64,7 +64,7 @@ func (st *extStore) searchMessageRows(ctx context.Context, query, docAccount str
 		AND instr(lower(COALESCE(json_extract(m.data, '$.text'), '') || ' ' ||
 			COALESCE(json_extract(m.data, '$.sender_name'), '')), ?) > 0
 		LIMIT ?`
-	rows, err := st.db.QueryContext(ctx, `SELECT m.data`+inboxSearchScope+match, docAccount, query, limit)
+	rows, err := st.db.QueryContext(ctx, `SELECT m.data`+inboxSearchScope+` AND c.ext = ?`+match, docAccount, ext, query, limit)
 	if err != nil {
 		return nil, err
 	}

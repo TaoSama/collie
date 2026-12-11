@@ -90,10 +90,12 @@ func TestLarkInboxActionsListAndSearchWithoutRun(t *testing.T) {
 	now := time.Now()
 	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:c_self", Ext: larkxID, Chat: "c_self", Name: "和自己", Kind: "self", On: true, LastAt: now})
 	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:c_group", Ext: larkxID, Chat: "c_group", Name: "项目群", Kind: "group", LastAt: now})
+	putLarkActionConv(t, sp, h, InboxConv{ID: "wechat:c_other", Ext: "wechat", Chat: "c_other", Name: "其他扩展", Kind: "group", On: true, LastAt: now})
 	for _, m := range []InboxMsg{
 		{ID: "m1", Conv: "larkx:c_self", At: now, Text: "自聊里的 Collie 验收关键词"},
 		{ID: "m2", Conv: "larkx:c_group", At: now, Text: "未开放会话的验收关键词"},
 		{ID: "out:r1", Conv: "larkx:c_group", At: now, Text: "已发出的验收关键词", Ref: "r1"},
+		{ID: "m4", Conv: "wechat:c_other", At: now, Text: "其他扩展的验收关键词"},
 	} {
 		if _, err := putInboxMsg(sp.db, m); err != nil {
 			t.Fatal(err)
@@ -111,8 +113,8 @@ func TestLarkInboxActionsListAndSearchWithoutRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Text, "自聊里的") || !strings.Contains(out.Text, "已发出的") || strings.Contains(out.Text, "未开放会话的") {
-		t.Fatalf("search_messages visibility mismatch = %s", out.Text)
+	if !strings.Contains(out.Text, "自聊里的") || !strings.Contains(out.Text, "已发出的") || strings.Contains(out.Text, "未开放会话的") || strings.Contains(out.Text, "其他扩展") {
+		t.Fatalf("search_messages visibility/extension mismatch = %s", out.Text)
 	}
 	if !strings.Contains(out.Text, `"chat":"c_self"`) {
 		t.Fatalf("search_messages must return the raw Feishu chat for follow-up actions = %s", out.Text)
