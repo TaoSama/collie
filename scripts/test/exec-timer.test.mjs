@@ -241,6 +241,7 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
       "tasks/wait-bound-busy.md": { status: "waiting", decision: "e-p3", worker: "bound-running", worker_created: boundCreated, created_at: agoSec(28 * 60) },
       "tasks/wait-bound-idle.md": { status: "waiting", decision: "e-p4", worker: "bound-idle", worker_created: boundCreated, created_at: agoSec(26 * 60) },
     },
+    taskFollowupDeliveries: {},
     taskTab: "active",
     foldedTaskGroups: new Set(),
     taskCompletions: { snapshot: () => null },

@@ -106,6 +106,7 @@ function makePanelEnv({ topicsGoals = true, pinned = false, topicViews = null, t
     taskFiles: [{ name: "tasks/demo.md", text: "# demo · 进行中的任务\n目标：验证切换", projects: [] }],
     taskParseCache: libCtx.window.collieTasks.parseCache(),
     taskFollowup: {},
+    taskFollowupDeliveries: {},
     taskTimezone: "",
     taskAt: Date.now(),
     taskFreshness: 0,
