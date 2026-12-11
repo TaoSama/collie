@@ -455,3 +455,70 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.match(demoJs, /将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。/);
   assert.doesNotMatch(demoJs, /把常用网页和 Collie 的页面|在 Collie 里读过的同步为|显示在 Collie 的微信会话中|只在 Collie 保留 30 天|Collie 隧道往返|Collie 进程的代理环境|将飞书自建应用机器人接入 Collie/);
 });
+
+test("has() reports known vs missing keys and applyDOM preserves original content on missing keys", () => {
+  const txtEl = makeFakeElement("span", { "data-i18n": "shareCard.doesNotExist" });
+  txtEl.textContent = "保留原文";
+  const titleEl = makeFakeElement("button", { "data-i18n-title": "shareCard.alsoMissing" });
+  titleEl.title = "原始标题";
+  const { I } = createI18nEnv({
+    elementsBySelector: {
+      "[data-i18n]": [txtEl],
+      "[data-i18n-title]": [titleEl],
+    },
+  });
+
+  assert.equal(I.has("common.save"), true);
+  assert.equal(I.has("shareCard.doesNotExist"), false);
+
+  I.applyDOM();
+  // Missing keys must not overwrite existing text/attributes with raw keys.
+  assert.equal(txtEl.textContent, "保留原文");
+  assert.equal(titleEl.title, "原始标题");
+
+  // A known key still translates normally.
+  const known = makeFakeElement("span", { "data-i18n": "common.save" });
+  const env2 = createI18nEnv({ elementsBySelector: { "[data-i18n]": [known] } });
+  env2.I.applyDOM();
+  assert.equal(known.textContent, "保存");
+});
+
+test("dictionary version bumps on add and invalidates language-keyed render caches", () => {
+  const { I } = createI18nEnv();
+  const before = I.dictVersion();
+  assert.equal(typeof before, "number");
+  I.add({ "probe.lazyKey": ["中文", "English"] });
+  assert.equal(I.dictVersion(), before + 1);
+  assert.equal(I.has("probe.lazyKey"), true);
+  // Adding nothing meaningful does not bump the version.
+  const after = I.dictVersion();
+  I.add(null);
+  assert.equal(I.dictVersion(), after);
+});
+
+test("block export shareCard keys are in the preloaded chat dictionary without the lazy one", () => {
+  // Build an engine that loads only i18n.js + the preloaded chat dictionary,
+  // deliberately excluding i18n-share-card.js.
+  const htmlEl = { lang: "en", dataset: {} };
+  const ctx = {
+    window: null, globalThis: null,
+    document: { documentElement: htmlEl, body: {}, title: "x", querySelectorAll: () => [], querySelector: () => null },
+    navigator: { language: "en-US", languages: ["en-US"] },
+    localStorage: makeStorage(),
+    Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ locale: "en-US" }) }) },
+    console, URL, Date, RegExp, Map, Set, Array, Object, String, Number, Boolean, JSON, Math, Promise,
+  };
+  ctx.window = ctx; ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  for (const file of ["i18n.js", "i18n-chat.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
+  }
+  const I = ctx.CollieI18n;
+  I.setLang("en");
+  for (const key of ["shareCard.blockExport", "shareCard.codeModalTitle", "shareCard.diagramModalTitle", "shareCard.tableModalTitle"]) {
+    assert.equal(I.has(key), true, `${key} must be preloaded`);
+    assert.doesNotMatch(I.t(key), /^shareCard\./, `${key} must resolve to real copy, not a raw key`);
+  }
+  assert.equal(I.t("shareCard.blockExport"), "Image");
+  assert.equal(I.t("shareCard.codeModalTitle"), "Export code image");
+});

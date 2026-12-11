@@ -386,3 +386,36 @@ test("links absolute and home directory paths in inline code", () => {
     assert.doesNotMatch(reply("`" + path + "`"), /data-path=/);
   }
 });
+
+test("markdown render cache invalidates when the dictionary generation changes", () => {
+  const c = vm.createContext({ window: {}, URL });
+  for (const file of ["icons.js", "markdown.js", "rich-content.js", "highlight.js"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), c);
+  }
+  let dictVer = 0;
+  let blockLabel = "出图";
+  c.CollieI18n = {
+    getLang: () => "en",
+    dictVersion: () => dictVer,
+    // Only the block-export label varies with the (lazy) dictionary generation.
+    t: (key, _vars, fallback) => (key === "shareCard.blockExport" ? blockLabel : (fallback ?? key)),
+  };
+  const localMd = c.window.collieMarkdown.createRenderer({
+    fileLinkAttrs: (p, e) => `href="#" data-path="${e}"`,
+    filePattern: /(?!)/g, imagePattern: /\.(png|jpg)$/, thumbnailURL: () => "",
+    ...c.window.collieHighlight.createHighlighter(c.window.collieMarkdown.esc),
+  });
+  const src = "```go\npackage main\n```";
+  const before = localMd(src, { copyCode: true, shareBlocks: true });
+  assert.match(before, /出图/, "pre-lazy render uses the fallback copy");
+
+  // Lazy dictionary arrives: generation advances and the label becomes English.
+  dictVer += 1;
+  blockLabel = "Image";
+  const after = localMd(src, { copyCode: true, shareBlocks: true });
+  assert.match(after, /Image/, "post-load render reflects the new dictionary");
+  assert.doesNotMatch(after, /出图/, "stale pre-load HTML is not reused");
+
+  // Unchanged generation reuses the cached HTML.
+  assert.equal(localMd(src, { copyCode: true, shareBlocks: true }), after);
+});

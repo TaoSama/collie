@@ -467,5 +467,11 @@
     "leader.modeTitle": ["Leader 模式", "Leader mode"],
     "leader.modeHistory": ["Leader 模式历史", "Leader history"],
     "leader.backToList": ["返回任务列表", "Back to tasks"],
+    // Preloaded so the block-level export buttons rendered eagerly in chat
+    // markdown show real copy before the lazy share-card dictionary loads.
+    "shareCard.blockExport": ["出图", "Image"],
+    "shareCard.diagramModalTitle": ["导出图表为图片", "Export diagram image"],
+    "shareCard.tableModalTitle": ["导出表格为图片", "Export table image"],
+    "shareCard.codeModalTitle": ["导出代码为图片", "Export code image"],
   });
 })();
