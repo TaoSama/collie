@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -144,32 +145,48 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	lineHash := kbHash(ev.Source, ev.Ref, ev.MsgID, ev.Text)
 	bodyHash := kbHash(ev.Text)
 	store := &kbObjectStore{db: in.engine.sp.db}
+	rawObjectID := kbObjectIDFor(ev)
+	objectID, err := in.currentObjectID(rawObjectID)
+	if err != nil {
+		return kbOutcomeRetry, err
+	}
+	rel := in.relPath(ev)
+	var primary *kbObject
+	if objectID != rawObjectID {
+		primary, err = store.get(objectID)
+		if err != nil {
+			return kbOutcomeRetry, err
+		}
+		rel = primary.Path
+	}
 	seen, err := store.hasReceipt(ev.Source, ev.Ref, lineHash)
 	if err != nil {
 		// A transient database error must retry, never terminal-fail the row.
 		return kbOutcomeRetry, err
 	}
-	rel := in.relPath(ev)
 	if seen {
 		// Replay keeps the pipeline idempotent, but a previous attempt may have
 		// crashed between the DB commit and the file write, or a later write
 		// failed against an older generation still on disk. Compare the actual
 		// materialized content with the stored generation and rebuild instead
 		// of trusting mere file existence.
-		if err := in.ensureObjectFileCurrent(kbObjectIDFor(ev)); err != nil {
+		if err := in.ensureObjectFileCurrent(objectID); err != nil {
 			return kbOutcomeRetry, err
 		}
 		return kbOutcomeStored, nil
 	}
 
-	objectID := kbObjectIDFor(ev)
 	now := time.Now().Unix()
 	kind := kbKindChat
 	if ev.IsDoc {
 		kind = kbKindDoc
 	}
+	title := kbTitle(ev)
+	if primary != nil {
+		kind, title = primary.Kind, primary.Title
+	}
 	obj := &kbObject{
-		ID: objectID, Kind: kind, Path: rel, Title: kbTitle(ev),
+		ID: objectID, Kind: kind, Path: rel, Title: title,
 		Status: kbObjectActive, LastSeenAt: now, UpdatedAt: now,
 		InputHash: bodyHash, ExpireAt: in.expireAt(decision, now),
 	}
@@ -270,32 +287,69 @@ func (in *kbIngest) indexObjectTx(tx *sql.Tx, obj *kbObject, ev kbEvent) error {
 // builds whose stored state used that label.
 const storedOutboxClause = `status IN ('` + kbOutboxStored + `','` + kbOutboxLegacyDone + `')`
 
-// aggregateDoc rebuilds the conversation-level search body from the archived
-// (stored) outbox payloads for the source/ref pair, so blocked, failed and
-// expired lines can never enter the index. It reads through the caller's
-// querier: on the single-connection pool a second pool query inside an open
-// transaction would deadlock.
-func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (searchDoc, error) {
-	rows, err := q.Query(`SELECT payload_json FROM kb_outbox
-		WHERE source=? AND ref=? AND `+storedOutboxClause+` ORDER BY created_at`, ev.Source, ev.Ref)
+// storedKBEventsForObject returns exactly the generations owned by the object.
+// A source/ref may be split again after new messages arrive, so ownership is
+// checked by the receipt's line hash rather than by the source/ref pair alone.
+func storedKBEventsForObject(q kbQuerier, objectID string) ([]kbEvent, error) {
+	receiptRows, err := q.Query(`SELECT source,ref,line_hash FROM kb_receipts WHERE object_id=?`, objectID)
 	if err != nil {
-		return searchDoc{}, err
+		return nil, err
+	}
+	owned := map[kbReceiptKey]bool{}
+	for receiptRows.Next() {
+		var k kbReceiptKey
+		if err := receiptRows.Scan(&k.Source, &k.Ref, &k.LineHash); err != nil {
+			receiptRows.Close()
+			return nil, err
+		}
+		owned[k] = true
+	}
+	receiptRows.Close()
+	if err := receiptRows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(`SELECT p.payload_json FROM kb_outbox p
+		WHERE EXISTS (
+			SELECT 1 FROM kb_receipts r
+			WHERE r.object_id=? AND r.source=p.source AND r.ref=p.ref
+		) AND p.`+storedOutboxClause+` ORDER BY p.created_at, p.event_id`, objectID)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
-	var lines []string
+	var events []kbEvent
 	for rows.Next() {
 		var payload string
 		if err := rows.Scan(&payload); err != nil {
-			return searchDoc{}, err
+			return nil, err
 		}
 		var stored kbEvent
 		if err := json.Unmarshal([]byte(payload), &stored); err != nil {
 			continue // a corrupt sibling row must not block indexing
 		}
-		lines = append(lines, strings.TrimSpace(stored.Text))
+		key := kbReceiptKey{Source: stored.Source, Ref: stored.Ref, LineHash: kbHash(stored.Source, stored.Ref, stored.MsgID, stored.Text)}
+		if owned[key] {
+			events = append(events, stored)
+		}
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// aggregateDoc rebuilds the conversation-level search body from every stored
+// outbox generation owned by the object, including generations folded in by a
+// merge. It reads through the caller's querier: on the single-connection pool
+// a second pool query inside an open transaction would deadlock.
+func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (searchDoc, error) {
+	events, err := storedKBEventsForObject(q, obj.ID)
+	if err != nil {
 		return searchDoc{}, err
+	}
+	lines := make([]string, 0, len(events))
+	for _, stored := range events {
+		lines = append(lines, strings.TrimSpace(stored.Text))
 	}
 	body := truncateUTF8Bytes(strings.Join(lines, "\n"), kbAggregateMaxBytes)
 	return searchDoc{
@@ -307,6 +361,23 @@ func (in *kbIngest) aggregateDoc(q kbQuerier, obj *kbObject, ev kbEvent) (search
 		RouteJSON: kbRouteJSON(obj, ev),
 		TS:        obj.UpdatedAt,
 	}.withHash(), nil
+}
+
+func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject) error {
+	var ev kbEvent
+	err := tx.QueryRow(`SELECT source,ref FROM kb_receipts WHERE object_id=? ORDER BY ts,source,ref LIMIT 1`, obj.ID).
+		Scan(&ev.Source, &ev.Ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	doc, err := in.aggregateDoc(tx, obj, ev)
+	if err != nil {
+		return err
+	}
+	return upsertSearchDoc(tx, doc)
 }
 
 func (in *kbIngest) expireAt(decision kbDecision, now int64) int64 {
@@ -361,6 +432,21 @@ func (in *kbIngest) relPath(ev kbEvent) string {
 
 func (in *kbIngest) currentRules() kbRules {
 	return in.engine.currentRules()
+}
+
+// currentObjectID follows live merge edges to the archive that owns new input.
+func (in *kbIngest) currentObjectID(id string) (string, error) {
+	for {
+		var primaryID string
+		err := in.engine.sp.db.QueryRow(`SELECT primary_id FROM kb_merges WHERE merged_id=? AND split=0`, id).Scan(&primaryID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return id, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		id = primaryID
+	}
 }
 
 func kbObjectIDFor(ev kbEvent) string {

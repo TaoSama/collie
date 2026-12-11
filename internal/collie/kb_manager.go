@@ -199,7 +199,10 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 		host := e.sp.s.ext.smallModel
 		e.executor = &kbSmallModelExecutor{host: host, settingsFn: e.currentSettings}
 	}
-	return e.store.ensureRoot("", 0)
+	if err := e.store.ensureRoot("", 0); err != nil {
+		return err
+	}
+	return e.sp.backfillKBMergeForwardEdges()
 }
 
 func (e *kbEngine) failGeneration(gen uint64, err error) {

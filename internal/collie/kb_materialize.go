@@ -2,7 +2,6 @@ package collie
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -24,34 +23,13 @@ func (in *kbIngest) renderObjectFileForObject(objectID string) (path, content st
 		}
 		return "", "", err
 	}
-	// EXISTS instead of a join: joining receipts directly fan-outs one stored
-	// outbox row into N copies when an object holds several receipts for the
-	// same source/ref pair (e.g. a folded merge or a retried materialization).
-	rows, err := in.engine.sp.db.Query(`SELECT p.payload_json
-		FROM kb_outbox p
-		WHERE EXISTS (
-			SELECT 1 FROM kb_receipts r
-			WHERE r.object_id=? AND r.source=p.source AND r.ref=p.ref
-		) AND p.`+storedOutboxClause+`
-		ORDER BY p.created_at, p.event_id`, objectID)
+	events, err := storedKBEventsForObject(in.engine.sp.db, objectID)
 	if err != nil {
 		return "", "", err
 	}
-	defer rows.Close()
 	var b strings.Builder
-	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
-			return "", "", err
-		}
-		var stored kbEvent
-		if err := json.Unmarshal([]byte(payload), &stored); err != nil {
-			continue
-		}
+	for _, stored := range events {
 		b.WriteString(kbLine(stored))
-	}
-	if err := rows.Err(); err != nil {
-		return "", "", err
 	}
 	return path, b.String(), nil
 }

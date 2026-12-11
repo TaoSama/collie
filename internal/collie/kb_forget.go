@@ -21,10 +21,16 @@ type kbMergeManifest struct {
 	Receipts   []kbReceiptKey    `json:"receipts"`
 	Provenance []kbProvenanceKey `json:"provenance"`
 	Links      []kbLinkKey       `json:"links"`
+	SearchDocs []kbSearchRoute   `json:"search_docs,omitempty"`
 	// Exact pre-merge object fields for a precise inverse.
 	OriginalStatus    string `json:"original_status"`
 	OriginalParentID  string `json:"original_parent_id"`
 	OriginalDeletedAt int64  `json:"original_deleted_at"`
+}
+
+type kbSearchRoute struct {
+	DocID     string `json:"doc_id"`
+	RouteJSON string `json:"route_json"`
 }
 
 type kbReceiptKey struct {
@@ -289,6 +295,39 @@ func joinStrings(in []string, sep string) string {
 	return out
 }
 
+// backfillKBMergeForwardEdges restores queryable edges for merges recorded
+// before merged_id became part of the schema.
+func (sp *Super) backfillKBMergeForwardEdges() error {
+	rows, err := sp.db.Query(`SELECT merge_id,manifest_path FROM kb_merges WHERE split=0 AND merged_id=''`)
+	if err != nil {
+		return err
+	}
+	type mergeRow struct{ id, manifestPath string }
+	var merges []mergeRow
+	for rows.Next() {
+		var m mergeRow
+		if err := rows.Scan(&m.id, &m.manifestPath); err != nil {
+			rows.Close()
+			return err
+		}
+		merges = append(merges, m)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, m := range merges {
+		var manifest kbMergeManifest
+		if err := sp.kb.store.readJSON(m.manifestPath, &manifest); err != nil {
+			return err
+		}
+		if _, err := sp.db.Exec(`UPDATE kb_merges SET merged_id=? WHERE merge_id=?`, manifest.Merged, m.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // mergeObjects folds the merged object into the primary, recording a manifest
 // so the move can later be reversed exactly. A merged object is trashed, not
 // deleted.
@@ -308,6 +347,9 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	merged, err := store.get(mergedID)
 	if err != nil {
 		return "", err
+	}
+	if primary.Status == kbObjectTrashed || merged.Status == kbObjectTrashed {
+		return "", errors.New("cannot merge a trashed object")
 	}
 	mergeID := "merge-" + randomToken()[:12]
 
@@ -361,6 +403,23 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	}
 	linkRows.Close()
 
+	docRows, err := db.Query(`SELECT doc_id,route_json FROM search_docs WHERE json_extract(route_json, '$.id')=?`, mergedID)
+	if err != nil {
+		return "", err
+	}
+	for docRows.Next() {
+		var d kbSearchRoute
+		if err := docRows.Scan(&d.DocID, &d.RouteJSON); err != nil {
+			docRows.Close()
+			return "", err
+		}
+		manifest.SearchDocs = append(manifest.SearchDocs, d)
+	}
+	docRows.Close()
+	if err := docRows.Err(); err != nil {
+		return "", err
+	}
+
 	manifestPath := "merges/" + mergeID + ".json"
 	if err := sp.kb.store.writeJSON(manifestPath, manifest); err != nil {
 		return "", err
@@ -391,12 +450,19 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id=?`, primaryID, mergedID, mergedID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,manifest_path,created_at) VALUES(?,?,?,?,?)`,
-		mergeID, kind, primaryID, manifestPath, time.Now().Unix()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,merged_id,manifest_path,created_at) VALUES(?,?,?,?,?,?)`,
+		mergeID, kind, primaryID, mergedID, manifestPath, time.Now().Unix()); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
+		WHERE json_extract(route_json, '$.id')=?`, primaryID, mergedID); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, updated_at=? WHERE object_id=?`,
 		kbObjectTrashed, primaryID, time.Now().Unix(), mergedID); err != nil {
+		return "", err
+	}
+	if err := sp.kb.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -417,14 +483,27 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 // restored to active. Calling it twice is a no-op.
 func (sp *Super) unmerge(mergeID string) error {
 	db := sp.db
-	var kind, primaryID, manifestPath string
-	err := db.QueryRow(`SELECT kind,primary_id,manifest_path FROM kb_merges WHERE merge_id=?`, mergeID).
-		Scan(&kind, &primaryID, &manifestPath)
+	var primaryID, manifestPath string
+	var split int
+	err := db.QueryRow(`SELECT primary_id,manifest_path,split FROM kb_merges WHERE merge_id=?`, mergeID).
+		Scan(&primaryID, &manifestPath, &split)
 	if err != nil {
 		return err
 	}
+	if split != 0 {
+		return nil
+	}
 	var manifest kbMergeManifest
 	if err := sp.kb.store.readJSON(manifestPath, &manifest); err != nil {
+		return err
+	}
+	store := &kbObjectStore{db: db}
+	primary, err := store.get(primaryID)
+	if err != nil {
+		return err
+	}
+	merged, err := store.get(manifest.Merged)
+	if err != nil {
 		return err
 	}
 	tx, err := db.Begin()
@@ -437,7 +516,11 @@ func (sp *Super) unmerge(mergeID string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		// Already reversed: make the idempotent call succeed without touching
 		// anything, so a retried request cannot double-migrate the rows.
 		return tx.Rollback()
@@ -498,7 +581,17 @@ func (sp *Super) unmerge(mergeID string) error {
 		manifest.OriginalStatus, manifest.OriginalParentID, manifest.OriginalDeletedAt, time.Now().Unix(), manifest.Merged); err != nil {
 		return err
 	}
-	_ = kind
+	for _, d := range manifest.SearchDocs {
+		if _, err := tx.Exec(`UPDATE search_docs SET route_json=? WHERE doc_id=?`, d.RouteJSON, d.DocID); err != nil {
+			return err
+		}
+	}
+	merged.UpdatedAt = time.Now().Unix()
+	for _, obj := range []*kbObject{primary, merged} {
+		if err := sp.kb.ingest.rebuildKBAggregateTx(tx, obj); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
