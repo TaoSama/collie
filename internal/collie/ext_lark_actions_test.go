@@ -48,15 +48,20 @@ func TestLarkActionManifestContract(t *testing.T) {
 			t.Errorf("%s must declare destructive explicitly", a.Name)
 		}
 	}
-	for _, name := range []string{"send_message", "send_images", "send_files", "recall_message", "react_message",
+	for _, name := range []string{"send_message", "send_images", "send_files", "download_media", "recall_message", "react_message",
 		"forward_message", "forward_topic", "subscribe_topic", "mark_read", "card_action", "calendar_rsvp",
 		"reply_doc_comment", "set_doc_comment_status", "mark_doc_read"} {
 		if a := m.action(name); a == nil || a.Readonly {
 			t.Errorf("%s must be a write action", name)
 		}
 	}
-	if a := m.action("recall_message"); a == nil || a.Destructive == nil || !*a.Destructive {
-		t.Error("recall_message must be destructive")
+	for _, name := range []string{"recall_message", "download_media"} {
+		if a := m.action(name); a == nil || a.Destructive == nil || !*a.Destructive {
+			t.Errorf("%s must be destructive", name)
+		}
+	}
+	if a := m.action("get_draft"); a == nil || !a.Untrusted {
+		t.Error("get_draft must mark AI draft content as untrusted")
 	}
 	if a := m.action("card_action"); a == nil || a.Destructive != nil {
 		t.Error("card_action must remain possibly destructive")

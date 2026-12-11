@@ -433,6 +433,11 @@ class DocTests(unittest.TestCase):
                 {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "收到"}, "req-doc-2")
         self.assertEqual((self.req()["action"], self.req()["ref"], self.req()["comment"]),
                          ("reply", "req-doc-2", "c1"))
+        self.assertEqual(self.req()["text"], "收到\n\n" + FOOTER)
+        marked = "收到\n\n" + FOOTER
+        execute(self.ext, "reply_doc_comment",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": marked}, "req-doc-3")
+        self.assertEqual(self.req()["text"], marked)
         execute(self.ext, "set_doc_comment_status",
                 {"token": "T", "feed_id": "1", "comment": "c", "solved": True})
         self.assertEqual(self.req()["action"], "resolve")

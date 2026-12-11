@@ -168,6 +168,7 @@
           "name": "get_draft",
           "description": "按草稿 ID 读取 AI 帮回的状态和正文，不发送。",
           "readonly": true,
+          "untrusted": true,
           "params": {
             "id": {
               "type": "string",
@@ -257,8 +258,9 @@
         },
         {
           "name": "download_media",
-          "description": "下载消息中的图片或文件到扩展数据目录并返回本地路径。",
-          "readonly": true,
+          "description": "下载消息中的图片或文件到扩展数据目录并返回本地路径；同名文件会覆盖。",
+          "readonly": false,
+          "destructive": true,
           "untrusted": true,
           "params": {
             "chat": {
@@ -724,7 +726,7 @@
         },
         {
           "name": "reply_doc_comment",
-          "description": "以本人身份回复一条既有文档评论；使用 request_id 防重。",
+          "description": "以本人身份回复一条既有文档评论，附 AI 代发标识；自动防重，重复调用不会重复回复。",
           "readonly": false,
           "destructive": false,
           "open_world": true,

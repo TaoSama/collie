@@ -430,6 +430,8 @@ def _draft_doc_reply(ext, args, rid):
 
 def _reply_doc_comment(ext, args, rid):
     comment, text = _require(args, "comment"), _require(args, "text")
+    if not text.endswith(AI_FOOTER):
+        text += "\n\n" + AI_FOOTER
     payload = _doc_call(ext, args, "reply", comment=comment, text=text, ref=rid)
     return _result("已回复文档评论 %s" % comment, items=[payload])
 
