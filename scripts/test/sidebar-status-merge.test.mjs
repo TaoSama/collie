@@ -26,6 +26,23 @@ function makeI18n(lang = "zh") {
   return ctx.globalThis.CollieI18n;
 }
 
+// Load the real Feishu task module: the sidebar tests drive its genuine
+// partition, fade-window and connector-predicate logic instead of stubbing it.
+function loadLarkModule() {
+  let exported;
+  vm.runInNewContext(readWeb("app-sidebar-lark-tasks.js"), {
+    collieApp: {
+      register(gen) {
+        const it = gen({});
+        exported = it.next().value;
+        it.next();
+      },
+    },
+  });
+  return exported;
+}
+const lark = loadLarkModule();
+
 function createRuntime({
   lang = "zh",
   sideView = "status",
@@ -123,14 +140,20 @@ function createRuntime({
     draftMissingFromLists: () => false,
     scheduleDraftPrune() {},
     sharePicker: { refresh() {} },
-    // Feishu task folder is a separate module; keep it inert for these tests.
-    partitionLarkTaskRows: () => ({ live: [], ended: [], pinnedOrphans: [], movedIds: new Set() }),
+    // Real Feishu partition module so synthetic-task eligibility exercises the
+    // same visibility/fade/pin predicates as production, not a test stub.
+    partitionLarkTaskRows: lark.partitionLarkTaskRows,
     larkTaskGroup: () => null,
-    placeLarkGroup: (groups) => groups,
+    placeLarkGroup: (groups, group) => {
+      if (!group) return groups;
+      const at = groups.findIndex((g) => g.key === "pinned");
+      groups.splice(at < 0 ? 0 : at + 1, 0, group);
+      return groups;
+    },
     larkMatchesTerms: () => true,
     queryTerms: () => [],
-    LARK_TASK_FOLD_KEY: "lark:tasks",
-    larkConvExt: () => "",
+    LARK_TASK_FOLD_KEY: lark.LARK_TASK_FOLD_KEY,
+    larkConvExt: lark.larkConvExt,
     localState: { ok: true },
     localShareStateReady: true,
     localExtReady: true,
@@ -807,54 +830,79 @@ test("a saved filter on a machine absent from both the list and the rows falls b
   assert.match(chips, /data-view="all" class="on"/);
 });
 
-test("a known machine whose only visible tasks are pane-reclaimed Feishu rows keeps its chip and filter", () => {
+// Fixture for the synthetic-machine scenarios: alpha owns a reclaimed, still
+// pinned Feishu task; worker-only host-c (not in machines/pane rows) owns an
+// ended task inside the fade window. The chip set is derived globally.
+function syntheticLarkFixture() {
+  const recentIso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
   const machines = [
     { id: "", name: "hub-host", local: true, online: true },
-    { id: "host-a", name: "host-a", online: true },
-    { id: "host-b", name: "host-b", online: true },
+    { id: "alpha", name: "alpha", online: true },
+    { id: "beta", name: "beta", online: true },
   ];
   const agentOn = (pane, machine) => ({ pane_id: pane, workspace_id: pane, name: pane, kind: "claude", status: "working", human_at: iso(10), cwd: "/r", is_agent: true, machine, session: "s-" + pane });
-  // host-a has no pane row at all: only two reclaimed Feishu workers (one
-  // still pinned, one inside the ended fade window) keep tasks visible there.
-  const workers = [
-    { name: "pinned-a", kind: "claude", conv: "larkx:oc_a", machine: "host-a", session: "s-lark-a", pane_id: "", ended: true, ended_at: iso(5), status: "done" },
-    { name: "ended-a", kind: "codex", conv: "lark-bot:oc_b", machine: "host-a", session: "s-lark-b", pane_id: "", ended: true, ended_at: iso(6), status: "done" },
-  ];
-  const stubLarkPartition = (shared) => {
-    shared.partitionLarkTaskRows = () => ({ live: [], ended: [shared.sup.workers[1]], pinnedOrphans: [shared.sup.workers[0]], movedIds: new Set() });
-    // The default double keeps the Feishu folder inert; splice it like production.
-    shared.placeLarkGroup = (groups, group) => {
-      if (!group) return groups;
-      const at = groups.findIndex((g) => g.key === "pinned");
-      groups.splice(at < 0 ? 0 : at + 1, 0, group);
-      return groups;
-    };
-  };
+  const pinWorker = { name: "pin-a", kind: "claude", conv: "larkx:oc_a", machine: "alpha", session: "s-pin", pane_id: "", ended: true, ended_at: recentIso(45000), status: "done" };
+  const endWorker = { name: "end-c", kind: "codex", conv: "lark-bot:oc_c", machine: "host-c", session: "s-end", pane_id: "", ended: true, ended_at: recentIso(30000), status: "done" };
+  const workers = [pinWorker, endWorker];
+  // markKey("alpha","claude","s-pin") -> "alpha|claude|s-pin".
+  const marks = { "alpha|claude|s-pin": { pinned: true } };
+  const baseAgents = [agentOn("w-beta", "beta"), agentOn("w-hub", "")];
+  const chipViews = (rt) => [...rt.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]);
+  const makeRt = (over = {}) => createRuntime({ machines, workers, marks, agents: baseAgents, shells: [], ...over });
+  return { machines, workers, marks, baseAgents, pinWorker, endWorker, recentIso, chipViews, makeRt, expected: ["m:alpha", "m:beta", "m:host-c", "m:"] };
+}
 
-  const rt = createRuntime({ machines, workers, agents: [agentOn("w-b", "host-b"), agentOn("w-hub", "")], shells: [] });
-  stubLarkPartition(rt.shared);
+test("synthetic-only Feishu machines earn global chips with the hub still last", () => {
+  const { chipViews, makeRt } = syntheticLarkFixture();
+  const rt = makeRt();
   rt.render();
-  // host-a earns a chip purely from the synthetic rows; the hub still sinks.
-  assert.deepEqual(
-    [...rt.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]),
-    ["m:host-a", "m:host-b", "m:"],
-  );
+  assert.deepEqual(chipViews(rt), ["m:alpha", "m:beta", "m:host-c", "m:"]);
   const html = rt.elements["#side-groups"].innerHTML;
-  assert.match(html, /data-row="larkw:pinned-a"/);
-  assert.match(html, /data-row="larkw:ended-a"/);
+  assert.match(html, /data-row="larkw:pin-a"/);
+  assert.match(html, /data-row="larkw:end-c"/);
+});
 
-  // Selecting host-a must not fall back to all: only its synthetic rows stay.
-  const filtered = createRuntime({ sideView: "m:host-a", machines, workers, agents: [agentOn("w-b", "host-b"), agentOn("w-hub", "")], shells: [] });
-  stubLarkPartition(filtered.shared);
-  filtered.render();
-  const fChips = filtered.elements["#side-view"].innerHTML;
-  assert.match(fChips, /data-view="m:host-a" class="on"/);
-  assert.doesNotMatch(fChips, /data-view="all" class="on"/);
-  const fHtml = filtered.elements["#side-groups"].innerHTML;
-  assert.match(fHtml, /data-row="larkw:pinned-a"/);
-  assert.match(fHtml, /data-row="larkw:ended-a"/);
-  assert.doesNotMatch(fHtml, /data-row="w-b:p1"/);
-  assert.doesNotMatch(fHtml, /data-row="w-hub:p1"/);
+test("switching between synthetic-only machines keeps every machine chip available", () => {
+  const { chipViews, makeRt, expected } = syntheticLarkFixture();
+
+  const onAlpha = makeRt({ sideView: "m:alpha" });
+  onAlpha.render();
+  assert.deepEqual(chipViews(onAlpha), expected);
+  assert.match(onAlpha.elements["#side-view"].innerHTML, /data-view="m:alpha" class="on"/);
+  let shown = onAlpha.elements["#side-groups"].innerHTML;
+  assert.match(shown, /data-row="larkw:pin-a"/);
+  assert.doesNotMatch(shown, /data-row="larkw:end-c"|data-row="w-beta/);
+
+  // Direct switch to the worker-only machine must not strand its chip behind.
+  const onHostC = makeRt({ sideView: "m:host-c" });
+  onHostC.render();
+  assert.deepEqual(chipViews(onHostC), expected);
+  assert.match(onHostC.elements["#side-view"].innerHTML, /data-view="m:host-c" class="on"/);
+  shown = onHostC.elements["#side-groups"].innerHTML;
+  assert.match(shown, /data-row="larkw:end-c"/);
+  assert.doesNotMatch(shown, /data-row="larkw:pin-a"|data-row="w-beta/);
+});
+
+test("a no-match search hides synthetic rows but not their machine chips", () => {
+  const { chipViews, makeRt, expected } = syntheticLarkFixture();
+  const rt = makeRt();
+  rt.shared.larkMatchesTerms = () => false;
+  rt.shared.sideQuery = "zzz-no-such-term";
+  rt.render();
+  assert.deepEqual(chipViews(rt), expected);
+  assert.doesNotMatch(rt.elements["#side-groups"].innerHTML, /data-row="larkw:/);
+});
+
+test("an expired worker-only selected machine loses its chip and falls back to all", () => {
+  const { chipViews, makeRt, pinWorker, endWorker, recentIso } = syntheticLarkFixture();
+  const rt = makeRt({
+    sideView: "m:host-c",
+    workers: [pinWorker, { ...endWorker, ended_at: recentIso(lark.LARK_TASK_FADE_MS + 60000) }],
+  });
+  rt.render();
+  assert.deepEqual(chipViews(rt), ["m:alpha", "m:beta", "m:"]);
+  assert.match(rt.elements["#side-view"].innerHTML, /data-view="all" class="on"/);
+  assert.doesNotMatch(rt.elements["#side-view"].innerHTML, /data-view="m:host-c"/);
 });
 
 test("a saved filter keeps a known idle machine selected and visible with no rows", () => {

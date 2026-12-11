@@ -508,12 +508,24 @@ collieApp.register(function* (shared) {
     const hubIds = new Set(ms.filter(isHubMachine).map((m) => m.id));
     const online = (id) => { const m = ms.find((x) => x.id === id); return m ? (m.local ? shared.state.ok : m.online) : undefined; };
     let on = sideView.startsWith("m:") ? sideView.slice(2) : null;
-    // Feishu workers whose pane was reclaimed never reach sideRows(); their
-    // machines still own visible tasks and must stay eligible for a chip.
-    const larkWorkerMachines = (shared.sup.workers || [])
-      .filter((w) => (0, shared.larkConvExt)(w.conv))
-      .map((w) => w.machine || "");
-    const candidateIds = [...ms.map((m) => m.id), ...all.map((r) => r.machine), ...larkWorkerMachines];
+    const isAttn = (r) => sideView === "status" ? (0, shared.statusIsBlocked)(r) : r.bucket === "attn";
+    const now = Date.now();
+    // Chip eligibility uses one global source of truth: partition the Feishu
+    // workers against every sidebar row BEFORE the machine/kind/search filters.
+    // The globally visible synthetic tasks (fade-window ended rows and
+    // non-archived recovered pins) derive both the candidates and the counts,
+    // so selecting one computer or searching never removes another computer's
+    // chip, and a worker past its fade window stops being a candidate at all.
+    const globalLark = (0, shared.partitionLarkTaskRows)(shared.sup.workers, all, now, isAttn, isWorkerPinned);
+    const globalSyntheticWorkers = [
+      ...globalLark.ended,
+      ...globalLark.pinnedOrphans.filter((w) => !isWorkerArchived(w)),
+    ];
+    for (const w of globalSyntheticWorkers) {
+      const id = w.machine || "";
+      nOn[id] = (nOn[id] || 0) + 1;
+    }
+    const candidateIds = [...ms.map((m) => m.id), ...all.map((r) => r.machine), ...globalSyntheticWorkers.map((w) => w.machine || "")];
     // A chip needs a visible task of its own (or an active saved filter). Hub
     // computers keep the fixed "hub" name and sink to the end of the row.
     const orderChips = (counts) => {
@@ -526,12 +538,10 @@ collieApp.register(function* (shared) {
       }
       return [...chips.filter((id) => !hubIds.has(id)), ...chips.filter((id) => hubIds.has(id))];
     };
-    let ids = orderChips(nOn);
+    const ids = orderChips(nOn);
     // A computer that is gone (not even offline) leaves the view on all.
     if (on !== null && !ids.includes(on)) { on = null; sideView = "all"; }
     const inView = (r) => on === null || r.machine === on;
-    // A filter never hides what needs you.
-    const isAttn = (r) => sideView === "status" ? (0, shared.statusIsBlocked)(r) : r.bucket === "attn";
     const query = shared.sideQuery.trim();
     const viewRows = all.filter((r) => inView(r) || isAttn(r));
     let rows = sideKind ? viewRows.filter((r) => kindOf(r) === sideKind || isAttn(r)) : viewRows;
@@ -547,7 +557,7 @@ collieApp.register(function* (shared) {
     // search filters and are exempt from both. They still obey machine/kind.
     const larkScopedRows = all.filter((r) => (inView(r) || isAttn(r))
       && (!sideKind || kindOf(r) === sideKind || isAttn(r)));
-    const larkPartition = (0, shared.partitionLarkTaskRows)(shared.sup.workers, larkScopedRows, Date.now(), isAttn, isWorkerPinned);
+    const larkPartition = (0, shared.partitionLarkTaskRows)(shared.sup.workers, larkScopedRows, now, isAttn, isWorkerPinned);
     const larkTerms = (0, shared.queryTerms)();
     const renderedLarkLive = larkPartition.live
       .filter(({ row, worker }) => (0, shared.larkMatchesTerms)(worker, row, larkTerms))
@@ -571,11 +581,6 @@ collieApp.register(function* (shared) {
     // The batch mark-as-read scope is exactly what is on screen after every
     // filter, including the Feishu folder rows and reclaimed pinned rows.
     visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedRows];
-    // Synthetic Feishu rows sit on machines whose pane rows are gone, so they
-    // never entered nOn from sideRows(); count the visible ones or the machine
-    // loses its filter while a task is still on screen.
-    for (const r of [...pinnedOrphanRows, ...larkEndedRows]) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
-    ids = orderChips(nOn);
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
     const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => {
