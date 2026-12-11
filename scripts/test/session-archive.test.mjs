@@ -104,7 +104,8 @@ function projectArchiveFixture({ failMark = "", failNative = "", note = "" } = {
         err.status = 502;
         throw err;
       }
-      return note ? { note } : {};
+      const responseNote = typeof note === "function" ? note(url, opts.body) : note;
+      return responseNote ? { note: responseNote } : {};
     },
     paneURL: (id, action) => `/api/panes/${id}/${action}`,
     sessionPath: (row) => row.session,
@@ -178,6 +179,37 @@ test("project archive surfaces native notes instead of hiding them in an all-suc
   await f.archiveProjectSessions("repo", rows);
   assert.equal(f.toasts.at(-1).kind, "attn");
   assert.match(f.toasts.at(-1).msg, /Alpha: 已在 Duomu 归档。native note/);
+});
+
+test("project archive shows an identical Claude CLI note once for the whole project", async () => {
+  const note = "Claude Code 命令行没有会话归档。";
+  const rows = [projectRow("a", "Alpha"), projectRow("b", "Beta"), projectRow("c", "Gamma")];
+  const f = projectArchiveFixture({ note });
+  await f.archiveProjectSessions("repo", rows);
+  const toast = f.toasts.at(-1);
+  assert.equal(toast.kind, "attn");
+  assert.equal(toast.msg.split(note).length - 1, 1, `note repeated in: ${toast.msg}`);
+  assert.match(toast.msg, /已在 Duomu 归档 3\/3 个会话/);
+  assert.match(toast.msg, /Alpha, Beta, Gamma: 已在 Duomu 归档。Claude Code 命令行没有会话归档。/);
+  assert.equal(f.confirmations.length, 1, "successful archives do not open the failure dialog");
+});
+
+test("project archive keeps distinct notes and leaves sessions without notes out of the details", async () => {
+  const same = "shared note";
+  const rows = [
+    projectRow("a", "Alpha"), projectRow("b", "Beta"), projectRow("c", "Gamma"),
+    { ...projectRow("d", "Delta"), kind: "codex" },
+  ];
+  const f = projectArchiveFixture({
+    note: (url, body) => body.kind !== "claude" ? "" : url.includes("s-c") ? "special note" : same,
+  });
+  await f.archiveProjectSessions("repo", rows);
+  const msg = f.toasts.at(-1).msg;
+  assert.equal(msg.split(same).length - 1, 1);
+  assert.equal(msg.split("special note").length - 1, 1);
+  assert.match(msg, /Alpha, Beta: 已在 Duomu 归档。shared note/);
+  assert.match(msg, /Gamma: 已在 Duomu 归档。special note/);
+  assert.doesNotMatch(msg, /Delta: /, "a Codex success without a note adds no detail row");
 });
 
 test("sidebar view filter omits the archived view and resets stored archive view", () => {

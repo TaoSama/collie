@@ -425,7 +425,17 @@ collieApp.register(function* (shared) {
         ok: globalThis.CollieI18n?.t("common.ok") ?? "确定",
       });
     }
-    const notes = results.filter(({ result }) => result.ok && result.note).map(formatIssue);
+    const noteGroups = new Map();
+    for (const { row, result } of results) {
+      if (!result.ok || !result.note) continue;
+      // An agent-wide caveat can come back for every session. Show each
+      // distinct result once and group the session names it applies to.
+      const message = archiveResultMessage(row, true, result);
+      let names = noteGroups.get(message);
+      if (!names) { names = []; noteGroups.set(message, names); }
+      names.push(row.name || row.session);
+    }
+    const notes = [...noteGroups].map(([message, names]) => `${names.join(", ")}: ${message}`);
     const opts = archivedCount ? { action: { label: globalThis.CollieI18n?.t("side.viewArchived") ?? "查看已归档", onClick: openArchivedSessions } } : undefined;
     if (!failures.length && !notes.length) {
       (0, shared.toast)(globalThis.CollieI18n?.t("side.archiveProjectDone", { n: archivedCount }) ?? `已归档 ${archivedCount} 个会话`, "", opts);
