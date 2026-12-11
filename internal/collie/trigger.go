@@ -2,6 +2,14 @@ package collie
 
 import "time"
 
+// triggerStatusHeld marks a fully formed extension trigger that is durably
+// parked while matched semantic rules decide whether to take over an explicit
+// self @-mention. The router only routes "queued" triggers, so a held trigger
+// is invisible to delivery; it is released back to "queued" when every rule
+// declines, revoked to "ignored" when one takes over, and released by startup
+// recovery if the hub stopped while it was held.
+const triggerStatusHeld = "held"
+
 type Trigger struct {
 	ID     string `json:"id"`
 	Source string `json:"source"` // chat | timer | worker | webhook:<name> | system

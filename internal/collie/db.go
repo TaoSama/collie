@@ -590,8 +590,10 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 
 	// Keep the pending queue and the receipts attached to recent chat entries.
+	// Held self @-mention wakes (status 'held', see triggerStatusHeld) must also
+	// load so startup recovery can release them after an interrupted verdict.
 	if err := loadRows(db, `SELECT data FROM triggers
-		WHERE status = 'queued' OR id IN (SELECT id FROM triggers ORDER BY n DESC LIMIT ?)
+		WHERE status = 'queued' OR status = 'held' OR id IN (SELECT id FROM triggers ORDER BY n DESC LIMIT ?)
         OR id IN (
             SELECT COALESCE(data->>'trigger_id', CASE WHEN data->>'role' = 'user' THEN 't' || (n + 1) END)
             FROM (SELECT data, n FROM entries ORDER BY n DESC LIMIT ?)

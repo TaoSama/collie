@@ -180,19 +180,23 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	stagedThreads := map[string]*Thread{}
 	legacyCandidate := text != ""
 	ev := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
-	// Carry the assembled legacy prompt so a deferred self @-mention replay
-	// wakes the agent with the same context the ordinary trigger would have.
-	ev.legacyWakeText = text
 	watchRes, err := sp.evalIngressInTxLocked(tx, ev, now, legacyCandidate, stagedThreads, semanticGates)
 	if err != nil {
 		return InboxConv{}, nil, fmt.Errorf("evaluate ingress watches: %w", err)
 	}
 
 	var t *Trigger
-	// A self @-mention matched by semantic rules holds its legacy wake until the
-	// verdicts land; it is replayed by finishSelfMentionTakeoverLocked when the
-	// rules do not take over.
-	if legacyCandidate && !watchRes.suppressLegacy && watchRes.selfMention == nil {
+	// A self @-mention with asynchronous semantic rules pending keeps its fully
+	// formed legacy wake durable but held (the router skips non-queued triggers)
+	// until the verdicts land; resolveHeldSelfMentionLocked then releases the same
+	// trigger unchanged or revokes it. A purely synchronous takeover (notify
+	// fallback with no async rule) suppresses the legacy wake entirely.
+	selfMention := watchRes.selfMention
+	holdLegacy := selfMention != nil && selfMention.asyncPending > 0
+	syncTakeover := selfMention != nil && selfMention.asyncPending == 0 // implies syncTakenOver
+	if legacyCandidate && !watchRes.suppressLegacy && !syncTakeover {
+		// The message is a genuine admitted request whether its wake is queued or
+		// briefly held, so its conversation state mirrors the ordinary legacy path.
 		c.setAsk(topic, func(a *ConvAsk) { a.AskMsg, a.AskAt, a.AskBy = in.ID, time.Now(), in.SenderName })
 		c.Handed = in.At
 		c.markRead()
@@ -213,6 +217,12 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)
+			if holdLegacy && t.Status == "queued" {
+				// Park the complete legacy wake; it is released or revoked once
+				// every matched semantic rule has reported its verdict.
+				t.Status = triggerStatusHeld
+				selfMention.triggerID = t.ID
+			}
 			sp.stageTriggerThreadLocked(stagedThreads, t, th)
 			if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("save message trigger seq: %w", err)

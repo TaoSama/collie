@@ -378,7 +378,9 @@ func (st *State) trim() {
 		}
 		kept := make([]*Trigger, 0, keepTriggers)
 		for _, t := range st.Triggers[:cutoff] {
-			if t.Status == "queued" || visible[t.ID] {
+			// Held self @-mention wakes await an in-flight verdict: never trim
+			// them from memory or the router could lose their release/revoke.
+			if t.Status == "queued" || t.Status == triggerStatusHeld || visible[t.ID] {
 				kept = append(kept, t)
 			}
 		}
