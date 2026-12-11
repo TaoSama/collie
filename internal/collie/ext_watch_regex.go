@@ -49,6 +49,12 @@ func compileDirectFilterRe(sem map[string]any) *regexp.Regexp {
 // immediate wake while anything else is ignored.
 func evalDirectWatchFilter(_ context.Context, r ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
 	cfg := parseWatchSemanticConfig(r.Semantic)
+	// Defense in depth: this hook is only ever resolved for deterministic regex
+	// rules. Refuse anything else so an LLM rule can never be matched by an empty
+	// pattern if a dispatch ever routes it here by mistake.
+	if !cfg.isDirectFilter() {
+		return IngressSemanticResult{}, fmt.Errorf("正则判别器被错误用于非正则规则 %q", cfg.FilterMode)
+	}
 	re := r.compiledDirectRe
 	if re == nil {
 		// Rules loaded before the cache existed still compile on demand.

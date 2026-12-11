@@ -219,8 +219,12 @@ func (h *extHost) incoming(m *ExtManifest, in incomingMsg) error {
 		return err
 	}
 	// A held self @-mention wake is still awaiting a rule verdict, so do not send
-	// a "working" hint until it is released to the queue or revoked.
-	if t != nil && t.Status != "ignored" && t.Status != triggerStatusHeld {
+	// a "working" hint until it is released to the queue or revoked. Snapshot the
+	// status under sp.mu: an async verdict flips the same trigger concurrently.
+	h.sp.mu.Lock()
+	showWorking := t != nil && t.Status != "ignored" && t.Status != triggerStatusHeld
+	h.sp.mu.Unlock()
+	if showWorking {
 		go h.markWorking(conv, in.ID) // 来源策略 may ignore it: then nobody works on it
 	}
 	return nil

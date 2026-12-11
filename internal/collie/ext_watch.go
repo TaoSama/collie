@@ -160,6 +160,10 @@ type IngressSemanticResult struct {
 type IngressSemanticHook func(ctx context.Context, rule ExtWatchRule, event IngressEvent) (IngressSemanticResult, error)
 
 type watchSemanticDispatch struct {
+	// hook is the rule's own classifier: the local zero-token regex/exact hook for
+	// deterministic rules or the small-model hook for LLM rules. Carrying it per
+	// dispatch keeps mixed regex+LLM rules from sharing the first rule's hook.
+	hook  IngressSemanticHook
 	rule  ExtWatchRule
 	event IngressEvent
 }
@@ -172,9 +176,6 @@ type ingressEvalResult struct {
 	entries        []*Entry
 	notices        []notice
 	semantic       []watchSemanticDispatch
-	// semanticHook is the classifier hook resolved before the transaction, so
-	// post-commit dispatch never reads extension locks inside a transaction.
-	semanticHook IngressSemanticHook
 	// manualReopenTopics lists manually closed topics whose markers an early
 	// timer-wake removed inside the transaction; applyIngressEvalLocked mirrors
 	// the committed KV deletion into memory after Commit.
@@ -201,6 +202,10 @@ type selfMentionTakeover struct {
 	triggerID string
 	pending   int
 	takenOver bool
+	// ready marks that every verdict has landed. The entry is deleted only once
+	// the held wake is durably finalized, so a write failure keeps it retryable
+	// by the run loop instead of relying solely on a hub restart.
+	ready bool
 }
 
 func (f WatchFilter) isEmpty() bool {
@@ -1449,10 +1454,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if p := plan(); p != nil {
 				p.asyncPending++
 			}
-			if res.semanticHook == nil {
-				res.semanticHook = gate.hook
-			}
-			res.semantic = append(res.semantic, watchSemanticDispatch{rule: *r.clone(), event: ev})
+			res.semantic = append(res.semantic, watchSemanticDispatch{hook: gate.hook, rule: *r.clone(), event: ev})
 		}
 	}
 	if res.selfMention != nil && res.selfMention.asyncPending == 0 && !res.selfMention.syncTakenOver {
@@ -1465,7 +1467,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 
 // applyIngressEvalLocked publishes committed watch/timer mutations into memory.
 // Must only be called after tx.Commit() succeeds, while still holding sp.mu.
-func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map[string]*Thread) (wake bool, notify bool, hook IngressSemanticHook, sem []watchSemanticDispatch) {
+func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map[string]*Thread) (wake bool, notify bool, sem []watchSemanticDispatch) {
 	changed := false
 	for id, updated := range res.ruleUpdates {
 		if idx, _ := sp.watchByIDLocked(id); idx >= 0 {
@@ -1505,8 +1507,7 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 	if changed {
 		sp.changed()
 	}
-	if len(res.semantic) > 0 && res.semanticHook != nil {
-		hook = res.semanticHook
+	if len(res.semantic) > 0 {
 		sem = res.semantic
 	}
 	if p := res.selfMention; p != nil && p.asyncPending > 0 {
@@ -1521,17 +1522,17 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 			takenOver: p.syncTakenOver,
 		}
 	}
-	return wake, notify, hook, sem
+	return wake, notify, sem
 }
 
-func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemanticHook, sem []watchSemanticDispatch) {
+func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanticDispatch) {
 	if wake {
 		sp.wakeRouterLoop()
 	}
 	if notify {
 		go sp.sendNotificationsNow()
 	}
-	if hook != nil && len(sem) > 0 {
+	if len(sem) > 0 {
 		sp.mu.Lock()
 		if sp.semanticSem == nil {
 			sp.semanticSem = make(chan struct{}, watchSemanticMaxConc)
@@ -1546,18 +1547,31 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 				defer func() { <-semCh }()
 				ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+5*time.Second)
 				defer cancel()
-				result, err := hook(ctx, d.rule, d.event)
+				result, err := d.hook(ctx, d.rule, d.event)
 				sp.finishSemanticDecision(d.rule.ID, d.event, result, err)
 			}(item)
 		}
 	}
 }
 
+// heldSelfMentionKey is the idempotency key of the durable held legacy wake for
+// an ingress event; it matches the key fileIncoming uses for the legacy trigger.
+func heldSelfMentionKey(ev IngressEvent) string {
+	return extThreadPrefix + ev.ConvID + ":" + ev.MsgID
+}
+
+// heldMsgKeyFromTrigger recovers the ext_watch_hits msg_key from a held legacy
+// trigger's key ("ext:<conv id>:<msg id>" -> "<conv id>:<msg id>").
+func heldMsgKeyFromTrigger(trig *Trigger) string {
+	return strings.TrimPrefix(trig.Key, extThreadPrefix)
+}
+
 // finishSelfMentionTakeover records one asynchronous verdict for a held
 // self @-mention. Once every matched rule has decided, the durable held legacy
 // wake is either revoked (a rule took over via wake/notify) or released
 // unchanged (all rules ignored/errored), so an explicit @自己唤起 is never
-// silently swallowed by a regex miss, a small-model ignore or a classifier error.
+// silently swallowed. The coordination entry is removed only after the durable
+// finalization succeeds, leaving a failed write retryable by the run loop.
 func (sp *Super) finishSelfMentionTakeover(msgKey string, takenOver bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -1572,25 +1586,42 @@ func (sp *Super) finishSelfMentionTakeover(msgKey string, takenOver bool) {
 	if t.pending > 0 {
 		return
 	}
-	triggerID := t.triggerID
-	delete(sp.selfMentionTakeovers, msgKey)
-	sp.resolveHeldSelfMentionLocked(triggerID, t.takenOver)
+	t.ready = true
+	if sp.resolveHeldSelfMentionLocked(t.triggerID, t.takenOver) {
+		delete(sp.selfMentionTakeovers, msgKey)
+	}
+	// On failure the ready entry stays in the map and retryReadyHeldSelfMentions
+	// retries it on the next tick without requiring a hub restart.
+}
+
+// retryReadyHeldSelfMentions re-attempts finalization for held wakes whose
+// verdicts already landed but whose durable write previously failed. Callers
+// must hold sp.mu. It opens no transaction itself beyond the resolve.
+func (sp *Super) retryReadyHeldSelfMentionsLocked() {
+	for msgKey, t := range sp.selfMentionTakeovers {
+		if !t.ready {
+			continue
+		}
+		if sp.resolveHeldSelfMentionLocked(t.triggerID, t.takenOver) {
+			delete(sp.selfMentionTakeovers, msgKey)
+		}
+	}
 }
 
 // resolveHeldSelfMentionLocked finalizes the durable held legacy wake created in
 // fileIncoming. Releasing reuses the exact trigger object built on the ordinary
 // legacy path (same action, WaitForConvWorker flag, Lark request/text/images,
 // alias and thread), so the wake the agent receives is field-identical to one
-// the rules never intercepted. A failed write leaves the trigger held so the
-// router keeps skipping it and startup recovery settles it instead. Callers
-// must hold sp.mu.
-func (sp *Super) resolveHeldSelfMentionLocked(triggerID string, takenOver bool) {
+// the rules never intercepted. It reports true when nothing remains to retry
+// (success, or the trigger was already finalized/atomically revoked) and false
+// when a write failed and the trigger is kept held. Callers must hold sp.mu.
+func (sp *Super) resolveHeldSelfMentionLocked(triggerID string, takenOver bool) bool {
 	if triggerID == "" {
-		return
+		return true
 	}
 	trig := sp.triggerInMemoryLocked(triggerID)
 	if trig == nil || trig.Status != triggerStatusHeld {
-		return // already resolved, or reloaded and recovered after a restart
+		return true // already resolved, or atomically revoked inside the rule tx
 	}
 	next := "queued"
 	if takenOver {
@@ -1599,42 +1630,89 @@ func (sp *Super) resolveHeldSelfMentionLocked(triggerID string, takenOver bool) 
 	tx, err := sp.db.Begin()
 	if err != nil {
 		log.Printf("self-mention held wake begin for %s: %v", triggerID, err)
-		return
+		return false
 	}
 	prevSeq := sp.st.Seq
 	rollback := func() {
 		_ = tx.Rollback()
 		sp.st.Seq = prevSeq
-		trig.Status = triggerStatusHeld // keep holding; startup recovery settles it
+		trig.Status = triggerStatusHeld // keep holding; the next tick retries
 	}
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 		log.Printf("self-mention held wake seq for %s: %v", triggerID, err)
 		rollback()
-		return
+		return false
 	}
 	trig.Status = next
 	if err := writeTrigger(tx, trig); err != nil {
 		log.Printf("self-mention held wake trigger for %s: %v", triggerID, err)
 		rollback()
-		return
+		return false
 	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("self-mention held wake commit for %s: %v", triggerID, err)
 		rollback()
-		return
+		return false
 	}
 	sp.changed()
 	if !takenOver {
 		sp.wakeRouterLoop()
+		sp.notifyWorkingForHeldReleaseLocked(trig) // restore the ordinary "working" hint
 	}
+	return true
 }
 
-// recoverHeldSelfMentionTriggers releases legacy wakes that were still held
-// awaiting semantic rule verdicts when the hub stopped. The in-memory verdict
-// coordination is gone after a restart, so an explicit self @-mention must never
-// be silently swallowed: every leftover held trigger is released to the queue as
-// an ordinary, fully assembled legacy wake. It runs once during Super
-// construction before Run, with no other goroutine touching the state.
+// revokeHeldSelfMentionTx revokes the held legacy wake inside the same
+// transaction as the rule's wake/notify takeover, so a committed takeover can
+// never be followed by a separately persisted release that would double-wake.
+// Callers must hold sp.mu and an open write transaction.
+func (sp *Super) revokeHeldSelfMentionTx(tx *sql.Tx, ev IngressEvent) error {
+	trig := sp.triggerInMemoryByKeyLocked(heldSelfMentionKey(ev))
+	if trig == nil || trig.Status != triggerStatusHeld {
+		return nil // no held wake: the ordinary path already routed it
+	}
+	trig.Status = "ignored"
+	if err := writeTrigger(tx, trig); err != nil {
+		trig.Status = triggerStatusHeld // caller rolls the tx back; keep memory consistent
+		return err
+	}
+	return nil
+}
+
+// watchTakeoverRecordedTx reports whether any rule durably recorded a wake/notify
+// takeover for the message, used to reconcile leftover held wakes at startup.
+func watchTakeoverRecordedTx(tx *sql.Tx, msgKey string) (bool, error) {
+	var n int
+	err := tx.QueryRow(
+		`SELECT COUNT(*) FROM ext_watch_hits WHERE msg_key = ? AND action IN (?, ?)`,
+		msgKey, watchActionWake, watchActionNotify).Scan(&n)
+	return n > 0, err
+}
+
+// notifyWorkingForHeldReleaseLocked fires the extension "working" hint exactly
+// once when a held wake resumes, mirroring the ordinary legacy path. It is a
+// no-op when the connector is not running, so it is also safe after a restart.
+func (sp *Super) notifyWorkingForHeldReleaseLocked(trig *Trigger) {
+	if sp.s == nil || sp.s.ext == nil || trig.Ref == "" {
+		return
+	}
+	_, convID, ok := channelOf(trig.Thread)
+	if !ok {
+		return
+	}
+	conv, ok := sp.s.ext.store.conv(convID)
+	if !ok {
+		return
+	}
+	go sp.s.ext.markWorking(conv, trig.Ref)
+}
+
+// recoverHeldSelfMentionTriggers settles legacy wakes still held when the hub
+// stopped. The in-memory verdict coordination is gone after a restart, so it
+// reconciles against the durable hit ledger: a message a rule already took over
+// (wake/notify recorded) is revoked to ignored to avoid a double wake; every
+// other held wake is released to the queue as the ordinary legacy wake. It runs
+// once during Super construction before Run, with no other goroutine active.
 func (sp *Super) recoverHeldSelfMentionTriggers() {
 	held := make([]*Trigger, 0)
 	for _, trig := range sp.st.Triggers {
@@ -1663,8 +1741,22 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 		log.Printf("self-mention held recovery seq: %v", err)
 		return
 	}
+	released, revoked := 0, 0
 	for _, trig := range held {
-		trig.Status = "queued"
+		takeover, err := watchTakeoverRecordedTx(tx, heldMsgKeyFromTrigger(trig))
+		if err != nil {
+			_ = tx.Rollback()
+			keepHeld()
+			log.Printf("self-mention held recovery reconcile %s: %v", trig.ID, err)
+			return
+		}
+		if takeover {
+			trig.Status = "ignored"
+			revoked++
+		} else {
+			trig.Status = "queued"
+			released++
+		}
 		if err := writeTrigger(tx, trig); err != nil {
 			_ = tx.Rollback()
 			keepHeld()
@@ -1679,7 +1771,8 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 		return
 	}
 	sp.dirty = true
-	log.Printf("self-mention: released %d held legacy wake(s) after restart", len(held))
+	log.Printf("self-mention: recovered %d held legacy wake(s) (%d released, %d revoked after takeover)",
+		len(held), released, revoked)
 }
 
 func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {
@@ -1982,6 +2075,15 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		}
 	}
 
+	// Revoke any held self @-mention legacy wake in the same transaction as the
+	// takeover, so the wake/notify commit and the legacy revoke are atomic and a
+	// later restart can never release both (which would double-wake).
+	if err := sp.revokeHeldSelfMentionTx(tx, ev); err != nil {
+		log.Printf("watch %s held revoke for %s: %v", ruleID, ev.MsgKey, err)
+		rollback()
+		return
+	}
+
 	if err := persistStagedThreads(tx, stagedThreads); err != nil {
 		log.Printf("watch %s semantic threads: %v", ruleID, err)
 		rollback()
@@ -1993,12 +2095,12 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		return
 	}
 	takenOver = true
-	wake, notify, _, _ := sp.applyIngressEvalLocked(res, stagedThreads)
+	wake, notify, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
 	if fixedAutoSend != nil && sp.s != nil && sp.s.ext != nil {
 		sp.s.ext.publishFixedWatchReply(fixedAutoSend, cfg.FixedReply)
 	}
-	sp.dispatchIngressPostUnlock(wake, notify, nil, nil)
+	sp.dispatchIngressPostUnlock(wake, notify, nil)
 }
 
 // fireWatchTimerTimeoutLocked atomically consumes a one-shot wake-on or
@@ -2200,7 +2302,7 @@ func (h *extHost) evalDocIngress(ev IngressEvent) {
 		log.Printf("watch doc ingress commit: %v", err)
 		return
 	}
-	wake, notify, hook, sem := sp.applyIngressEvalLocked(res, stagedThreads)
+	wake, notify, sem := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
-	sp.dispatchIngressPostUnlock(wake, notify, hook, sem)
+	sp.dispatchIngressPostUnlock(wake, notify, sem)
 }
