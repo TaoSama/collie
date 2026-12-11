@@ -14,6 +14,7 @@ type memSummaryResponse struct {
 	SummaryMode bool      `json:"summary_mode"`
 	MetaMode    bool      `json:"meta_mode"`
 	DoneCount   int       `json:"done_count"`
+	DoneSig     string    `json:"done_sig"`
 	Files       []memFile `json:"files"`
 	Dreams      []memFile `json:"dreams"`
 }
@@ -146,6 +147,63 @@ func TestSuperMemorySummaryModeAnd304(t *testing.T) {
 	notModified := memSummaryReq(t, sp, "/api/super/memory", map[string]string{"If-None-Match": etag})
 	if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
 		t.Fatalf("conditional request = %d body=%dB, want 304 empty", notModified.Code, notModified.Body.Len())
+	}
+}
+
+// TestSuperMemoryDoneSigDetectsSameCountSwap covers the case the count alone
+// cannot see: one completed task is removed while another is archived, so the
+// done group changes contents while done_count stays identical. The name/size/
+// mtime digest must move in both summary and full responses, and stay stable
+// across identical reads.
+func TestSuperMemoryDoneSigDetectsSameCountSwap(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+
+	var first memSummaryResponse
+	rec := memSummaryReq(t, sp, "/api/super/memory", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.DoneCount != 2 || first.DoneSig == "" {
+		t.Fatalf("summary done count=%d sig=%q, want count 2 with a digest", first.DoneCount, first.DoneSig)
+	}
+	// Repeated reads of an unchanged directory produce the identical digest.
+	var again memSummaryResponse
+	if err := json.Unmarshal(memSummaryReq(t, sp, "/api/super/memory", nil).Body.Bytes(), &again); err != nil {
+		t.Fatal(err)
+	}
+	if again.DoneSig != first.DoneSig {
+		t.Fatalf("done_sig unstable across reads: %q vs %q", first.DoneSig, again.DoneSig)
+	}
+
+	// Same-count swap: delete one archived task, add a differently named one.
+	doneDir := filepath.Join(sp.memDir(), "tasks", "done")
+	if err := os.Remove(filepath.Join(doneDir, "archived-b.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(doneDir, "archived-c.md"),
+		[]byte("# 已完成 C\n同数替换的新任务正文。\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var swapped memSummaryResponse
+	if err := json.Unmarshal(memSummaryReq(t, sp, "/api/super/memory", nil).Body.Bytes(), &swapped); err != nil {
+		t.Fatal(err)
+	}
+	if swapped.DoneCount != 2 {
+		t.Fatalf("done_count = %d, want 2 after the swap", swapped.DoneCount)
+	}
+	if swapped.DoneSig == "" || swapped.DoneSig == first.DoneSig {
+		t.Fatalf("done_sig = %q, must change on a same-count swap (was %q)", swapped.DoneSig, first.DoneSig)
+	}
+
+	// Full mode carries the same digest for the same directory.
+	var full memSummaryResponse
+	if err := json.Unmarshal(memSummaryReq(t, sp, "/api/super/memory?full=1", nil).Body.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	if full.DoneSig != swapped.DoneSig {
+		t.Fatalf("full done_sig = %q, want summary digest %q", full.DoneSig, swapped.DoneSig)
 	}
 }
 
