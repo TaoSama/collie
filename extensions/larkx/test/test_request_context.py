@@ -33,7 +33,7 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.user_name = lambda uid, chat: {"u_me": "你", "u_a": "甲", "u_b": "乙"}.get(uid, "")
         self.adapter.chat_info = lambda chat: {"name": "产品讨论群", "isRemind": True}
         self.adapter.folded = lambda chat: False
-        self.adapter.native_inbox = types.SimpleNamespace()
+        self.adapter.native_inbox = types.SimpleNamespace(message=lambda chat, mid: {})
 
     def msg(self, text, *, mid="93", root="77", parent="92", tid="79", request=True):
         body = ("/ai " if request else "") + text
@@ -78,6 +78,55 @@ class RequestContextTests(unittest.TestCase):
         msg = self.adapter.normalize(self.msg("继续分析", root="0", tid="0"))
         self.assertEqual(msg["quote"], LONG_QUOTE)
         self.assertNotIn("context", msg)
+
+    def test_inline_quote_and_topic_images_use_their_own_message_ids(self):
+        calls = []
+
+        def download(chat, mid, key, *, max_bytes):
+            calls.append((chat, mid, key))
+            if key == "img_missing":
+                raise OSError("unavailable")
+            return {"mime": "image/png", "data": "iVBORw0KGgo="}
+
+        def image(mid, key):
+            return {"id": mid, "text": "[图片]", "view": {
+                "nodes": [{"kind": "image", "key": key}],
+            }}
+
+        self.adapter.history.media = download
+        self.adapter.native_inbox.comments = lambda *args: [
+            image("77", "img_root"), image("90", "img_old"), image("91", "img_missing"),
+            image("92", "img_quote"), image("93", "img_inline"),
+        ]
+        raw = self.msg("查看截图")
+        raw["msg_type"] = richtext.MSG_POST
+        raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
+            U.L, "/ai 查看截图", images=[("img_inline", 32, 32)],
+        ))
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(calls, [
+            ("31", "93", "img_inline"), ("31", "92", "img_quote"),
+            ("31", "91", "img_missing"), ("31", "90", "img_old"),
+        ])
+        self.assertEqual(len(msg["images"]), 3)
+        self.assertEqual(msg["quote"], "[图片]")
+        self.assertIn("部分飞书图片未能读取", msg["unsupported"])
+
+    def test_cached_quote_text_does_not_hide_its_image_outside_the_topic_window(self):
+        self.adapter._remember("92", "77", "缓存引用")
+        self.adapter.native_inbox.comments = lambda *args: []
+        self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
+        self.adapter.history.render_rows = lambda chat, rows: [
+            {"id": rows[0]["id"], "text": "[图片]", "view": {
+                "nodes": [{"kind": "image", "key": "img_quote"}],
+            }},
+        ]
+        self.adapter.history.media = lambda chat, mid, key, **args: {
+            "mime": "application/octet-stream", "data": "iVBORw0KGgo=",
+        }
+        msg = self.adapter.normalize(self.msg("继续分析"))
+        self.assertEqual(msg["quote"], "缓存引用")
+        self.assertEqual(len(msg["images"]), 1)
 
     def test_zero_thread_id_falls_back_to_topic_root(self):
         calls = []

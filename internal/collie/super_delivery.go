@@ -257,6 +257,7 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 			}
 		}
 		writeDeliveryText(&b, t, target, bin, text)
+		lark.writeRequestImages(&b)
 	}
 	if target == routerName {
 		fmt.Fprintf(&b, "\n%s Follow each event’s return instructions. In ordinary Collie chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, bin, words)
@@ -449,7 +450,14 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		if rejectedRetry && baseline != nil {
 			nonce = baseline.Nonce
 		}
-		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words, nonce)
+		machine := machineOf(pane)
+		if lark.mode != "" && len(list[0].LarkImages) != 0 {
+			lark.imagePaths, lark.imagesUnavailable = sp.larkRequestImages(ctx, machine, list[0].LarkImages)
+			if machine != "" && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
+				return
+			}
+		}
+		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machine), list, lark, fresh, words, nonce)
 	}
 	if workerRetry {
 		if sp.checkBeforeRetry(ctx, target, pane, list) {

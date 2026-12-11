@@ -4,9 +4,11 @@ import time
 
 import lark_inbox
 import richtext
+from history import MEDIA_MOST
 from lark_conversations import CHAT_P2P, REQUEST_FRESH, is_request
 
 log = logging.getLogger("larkx")
+REQUEST_IMAGES = 4
 
 
 def enrich(adapter, msg, out):
@@ -23,28 +25,77 @@ def enrich(adapter, msg, out):
     mid = str(msg.get("msg_id") or "")
     parent = lark_inbox.raw_id(msg.get("parent_id"))
     root = str(out.get("root_id") or "")
+    rows = []
+    quoted = None
     if root and root != mid and adapter.group_topics:
         try:
             rows = adapter.native_inbox.comments(chat, str(out.get("thread_id") or "") or root, root)
         except Exception as exc:
             log.warning("request topic context %s: %s", mid, exc)
         else:
-            if parent and not out.get("quote"):
-                quoted = next((row for row in rows if str(row.get("id") or "") == parent), None)
-                if quoted is not None and _row_text(quoted):
-                    out["quote"] = _row_text(quoted)
-            context = _context_rows(rows, mid, parent if out.get("quote") else "")
-            if context:
-                out["context"] = context
+            quoted = next((row for row in rows if str(row.get("id") or "") == parent), None) if parent else None
 
-    if parent and not out.get("quote"):
+    if parent and quoted is None:
         try:
             raw = adapter.native_inbox.message(chat, parent)
-            quoted = adapter.history.render_rows(chat, [raw])
-            if quoted and _row_text(quoted[0]):
-                out["quote"] = _row_text(quoted[0])
+            quoted = next(iter(adapter.history.render_rows(chat, [raw])), None)
         except Exception as exc:
             log.warning("request quote %s: %s", mid, exc)
+
+    if quoted and not out.get("quote") and _row_text(quoted):
+        out["quote"] = _row_text(quoted)
+    context = _context_rows(rows, mid, parent if out.get("quote") else "")
+    if context:
+        out["context"] = context
+    _recover_images(adapter, chat, out, [out, quoted, *reversed(rows)])
+
+
+def _image_keys(nodes):
+    for node in nodes:
+        if node.get("kind") == "image" and node.get("tone") != "sticker":
+            yield node.get("key") or ""
+        yield from _image_keys(node.get("children") or [])
+
+
+def _recover_images(adapter, chat, out, rows):
+    # Prioritize the request and its quote. Bound both network work and the
+    # combined base64 image data in the single channel.receive frame.
+    seen = set()
+    images = []
+    remaining = MEDIA_MOST
+    incomplete = False
+    for row in rows:
+        if not row:
+            continue
+        source = str(row.get("id") or "")
+        view = row.get("view") or {}
+        # Forwarded rows can have different resource owners.
+        if view.get("kind") == "forward":
+            continue
+        for key in _image_keys(view.get("nodes") or []):
+            if (source, key) in seen:
+                continue
+            if not key or len(seen) >= REQUEST_IMAGES or remaining < 3:
+                incomplete = True
+                continue
+            seen.add((source, key))
+            try:
+                blob = adapter.history.media(chat, source, key, max_bytes=remaining)
+                data = blob["data"]
+                mime = blob["mime"]
+                if not data or not (mime.startswith("image/") or mime == "application/octet-stream"):
+                    incomplete = True
+                    continue
+            except Exception as exc:
+                log.warning("request image %s: %s", source, exc)
+                incomplete = True
+                continue
+            remaining -= (len(data) // 4) * 3
+            images.append(blob)
+    if images:
+        out["images"] = images
+    if incomplete:
+        out.setdefault("unsupported", []).append("部分飞书图片未能读取")
 
 
 def _candidate(adapter, out):

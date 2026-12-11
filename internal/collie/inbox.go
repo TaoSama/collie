@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"log"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -58,6 +59,7 @@ type incomingMsg struct {
 	Updated                   bool // in-place update of an existing message (e.g. card state changed)
 	Unsupported               []string
 	Files                     []string // saved on the hub
+	Images                    []string // larkx request images saved on the hub
 }
 
 // extThreadPrefix starts the thread of every extension conversation:
@@ -179,6 +181,18 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
 	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {
 		return nil
+	}
+	if r.man.ID == larkxID {
+		for _, b := range m.Images {
+			p, err := saveBlob(b)
+			if err != nil {
+				log.Printf("larkx: save incoming image: %v", err)
+				in.Unsupported = append(in.Unsupported, "图片（没能保存）")
+				continue
+			}
+			in.Images = append(in.Images, p)
+		}
+		m.Images = nil
 	}
 	for _, b := range append(append([]extproto.Blob(nil), m.Images...), m.Files...) {
 		p, err := saveBlob(b)
@@ -397,7 +411,11 @@ func saveBlob(b extproto.Blob) (string, error) {
 	}
 	name := b.Name
 	if name == "" {
-		name = "image" + imageExt[b.Mime]
+		ext := imageExt[b.Mime]
+		if ext == "" {
+			ext = imageExt[http.DetectContentType(data)]
+		}
+		name = "image" + ext
 	}
 	f, err := newUpload(name)
 	if err != nil {

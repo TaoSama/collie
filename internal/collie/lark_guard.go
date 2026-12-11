@@ -99,6 +99,8 @@ type larkDelivery struct {
 	actor, mode       string
 	grant             uint64
 	cwd, instructions string
+	imagePaths        []string
+	imagesUnavailable bool
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -254,6 +256,9 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, t.ID, thread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
+		if src == extThreadPrefix+larkxID && (t.LarkRequest == nil || t.LarkRequest.Doc == nil) {
+			b.WriteString(larkOwnerImageFallback)
+		}
 	} else {
 		b.WriteString(larkCommonRules)
 		if d.mode == larkRestricted {
