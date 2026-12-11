@@ -259,3 +259,54 @@ test("compact ended index placeholder keeps Feishu pin grouping", () => {
   assert.equal(got.pinnedOrphans[0].title, "生成发布会海报文案");
   assert.equal(mod.larkMatchesTerms(worker, {}, ["运营周报群"]), true);
 });
+
+test("placeLarkGroup slots the folder directly below 置顶 when it renders", () => {
+  // Project view shape: 需要你, 置顶, then project folders.
+  const lark = { key: "lark-tasks", lark: true };
+  const groups = [
+    { key: "attn", rows: [{}] },
+    { key: "pinned", rows: [{}] },
+    { key: "proj-a", project: true, rows: [{}] },
+    { key: "proj-b", project: true, rows: [{}] },
+  ];
+  mod.placeLarkGroup(groups, lark);
+  assert.deepEqual(groups.map((g) => g.key),
+    ["attn", "pinned", "lark-tasks", "proj-a", "proj-b"]);
+});
+
+test("placeLarkGroup keeps the same relative slot under 需要你 when 置顶 is empty", () => {
+  // An empty 置顶 group is filtered out before this runs, so the folder must
+  // stay directly below 需要你 rather than jumping above it.
+  const lark = { key: "lark-tasks", lark: true };
+  const groups = [
+    { key: "attn", rows: [{}] },
+    { key: "proj-a", project: true, rows: [{}] },
+  ];
+  mod.placeLarkGroup(groups, lark);
+  assert.deepEqual(groups.map((g) => g.key), ["attn", "lark-tasks", "proj-a"]);
+});
+
+test("placeLarkGroup handles the status view and groups without 需要你", () => {
+  // Status view shape: the same pinned/attn keys decide the slot.
+  const statusGroups = [
+    { key: "attn", rows: [{}] },
+    { key: "pinned", rows: [{}] },
+    { key: "going", rows: [{}] },
+    { key: "recent", rows: [{}] },
+  ];
+  mod.placeLarkGroup(statusGroups, { key: "lark-tasks", lark: true });
+  assert.deepEqual(statusGroups.map((g) => g.key),
+    ["attn", "pinned", "lark-tasks", "going", "recent"]);
+
+  // Neither 需要你 nor 置顶 renders: the folder leads, ahead of project folders.
+  const onlyProjects = [{ key: "proj-a", project: true, rows: [{}] }];
+  mod.placeLarkGroup(onlyProjects, { key: "lark-tasks", lark: true });
+  assert.deepEqual(onlyProjects.map((g) => g.key), ["lark-tasks", "proj-a"]);
+});
+
+test("placeLarkGroup leaves the groups untouched when there is no folder", () => {
+  const groups = [{ key: "attn", rows: [{}] }, { key: "pinned", rows: [{}] }];
+  const snapshot = groups.map((g) => g.key);
+  assert.equal(mod.placeLarkGroup(groups, null), groups);
+  assert.deepEqual(groups.map((g) => g.key), snapshot);
+});

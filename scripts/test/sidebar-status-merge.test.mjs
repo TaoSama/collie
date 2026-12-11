@@ -125,6 +125,7 @@ function createRuntime({
     // Feishu task folder is a separate module; keep it inert for these tests.
     partitionLarkTaskRows: () => ({ live: [], ended: [], pinnedOrphans: [], movedIds: new Set() }),
     larkTaskGroup: () => null,
+    placeLarkGroup: (groups) => groups,
     larkMatchesTerms: () => true,
     queryTerms: () => [],
     LARK_TASK_FOLD_KEY: "lark:tasks",

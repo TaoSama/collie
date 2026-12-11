@@ -86,6 +86,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     // so the status-fold tests exercise only the pre-existing grouping logic.
     partitionLarkTaskRows: () => ({ live: [], ended: [], pinnedOrphans: [], movedIds: new Set() }),
     larkTaskGroup: () => null,
+    placeLarkGroup: (groups) => groups,
     larkMatchesTerms: () => true,
     queryTerms: () => [],
     LARK_TASK_FOLD_KEY: "lark:tasks",
