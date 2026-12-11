@@ -120,8 +120,9 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 
 	var files []*memFile
 	var doneCount int
+	var doneSig string
 	if summaryMode {
-		files, doneCount = sp.memSummaryFiles(metaMode, includeDone)
+		files, doneCount, doneSig = sp.memSummaryFiles(metaMode, includeDone)
 	} else {
 		files = sp.memFiles()
 		if files == nil {
@@ -132,14 +133,17 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 				doneCount++
 			}
 		}
+		// Full responses carry the same digest summaries do, so clients can
+		// keep comparing one signature regardless of which mode populated it.
+		_, doneSig = doneMemDirDigest(sp.memDir())
 	}
 
 	// Deterministic version tag built from metadata only, so unchanged listings
 	// answer 304 without re-reading deferred dream bodies.
 	h := sha256.New()
-	fmt.Fprintf(h, "v1|s=%v|meta=%v|d=%v|u=%d|m=%d|dr=%v|ld=%d|nd=%d|dc=%d\n",
+	fmt.Fprintf(h, "v1|s=%v|meta=%v|d=%v|u=%d|m=%d|dr=%v|ld=%d|nd=%d|dc=%d|ds=%s\n",
 		summaryMode, metaMode, includeDone, upFront, msgs, dreaming,
-		lastDream.UnixNano(), nextDream.UnixNano(), doneCount)
+		lastDream.UnixNano(), nextDream.UnixNano(), doneCount, doneSig)
 	for _, f := range files {
 		fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)
 	}
@@ -191,6 +195,7 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 		"next_dream": nil,
 		"last_dream": nil,
 		"done_count": doneCount,
+		"done_sig":   doneSig,
 	}
 	if summaryMode {
 		out["summary_mode"] = true

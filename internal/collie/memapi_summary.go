@@ -3,6 +3,7 @@ package collie
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -125,8 +126,10 @@ func isUpFrontMemPath(rel string) bool {
 
 // memSummaryFiles lists memory files without heavy bodies: up-front files keep
 // their text, the rest carry title/preview metadata only. tasks/done is
-// skipped by default and counted instead; metaOnly strips every body.
-func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int) {
+// skipped by default and counted instead; metaOnly strips every body. The
+// done digest covers name+size+mtime so a same-count swap (one task archived
+// while another is removed) is visible to summary pollers.
+func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string) {
 	root := sp.memDir()
 	files = []*memFile{}
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -136,7 +139,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		if d.IsDir() {
 			if !includeDone {
 				if rel, relErr := filepath.Rel(root, p); relErr == nil && filepath.ToSlash(rel) == "tasks/done" {
-					doneCount = countDoneMemFiles(root)
+					doneCount, doneSig = doneMemDirDigest(root)
 					return filepath.SkipDir
 				}
 			}
@@ -198,21 +201,35 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 			files = append(files, f)
 		}
 	}
-	return files, doneCount
+	return files, doneCount, doneSig
 }
 
-func countDoneMemFiles(root string) int {
+// doneMemDirDigest reports the completed-task count together with a stable
+// digest over every task file's name, size and mtime. The count alone cannot
+// reveal a same-count swap; the digest lets a summary poller re-fetch the
+// done group when its contents changed even though the number of files did
+// not. A missing directory reports zero and an empty digest.
+func doneMemDirDigest(root string) (count int, sig string) {
 	entries, err := os.ReadDir(filepath.Join(root, "tasks", "done"))
 	if err != nil {
-		return 0
+		return 0, ""
 	}
-	n := 0
+	h := sha256.New()
 	for _, de := range entries {
-		if !de.IsDir() && strings.HasSuffix(de.Name(), ".md") {
-			n++
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".md") {
+			continue
 		}
+		count++
+		fi, err := de.Info()
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(h, "%s|%d|%d\n", de.Name(), fi.Size(), fi.ModTime().UnixNano())
 	}
-	return n
+	if count == 0 {
+		return 0, ""
+	}
+	return count, hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func (sp *Super) listDreamPaths() []string {
