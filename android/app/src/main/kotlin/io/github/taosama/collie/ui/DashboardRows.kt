@@ -65,6 +65,8 @@ internal fun DecisionRow(
     onChoose: (String) -> Unit,
     onWrite: () -> Unit = {},
     onDelegate: () -> Unit = {},
+    autoPickCancelling: Boolean = false,
+    onCancelAutoPick: () -> Unit = {},
 ) {
     val route = Routes.decision(item.id)
     val title = decisionHeadline(item.summary, item.taskTitle, item.task)
@@ -132,6 +134,13 @@ internal fun DecisionRow(
                         }
                     }
                 }
+            }
+            if (item.autoPick != null) {
+                AutoPickCountdownLine(
+                    item = item,
+                    cancelling = autoPickCancelling || phase != null,
+                    onCancel = onCancelAutoPick,
+                )
             }
         }
     }

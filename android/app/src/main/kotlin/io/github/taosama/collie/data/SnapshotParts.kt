@@ -104,6 +104,7 @@ private fun pendingDecisions(payload: JSONObject?): List<PendingDecision> =
             options = options,
             requireChoice = requireChoice,
             explicit = entry.optBoolean("explicit"),
+            autoPick = entry.autoPick(),
         )
     }.distinctBy { it.id }
 
