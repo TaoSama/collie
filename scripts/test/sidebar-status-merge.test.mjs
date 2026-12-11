@@ -171,6 +171,8 @@ function createRuntime({
       collieApp: { register: (fn) => { mod = fn; } },
       globalThis: { CollieI18n: i18n, collieTime: timeCtx.window.collieTime },
       CSS: { escape: (s) => s },
+      // The Feishu task folder reads its connector logo cache from window.
+      window: {},
     });
     const gen = mod(shared);
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
@@ -742,10 +744,13 @@ test("machine filter row hides every computer without sessions, then names hub c
   // The node without a session never earns a chip.
   assert.deepEqual(chips.map((c) => c.view), ["m:host-a", "m:", "m:!h2"]);
   const byView = Object.fromEntries(chips.map((c) => [c.view, c]));
-  // Both hub computers carry the fixed "hub" name, never their host names.
+  // Both hub computers carry the fixed "hub" visible name, never host names.
   assert.equal(byView["m:"].label, "hub");
   assert.equal(byView["m:!h2"].label, "hub");
-  assert.doesNotMatch(rt.elements["#side-view"].innerHTML, /hub-host|remote-hub/);
+  for (const c of chips) assert.doesNotMatch(c.label, /hub-host|remote-hub/);
+  // The real names only survive as hover/assistive text so the hubs stay apart.
+  assert.match(byView["m:"].html, /title="hub-host" aria-label="hub-host"/);
+  assert.match(byView["m:!h2"].html, /title="remote-hub" aria-label="remote-hub"/);
   // The local hub chip carries the online dot from state.ok.
   assert.match(byView["m:"].html, /<span class="dot online"><\/span>hub/);
   assert.match(byView["m:!h2"].html, /<span class="dot online"><\/span>hub/);
@@ -772,7 +777,7 @@ test("a row-only machine appears while an idle hub stays hidden, and a busy hub 
   ];
 
   // The hub has no session of its own: the known machine and the row-only
-  // machine show, and the hub chip is absent entirely.
+  // machine show, and the hub chip is absent entirely (real name absent too).
   const idleHub = createRuntime({ machines, agents: [agentOn("w1", "host-a"), agentOn("w2", "host-row")] });
   idleHub.render();
   const idleViews = [...idleHub.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]);
@@ -784,8 +789,9 @@ test("a row-only machine appears while an idle hub stays hidden, and a busy hub 
   busyHub.render();
   const chips = [...busyHub.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]);
   assert.deepEqual(chips, ["m:host-a", "m:host-row", "m:"]);
-  assert.match(busyHub.elements["#side-view"].innerHTML, /data-view="m:"[^>]*>[\s\S]*?<\/span>hub<\/button>/);
-  assert.doesNotMatch(busyHub.elements["#side-view"].innerHTML, /hub-host/);
+  const hubChip = busyHub.elements["#side-view"].innerHTML.match(/<button[^>]*data-view="m:"[\s\S]*?<\/button>/)[0];
+  assert.match(hubChip, /<span class="dot online"><\/span>hub<\/button>/);
+  assert.match(hubChip, /title="hub-host"/);
 });
 
 test("a saved filter on a machine absent from both the list and the rows falls back to all", () => {
@@ -798,4 +804,69 @@ test("a saved filter on a machine absent from both the list and the rows falls b
   const chips = rt.elements["#side-view"].innerHTML;
   assert.doesNotMatch(chips, /data-view="m:ghost"/);
   assert.match(chips, /data-view="all" class="on"/);
+});
+
+test("a known machine whose only visible tasks are pane-reclaimed Feishu rows keeps its chip and filter", () => {
+  const machines = [
+    { id: "", name: "hub-host", local: true, online: true },
+    { id: "host-a", name: "host-a", online: true },
+    { id: "host-b", name: "host-b", online: true },
+  ];
+  const agentOn = (pane, machine) => ({ pane_id: pane, workspace_id: pane, name: pane, kind: "claude", status: "working", human_at: iso(10), cwd: "/r", is_agent: true, machine, session: "s-" + pane });
+  // host-a has no pane row at all: only two reclaimed Feishu workers (one
+  // still pinned, one inside the ended fade window) keep tasks visible there.
+  const workers = [
+    { name: "pinned-a", kind: "claude", conv: "larkx:oc_a", machine: "host-a", session: "s-lark-a", pane_id: "", ended: true, ended_at: iso(5), status: "done" },
+    { name: "ended-a", kind: "codex", conv: "lark-bot:oc_b", machine: "host-a", session: "s-lark-b", pane_id: "", ended: true, ended_at: iso(6), status: "done" },
+  ];
+  const stubLarkPartition = (shared) => {
+    shared.partitionLarkTaskRows = () => ({ live: [], ended: [shared.sup.workers[1]], pinnedOrphans: [shared.sup.workers[0]], movedIds: new Set() });
+    // The default double keeps the Feishu folder inert; splice it like production.
+    shared.placeLarkGroup = (groups, group) => {
+      if (!group) return groups;
+      const at = groups.findIndex((g) => g.key === "pinned");
+      groups.splice(at < 0 ? 0 : at + 1, 0, group);
+      return groups;
+    };
+  };
+
+  const rt = createRuntime({ machines, workers, agents: [agentOn("w-b", "host-b"), agentOn("w-hub", "")], shells: [] });
+  stubLarkPartition(rt.shared);
+  rt.render();
+  // host-a earns a chip purely from the synthetic rows; the hub still sinks.
+  assert.deepEqual(
+    [...rt.elements["#side-view"].innerHTML.matchAll(/data-view="(m:[^"]*)"/g)].map((m) => m[1]),
+    ["m:host-a", "m:host-b", "m:"],
+  );
+  const html = rt.elements["#side-groups"].innerHTML;
+  assert.match(html, /data-row="larkw:pinned-a"/);
+  assert.match(html, /data-row="larkw:ended-a"/);
+
+  // Selecting host-a must not fall back to all: only its synthetic rows stay.
+  const filtered = createRuntime({ sideView: "m:host-a", machines, workers, agents: [agentOn("w-b", "host-b"), agentOn("w-hub", "")], shells: [] });
+  stubLarkPartition(filtered.shared);
+  filtered.render();
+  const fChips = filtered.elements["#side-view"].innerHTML;
+  assert.match(fChips, /data-view="m:host-a" class="on"/);
+  assert.doesNotMatch(fChips, /data-view="all" class="on"/);
+  const fHtml = filtered.elements["#side-groups"].innerHTML;
+  assert.match(fHtml, /data-row="larkw:pinned-a"/);
+  assert.match(fHtml, /data-row="larkw:ended-a"/);
+  assert.doesNotMatch(fHtml, /data-row="w-b:p1"/);
+  assert.doesNotMatch(fHtml, /data-row="w-hub:p1"/);
+});
+
+test("a saved filter keeps a known idle machine selected and visible with no rows", () => {
+  const rt = createRuntime({
+    sideView: "m:host-a",
+    machines: [{ id: "", name: "hub-host", local: true, online: true }, { id: "host-a", name: "host-a", online: false }],
+    agents: [],
+    shells: [],
+  });
+  rt.render();
+  const chips = rt.elements["#side-view"].innerHTML;
+  assert.match(chips, /data-view="m:host-a" class="on"/);
+  assert.doesNotMatch(chips, /data-view="all" class="on"/);
+  // The offline machine still carries its status dot.
+  assert.match(chips, /data-view="m:host-a"[^>]*>[\s\S]*?<span class="dot offline"><\/span>/);
 });
