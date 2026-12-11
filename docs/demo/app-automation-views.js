@@ -452,7 +452,7 @@ collieApp.register(function* (shared) {
         const open = new Set([...body.querySelectorAll("details[open]")].map((d) => d.dataset.path || d.querySelector("summary")?.textContent));
         const first = !body._memSig;
         // Re-arm the completed-task latch on the real poll entry before render
-        // so a changed done_count drops the stale full=1 snapshot.
+        // so a changed done signature drops the stale full=1 snapshot.
         (0, shared.rearmDoneGroup)?.(r);
         body._memSig = sig; body.innerHTML = (0, shared.memHTML)(r, sig);
         if (!first) body.querySelectorAll("details").forEach((d) => d.open = open.has(d.dataset.path || d.querySelector("summary")?.textContent));

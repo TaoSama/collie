@@ -226,9 +226,17 @@ collieApp.register(function* (shared) {
       const known = new Set(s.workers.map((w) => w?.name));
       for (const idx of s.ended_worker_index) {
         if (!idx?.name || known.has(idx.name)) continue;
-        // Keep a record hydrated on an earlier frame instead of downgrading it.
+        // Reuse a record hydrated on an earlier frame only while it still
+        // belongs to this index generation; a reused worker name starts a new
+        // generation (new created_at, or pane when both carry one), so stale
+        // full records must not shadow the fresh placeholder.
         const hydrated = hydratedWorkerCache.get(idx.name);
-        s.workers.push(hydrated ? { ...hydrated } : { ...idx, ended_index: true });
+        if (hydrated && sameWorkerGeneration(hydrated, idx)) {
+          s.workers.push({ ...hydrated });
+        } else {
+          if (hydrated) hydratedWorkerCache.delete(idx.name);
+          s.workers.push({ ...idx, ended_index: true });
+        }
         known.add(idx.name);
       }
     }
@@ -261,7 +269,24 @@ collieApp.register(function* (shared) {
   // Bounded by insertion order so a long session cannot grow it without limit.
   const hydratedWorkerCache = new Map();
   const hydratedWorkerCacheMax = 256;
+  // Worker names can be reused by a later session; the creation time identifies
+  // the generation, with pane_id as an extra discriminator when both sides
+  // carry one. Records from different generations never share a cache slot.
+  const sameWorkerGeneration = (a, b) => {
+    if (!a || !b) return false;
+    if (String(a.created_at ?? "") !== String(b.created_at ?? "")) return false;
+    if (a.pane_id && b.pane_id && a.pane_id !== b.pane_id) return false;
+    return true;
+  };
+  const workerGenerationTime = (w) => {
+    const raw = w?.created_at ?? "";
+    // Prefer the shared RFC3339 parser (nanosecond-safe); fall back for sandboxes.
+    return globalThis.collieTime?.parseMs?.(raw) || Date.parse(raw) || 0;
+  };
   function rememberHydratedWorker(name, full) {
+    const prev = hydratedWorkerCache.get(name);
+    // A late response for an ended generation must not shadow a fresher one.
+    if (prev && workerGenerationTime(prev) > workerGenerationTime(full)) return;
     if (hydratedWorkerCache.has(name)) hydratedWorkerCache.delete(name);
     hydratedWorkerCache.set(name, full);
     while (hydratedWorkerCache.size > hydratedWorkerCacheMax) {
@@ -283,7 +308,21 @@ collieApp.register(function* (shared) {
           if (!full) throw new Error("missing worker " + name);
           rememberHydratedWorker(name, full);
           const idx = shared.sup.workers.findIndex((w) => w?.name === name);
-          if (idx >= 0) shared.sup.workers[idx] = full;
+          if (idx >= 0) {
+            const cur = shared.sup.workers[idx];
+            const curTime = workerGenerationTime(cur);
+            const fullTime = workerGenerationTime(full);
+            // Apply only to the generation that requested this detail:
+            //  - a same-generation placeholder, matching on creation time and
+            //    pane_id, or a legacy placeholder without a creation timestamp;
+            //  - an older non-placeholder row this newer record supersedes.
+            // A newer same-name generation, or another pane at the same time,
+            // arriving mid-flight stays untouched.
+            if ((cur.ended_index && (curTime === 0 || sameWorkerGeneration(cur, full))) ||
+                (!cur.ended_index && curTime < fullTime)) {
+              shared.sup.workers[idx] = full;
+            }
+          }
           return full;
         })
         .finally(() => workerHydrateInflight.delete(name)));

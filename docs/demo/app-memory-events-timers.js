@@ -118,12 +118,20 @@ collieApp.register(function* (shared) {
   let memDoneFiles = [];
   let memDoneLoaded = false;
   let memDoneInflight = null;
-  // done_count reconciled by the last successful full load, and the generation
-  // of that load. A summary whose done_count no longer matches re-arms the
-  // latch so externally archived/deleted tasks are fetched again; the
-  // generation makes a stale in-flight response discard itself.
+  // Done signature reconciled by the last successful full load, and the
+  // generation of that load. A summary whose done signature no longer matches
+  // re-arms the latch so externally archived/deleted tasks are fetched again;
+  // the generation makes a stale in-flight response discard itself. The
+  // signature prefers the hub's name+size+mtime digest, which also detects a
+  // same-count swap, and falls back to the count for older hubs without the
+  // digest.
   let memDoneSig = null;
   let memDoneGen = 0;
+  const doneSigOf = (r) => {
+    if (!r) return "";
+    if (r.done_sig != null && r.done_sig !== "") return r.done_sig;
+    return r.done_count == null ? "" : "count:" + r.done_count;
+  };
   const memDreamKey = (name) => "dreams/" + name;
   const memVersion = (f) => String(f?.mod ?? "") + "|" + String(f?.size ?? 0);
   const hydrateMemFile = (f) => {
@@ -189,11 +197,14 @@ collieApp.register(function* (shared) {
       memDoneFiles = memDoneFiles.filter((f) => f.name !== path);
     }
   }
-  // Re-arm the done latch when the summary's done_count no longer matches the
-  // last full load, so external archives/deletes are picked up. Bumping the
+  // Re-arm the done latch when the summary's done signature no longer matches
+  // the last full load, so external archives/deletes (including same-count
+  // swaps visible only through the digest) are picked up. Bumping the
   // generation invalidates any in-flight stale full=1 response.
   const rearmDoneIfChanged = (r) => {
-    if (!memDoneLoaded || r.done_count == null || r.done_count === memDoneSig) return false;
+    if (!memDoneLoaded) return false;
+    const want = doneSigOf(r);
+    if (!want || want === memDoneSig) return false;
     resetDoneLatch();
     return true;
   };
@@ -201,6 +212,11 @@ collieApp.register(function* (shared) {
     const body = (0, shared.$)("#auto-body");
     const r = shared.autoData.memory;
     if (!body || !r) return;
+    // A full=1 response can resolve after the user switched to another auto
+    // tab. Only the memory tab owns #auto-body, so a late response must not
+    // overwrite timers/inbox content; the fresh state still lands in
+    // autoData and renders when the memory tab is opened again.
+    if ((0, shared.shownAutoTab)() !== "memory") return;
     const doneWasOpen = !!body.querySelector("details.mem-done")?.open;
     rearmDoneIfChanged(r);
     const liveFiles = [
@@ -219,8 +235,8 @@ collieApp.register(function* (shared) {
   };
 
   // Production poll hook (drawAuto → memHTML), called before the memory HTML is
-  // rebuilt. Re-arms the done latch when the summary's done_count changed, so a
-  // redraw driven by the 5s summary poll picks up external archives/deletes.
+  // rebuilt. Re-arms the done latch when the summary's done signature changed,
+  // so a redraw driven by the 5s summary poll picks up external archives/deletes.
   function rearmDoneGroup(r) {
     return rearmDoneIfChanged(r);
   }
@@ -466,8 +482,8 @@ collieApp.register(function* (shared) {
   // fresher state. Failures toast and resolve (callers fire-and-forget) rather
   // than producing an unhandled rejection.
   function ensureDoneFiles(doneEl) {
-    const currentCount = shared.autoData.memory?.done_count;
-    if (memDoneLoaded && (currentCount == null || currentCount === memDoneSig)) {
+    const currentSig = doneSigOf(shared.autoData.memory);
+    if (memDoneLoaded && (!currentSig || currentSig === memDoneSig)) {
       return Promise.resolve();
     }
     if (memDoneInflight) return memDoneInflight;
@@ -488,7 +504,9 @@ collieApp.register(function* (shared) {
         for (const d of full.dreams || []) {
           if (d.text) memFullTexts.set(memDreamKey(d.name), { text: d.text, version: memVersion(d) });
         }
-        memDoneSig = full.done_count ?? currentCount;
+        // Reconcile against the same signature shape the summary poll uses:
+        // the hub digest when present, otherwise the count for older hubs.
+        memDoneSig = doneSigOf(full);
         memDoneLoaded = true;
         redrawMemBody();
         const reopened = (0, shared.$)("#auto-body details.mem-done");
