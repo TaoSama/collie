@@ -174,6 +174,31 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual(msg["quote"], "缓存中的引用")
         self.assertNotIn("context", msg)
 
+    def test_malformed_topic_rows_still_deliver_original_message(self):
+        delivered = []
+        self.adapter.native_inbox.comments = lambda *args: [
+            {"id": "77", "text": "根帖"}, "not-a-row",
+        ]
+        raw = self.msg("回源结构畸形也要投递")
+        with self.assertLogs("larkx", level="WARNING") as logs:
+            self.adapter._deliver(raw, delivered.append)
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(delivered[0]["text"], "/ai 回源结构畸形也要投递")
+        self.assertNotIn("context", delivered[0])
+        self.assertTrue(any("request context enrich failed" in line for line in logs.output))
+        # The diagnostic carries the stable error class, never row payloads.
+        self.assertTrue(any("AttributeError" in line for line in logs.output))
+        self.assertFalse(any("not-a-row" in line for line in logs.output))
+
+    def test_malformed_topic_rows_keep_cached_quote(self):
+        self.adapter._remember("92", "77", "缓存中的引用")
+        self.adapter.native_inbox.comments = lambda *args: [{"id": "77"}, 123]
+        with self.assertLogs("larkx", level="WARNING"):
+            msg = self.adapter.normalize(self.msg("畸形结构保留缓存引用"))
+        self.assertEqual(msg["text"], "/ai 畸形结构保留缓存引用")
+        self.assertEqual(msg["quote"], "缓存中的引用")
+        self.assertNotIn("context", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
