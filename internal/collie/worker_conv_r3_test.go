@@ -133,7 +133,7 @@ func TestR3TransientErrorAfterBackgroundWaitStillRetries(t *testing.T) {
 	f.pane.detection = "● done\n❯"
 	f.sp.tick(ctx) // empty footer starts the grace window
 	f.sp.mu.Lock()
-	f.worker.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+	f.worker.Background.clearAt = fixedNow.Add(-backgroundFooterGrace)
 	trigger := f.worker.ConvTrigger
 	f.sp.mu.Unlock()
 	if trigger == "" {

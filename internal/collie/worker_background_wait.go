@@ -32,7 +32,7 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		return true
 	}
 	footer := backgroundFooter(r.Text)
-	now := time.Now()
+	now := sp.now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if _, ok := sp.workerMatchesGenerationLocked(name, w, createdAt); !ok || w.Ended || w.Background == nil {
