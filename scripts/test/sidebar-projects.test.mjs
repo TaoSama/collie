@@ -11,23 +11,14 @@ const repoOf = (p) => String(p || "").replace(WORKTREE_RE, "");
 function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
   const saved = JSON.parse(JSON.stringify(storeSeed));
   const listeners = {};
-  const buttonListeners = {};
   const boxListeners = [];
-  const button = (id) => ({
-    addEventListener: (type, fn) => {
-      (listeners[type] ||= []).push(fn);
-      (buttonListeners[id] ||= {})[type] = fn;
-    },
-  });
   const els = {
     "#side-search-input": { value: "", addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); }, focus() {} },
     "#side-search-clear": { hidden: true, addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); } },
-    "#side-unread-jump": button("#side-unread-jump"),
-    "#menu-mark-all-read": button("#menu-mark-all-read"),
-    "#foot-more": { focus: () => focusCalls.push("foot-more") },
+    "#side-batch-read": { addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); } },
     "#side-groups": { addEventListener: (type, fn, capture) => { boxListeners.push({ type, fn, capture: !!capture }); }, contains: () => true },
   };
-  const toasts = [], markCalls = [], readRows = [], projectArchives = [], focusCalls = [];
+  const toasts = [], markCalls = [], readRows = [], projectArchives = [];
   const shared = {
     store: {
       get: (k, d) => (k in saved ? JSON.parse(JSON.stringify(saved[k])) : d),
@@ -51,26 +42,20 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
     projectLabelMatches: () => true,
     sideAllRows: rowsSeed,
     sideVisibleRows: visibleSeed ?? rowsSeed,
-    view: "",
-    current: "",
-    extCur: "",
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
-    isUnreadJumpTarget: (r) => !!r?.href && (!!r?.mark?.unread || (r?.src === "pane" && r?.status === "done")),
-    sideHere: (r) => shared.view === "ext" ? r.id === shared.extCur : shared.view === "pane" && r.id === shared.current,
     // Mirrors the shared seen+mark path; returns the key when an undo exists.
     readRow: async (r) => { readRows.push(r.id); const had = !!r.mark?.unread; if (had) markCalls.push([r.key, { unread: false }]); return had ? r.key : null; },
     setMark: async (key, change) => { markCalls.push([key, change]); return { marks: {} }; },
   };
   let register;
   const fakeI18n = { t: (_key, _vars, fallback) => fallback };
-  const location = { hash: "#/collie" };
-  vm.runInNewContext(source, { collieApp: { register: (fn) => { register = fn; } }, globalThis: { CollieI18n: fakeI18n }, location });
+  vm.runInNewContext(source, { collieApp: { register: (fn) => { register = fn; } }, globalThis: { CollieI18n: fakeI18n } });
   const gen = register(shared);
   const api = gen.next().value;
   gen.next();
   shared.projectLabelOf = api.projectLabelOf;
   shared.rowProjectKey = api.rowProjectKey;
-  return { api, shared, location, saved, toasts, markCalls, listeners, buttonListeners, els, boxListeners, readRows, projectArchives, focusCalls };
+  return { api, saved, toasts, markCalls, listeners, els, boxListeners, readRows, projectArchives };
 }
 
 test("highlightSide escapes HTML and wraps every matched slice", () => {
@@ -142,52 +127,6 @@ test("derived groups stay collapsed until explicitly opened, per project key", (
   assert.equal(saved.sideDerivedOpen[key], true);
   api.setDerivedOpen(key, false);
   assert.equal(saved.sideDerivedOpen[key], undefined);
-});
-
-test("unread jump picks the next navigable row and wraps after the current one", () => {
-  const rows = [
-    { id: "a", href: "#/p/a", mark: { unread: true } },
-    { id: "b", href: "#/p/b", mark: {} },
-    { id: "c", href: "#/p/c", src: "pane", status: "done", mark: {} },
-    { id: "orphan", mark: { unread: true } },
-    { id: "d", href: "#/x/d", mark: { unread: true } },
-  ];
-  const { api } = loadModule({}, rows);
-  assert.equal(api.pickNextUnreadRow(rows, 0).id, "c");
-  assert.equal(api.pickNextUnreadRow(rows, 2).id, "d");
-  assert.equal(api.pickNextUnreadRow(rows, 4).id, "a");
-  assert.equal(api.pickNextUnreadRow(rows, -1).id, "a");
-  assert.equal(api.pickNextUnreadRow([{ id: "orphan", mark: { unread: true } }], 0), null);
-});
-
-test("jumpToNextUnread follows pane and external routes and reports an empty scope", () => {
-  const rows = [
-    { id: "a", href: "#/p/a", mark: { unread: true } },
-    { id: "b", href: "#/x/b", mark: { unread: true } },
-  ];
-  const { api, shared, location, toasts } = loadModule({}, rows);
-  shared.view = "pane";
-  shared.current = "a";
-  assert.equal(api.jumpToNextUnread().id, "b");
-  assert.equal(location.hash, "#/x/b");
-  shared.view = "ext";
-  shared.extCur = "b";
-  assert.equal(api.jumpToNextUnread().id, "a");
-  assert.equal(location.hash, "#/p/a");
-  shared.sideVisibleRows = [];
-  assert.equal(api.jumpToNextUnread(), null);
-  assert.equal(toasts.at(-1).msg, "当前无未读会话");
-});
-
-test("the More menu entry runs the same scoped mark-all-read action", async () => {
-  const rows = [
-    { id: "a", key: "ka", href: "#/p/a", mark: { unread: true } },
-    { id: "b", key: "kb", href: "#/p/b", mark: { unread: true } },
-  ];
-  const { buttonListeners, readRows, focusCalls } = loadModule({}, rows);
-  await buttonListeners["#menu-mark-all-read"].click();
-  assert.deepEqual(readRows, ["a", "b"]);
-  assert.deepEqual(focusCalls, ["foot-more"]);
 });
 
 test("markAllRead with no unread rows explains itself without calling the API", () => {

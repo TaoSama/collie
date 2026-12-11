@@ -3,8 +3,8 @@
 
 .side-search-row { display: flex; align-items: center; gap: 6px; }
 .side-search-row .side-search-field { flex: 1; min-width: 0; }
-.side-unread-jump { position: relative; flex: none; }
-.side-unread-jump .unread-dot {
+.side-batch-read { position: relative; flex: none; }
+.side-batch-read .unread-dot {
   position: absolute;
   top: 3px;
   right: 3px;
@@ -15,7 +15,7 @@
   background: var(--fg);
   box-shadow: 0 0 0 1.5px var(--bg-2);
 }
-.side-unread-jump .unread-dot[hidden] { display: none; }
+.side-batch-read .unread-dot[hidden] { display: none; }
 
 .side-search-field {
   display: flex;
@@ -186,7 +186,7 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .side-search-field { height: 44px; border-radius: 999px; }
   .side-search-clear { width: 44px; height: 44px; }
-  .side-unread-jump { width: 44px; height: 44px; }
+  .side-batch-read { width: 44px; height: 44px; }
   /* Match the global 16px mobile input rule so focusing never zooms iOS. */
   .side-search-field input { font-size: var(--fs-lead); }
   .derived-group > summary { min-height: 44px; }

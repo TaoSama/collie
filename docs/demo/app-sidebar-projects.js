@@ -16,9 +16,6 @@ collieApp.register(function* (shared) {
     get archiveProject() { return archiveProject; },
     get toggleProjectPin() { return toggleProjectPin; },
     get markAllRead() { return markAllRead; },
-    get isUnreadJumpTarget() { return isUnreadJumpTarget; },
-    get pickNextUnreadRow() { return pickNextUnreadRow; },
-    get jumpToNextUnread() { return jumpToNextUnread; },
     get derivedOpen() { return derivedOpen; },
     get setDerivedOpen() { return setDerivedOpen; },
     get renderProjectGroup() { return renderProjectGroup; },
@@ -105,29 +102,6 @@ collieApp.register(function* (shared) {
       archivingProjects.delete(key);
       (0, shared.renderSessions)();
     }
-  }
-
-  // The unread button cycles through the same filtered scope as batch read.
-  // Start after the open row so repeated clicks keep moving instead of staying
-  // on a row whose mark has not cleared yet.
-  const isUnreadJumpTarget = (row) => !!row?.href && isRowUnread(row);
-  function pickNextUnreadRow(rows, currentIndex = -1) {
-    for (let step = 1; step <= rows.length; step++) {
-      const row = rows[(currentIndex + step + rows.length) % rows.length];
-      if (isUnreadJumpTarget(row)) return row;
-    }
-    return null;
-  }
-
-  function jumpToNextUnread() {
-    const rows = shared.sideVisibleRows || shared.sideAllRows || [];
-    const row = pickNextUnreadRow(rows, rows.findIndex((r) => shared.sideHere(r)));
-    if (!row) {
-      (0, shared.toast)(t("side.noUnread", "当前无未读会话"));
-      return null;
-    }
-    location.hash = row.href;
-    return row;
   }
 
   // Batch read only touches rows currently visible under the active view, kind
@@ -246,17 +220,8 @@ collieApp.register(function* (shared) {
     });
 
     const box = (0, shared.$)("#side-groups");
-    const jumpBtn = (0, shared.$)("#side-unread-jump");
-    jumpBtn?.addEventListener("click", () => {
-      try { jumpToNextUnread(); } catch (err) { (0, shared.toast)(err.message, "attn"); }
-    });
-    const readAllBtn = (0, shared.$)("#menu-mark-all-read");
-    readAllBtn?.addEventListener("click", () => {
-      // The menu closes on click and hides the focused item; return focus to
-      // its opener before that happens for keyboard and screen-reader users.
-      (0, shared.$)("#foot-more")?.focus({ preventScroll: true });
-      return markAllRead().catch((err) => (0, shared.toast)(err.message, "attn"));
-    });
+    const batchBtn = (0, shared.$)("#side-batch-read");
+    batchBtn?.addEventListener("click", () => { markAllRead().catch((err) => (0, shared.toast)(err.message, "attn")); });
     if (!box) return;
     // Capture phase: project controls live inside a fold summary whose own
     // click handler on .side-scroll would otherwise toggle the group too.

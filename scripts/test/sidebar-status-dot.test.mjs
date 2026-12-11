@@ -56,8 +56,8 @@ test("runtime error keeps the solid danger fill", () => {
 });
 
 test("batch-read unread dot uses the session unread ink, not info blue", () => {
-  const dot = projectRules.get(".side-unread-jump .unread-dot");
-  assert.ok(dot, "unread-jump dot rule must exist");
+  const dot = projectRules.get(".side-batch-read .unread-dot");
+  assert.ok(dot, "batch-read unread dot rule must exist");
   assert.match(dot, /background:\s*var\(--fg\)/);
   assert.doesNotMatch(dot, /var\(--info\)/, "unread indicator must not reuse the info blue");
   assert.doesNotMatch(dot, /animation/, "unread dot must be static");

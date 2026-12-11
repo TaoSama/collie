@@ -29,8 +29,8 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     "#side-only": { _html: "", innerHTML: "", hidden: false },
     "#side-search-input": { value: "" },
     "#side-search-clear": { hidden: true },
-    "#side-unread-jump": { title: "", setAttribute() {} },
-    "#side-unread-dot": { hidden: true },
+    "#side-batch-read": { title: "", setAttribute() {} },
+    "#side-batch-unread-dot": { hidden: true },
   };
   let clickHandler = null;
   const rows = [
@@ -126,7 +126,6 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     sideAllRows: rows,
     sideVisibleRows: rows,
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
-    isUnreadJumpTarget: (r) => !!r?.href && (!!r?.mark?.unread || (r?.src === "pane" && r?.status === "done")),
     isSideComposing: () => false,
     // Test double preserving the data-fold shell, pin mark and derived group;
     // full rendering is covered by sidebar-projects + browser tests.
@@ -342,7 +341,6 @@ test("existing and cold sidebar rows show the same engine names", () => {
     sessionGlyph: () => "", archiveLabel: () => "", machineName: () => "Local",
     sideSessionHTML: (row) => row.sub, view: "collie", ENDED_RANK: 10,
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
-    isUnreadJumpTarget: (r) => !!r?.href && (!!r?.mark?.unread || (r?.src === "pane" && r?.status === "done")),
   });
   for (const [kind, expected] of [["claude", "claude"], ["codex", "codex"], ["agy", "antigravity"], ["antigravity", "antigravity"], ["other", "other"]]) {
     for (const archived of [false, true]) {
@@ -396,7 +394,6 @@ test("project groups use the external session's assigned project with a cwd fall
     projectPin: () => false,
     isDerivedRow: (r) => !!r.cwd && r.cwd !== String(r.cwd).replace(/\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/, ""),
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
-    isUnreadJumpTarget: (r) => !!r?.href && (!!r?.mark?.unread || (r?.src === "pane" && r?.status === "done")),
   })();
   const moved = groups.find((g) => g.label === "new");
   const legacy = groups.find((g) => g.label === "old");
@@ -486,18 +483,18 @@ test("the search query filters projects and gives a dedicated empty hint", () =>
   assert.match(f.elements["#side-groups"].innerHTML, /未找到匹配/);
 });
 
-test("the unread-jump control shows a dot only while navigable unread rows exist", () => {
+test("the mark-all-read control shows an info dot only while unread rows exist", () => {
   const f = createSidebarFixture({}, {
     recent: [
-      { id: "u1", key: "codex|u1", href: "#/p/u1", mark: { unread: true }, kind: "codex", bucket: "done", rank: 3, t: 2, machine: "", cwd: "/repo/a", html: "<li>unread-row</li>" },
+      { id: "u1", key: "codex|u1", mark: { unread: true }, kind: "codex", bucket: "done", rank: 3, t: 2, machine: "", cwd: "/repo/a", html: "<li>unread-row</li>" },
     ],
   });
   f.renderSessions();
-  assert.equal(f.elements["#side-unread-dot"].hidden, false);
-  assert.match(f.elements["#side-unread-jump"].title, /1 个未读/);
+  assert.equal(f.elements["#side-batch-unread-dot"].hidden, false);
+  assert.match(f.elements["#side-batch-read"].title, /1 未读/);
 
   const g = createSidebarFixture();
   g.renderSessions();
-  assert.equal(g.elements["#side-unread-dot"].hidden, true);
-  assert.match(g.elements["#side-unread-jump"].title, /当前无未读会话/);
+  assert.equal(g.elements["#side-batch-unread-dot"].hidden, true);
+  assert.match(g.elements["#side-batch-read"].title, /当前无未读会话/);
 });

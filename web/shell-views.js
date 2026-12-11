@@ -43,9 +43,9 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
-          <button type="button" class="icon-btn side-unread-jump" id="side-unread-jump" title="下一个未读会话" data-i18n-title="side.unreadNext" data-i18n-aria="side.unreadNext" aria-label="下一个未读会话">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.7 3H4a2 2 0 0 0-2 2v16.286a.71.71 0 0 0 1.212.502l2.202-2.202A2 2 0 0 1 6.828 19H20a2 2 0 0 0 2-2v-4.7"/><circle cx="19" cy="6" r="3"/></svg>
-            <span class="unread-dot" id="side-unread-dot" hidden></span>
+          <button type="button" class="icon-btn side-batch-read" id="side-batch-read" title="全部标为已读" data-i18n-title="side.markAllRead" data-i18n-aria="side.markAllRead" aria-label="全部标为已读">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
+            <span class="unread-dot" id="side-batch-unread-dot" hidden></span>
           </button>
         </div>
         <div class="side-views" id="side-view"></div>
@@ -92,10 +92,6 @@
               <svg viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16V4"/></svg>
               <span data-i18n="dev.tabStats">统计</span>
             </a>
-            <button type="button" class="foot-menu-item" role="menuitem" id="menu-mark-all-read">
-              <svg viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
-              <span data-i18n="side.markAllRead">全部标为已读</span>
-            </button>
             <button type="button" class="foot-menu-item" role="menuitem" id="menu-hard-reload">
               <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
               <span data-i18n="side.hardReload">强制刷新</span>
