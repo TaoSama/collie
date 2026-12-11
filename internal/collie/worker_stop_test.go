@@ -171,7 +171,7 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	sp := newRouterTestSuper(t, f)
 	w := &Worker{
 		Name: "w1", Kind: "claude", Thread: mainThread, Cwd: sp.s.home, Status: "idle",
-		WorkspaceID: "w-old", Session: "original-session", ResumeAt: time.Now().Add(-time.Minute),
+		CreatedAt: time.Now().Add(-time.Hour), WorkspaceID: "w-old", Session: "original-session", ResumeAt: time.Now().Add(-time.Minute),
 		Resumed: 2, RuntimeError: true, resumeSending: true,
 	}
 	w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, w.Cwd)
@@ -186,8 +186,21 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	tracked.Receipt = &deliveryReceipt{Target: w.Name}
 	oldPane, oldWorkspace := w.PaneID, w.WorkspaceID
 
-	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
-		t.Fatal(err)
+	stopFromBrowser := func(createdAt time.Time) *httptest.ResponseRecorder {
+		body := `{"worker":"w1","created_at":"` + createdAt.Format(time.RFC3339Nano) + `"}`
+		req := httptest.NewRequest("POST", "/api/super/stop", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		sp.s.superStop(rec, req)
+		return rec
+	}
+	if rec := stopFromBrowser(w.CreatedAt.Add(-time.Minute)); rec.Code != http.StatusConflict {
+		t.Fatalf("stop for an older generation = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if w.Stopped || f.count("pane.send_keys") != 0 || f.count("pane.close") != 0 {
+		t.Fatal("stale browser request interrupted the current worker")
+	}
+	if rec := stopFromBrowser(w.CreatedAt); rec.Code != http.StatusOK {
+		t.Fatalf("stop from browser = %d, want 200: %s", rec.Code, rec.Body)
 	}
 	endedAt := w.EndedAt
 	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
