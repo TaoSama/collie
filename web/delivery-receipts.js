@@ -13,6 +13,27 @@
   };
   const { svg } = collieIcons;
 
+  const rejectLabels = {
+    network: "rcpt.reject.network",
+    pane: "rcpt.reject.pane",
+    generation: "rcpt.reject.generation",
+    screen: "rcpt.reject.screen",
+    log: "rcpt.reject.log",
+    busy: "rcpt.reject.busy",
+  };
+  const rejectFallback = {
+    network: "网络中断，确认证据未能回传",
+    pane: "目标窗格已关闭或换代",
+    generation: "已有新的重试，旧尝试不再确认",
+    screen: "终端里没有看到这条消息",
+    log: "会话日志锚点缺失或失效",
+    busy: "窗格被占用，排队等待超时",
+  };
+  function rejectClassLabel(cls) {
+    const key = rejectLabels[cls];
+    return key ? tx(key, rejectFallback[cls]) : "";
+  }
+
   function button(esc, action, label, id = "", attrs = "", trigger = "") {
     const trig = trigger ? ` data-receipt-trigger="${esc(trigger)}"` : "";
     return `<button type="button" data-receipt-action="${action}" data-receipt-id="${esc(id)}"${trig}${attrs ? " " + attrs : ""}>${label}</button>`;
@@ -74,6 +95,12 @@
     const readBack = r.confirmed ? step(tx("rcpt.readBackOk", "回读：在会话里找到了这条消息"), r.confirmed)
       : unknown || failed ? [unknown ? "warn" : "bad", unknown && r.started ? tx("rcpt.readBackPrefix", "回读：{reason}", { reason: r.reason }) : r.reason, r.finished]
       : step(tx("rcpt.readBackWait", "回读确认"));
+    // Surface which evidence gate refused the attempt so an "unknown" receipt
+    // is diagnosable instead of only carrying a generic sentence.
+    const rejectLabel = rejectClassLabel(r.reject_class);
+    if (rejectLabel && readBack[1]) {
+      readBack[1] = `${readBack[1]} · ${rejectLabel}`;
+    }
     const steps = e.role === "user" ? [
       step(tx("rcpt.stepSent", "你发出"), e.at),
       step(tx("rcpt.stepHub", "hub 收到并存下"), r.received),

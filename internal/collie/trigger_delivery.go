@@ -231,11 +231,16 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			r.Reason, r.SummaryEntryID, r.Retry, r.Baseline = "", "", false, nil
 			switch {
 			case r.Confirmed != nil && t.Source != "chat":
-				r.State = "in_session"
+				r.State, r.RejectClass = "in_session", ""
 			case r.Confirmed != nil || failure == "":
-				r.State = "delivered"
+				r.State, r.RejectClass = "delivered", ""
 			default:
 				r.State, r.Reason, r.SummaryEntryID = "unknown", failure, summaryID
+				// A harder class already recorded on this attempt (e.g. a
+				// superseded generation) wins over an empty read-back signal.
+				if r.RejectClass == "" && len(evidence) > 0 {
+					r.RejectClass = evidence[0].RejectClass
+				}
 				r.Baseline = sp.effectiveDeliveryBaselineLocked(target, t, attempt)
 			}
 			t.Receipt = &r
