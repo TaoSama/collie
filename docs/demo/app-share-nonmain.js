@@ -79,7 +79,7 @@ collieApp.register(function* (shared) {
 
   function shareActHTML(msg) {
     const label = globalThis.CollieI18n?.t("shareCard.btnTitle") ?? "生成分享图";
-    return `<div class="msg-acts"><button type="button" class="share-card-btn" data-share-card="${virtualId(msg)}" title="${label}" aria-label="${label}">${ICON_SHARE_CARD}</button></div>`;
+    return `<button type="button" class="share-card-btn" data-share-card="${virtualId(msg)}" title="${label}" aria-label="${label}">${ICON_SHARE_CARD}</button>`;
   }
 
   // Touch devices have no hover: mirror the main chat's tap-to-reveal row.

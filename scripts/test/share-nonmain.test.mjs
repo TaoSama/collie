@@ -153,7 +153,7 @@ test("shareActHTML reuses the main chat button glyph, class and i18n label", () 
   const html = nonMainShare.shareActHTML(msg);
   const id = nonMainShare.virtualId(msg);
   assert.match(html, new RegExp(`class="share-card-btn" data-share-card="${id}"`));
-  assert.match(html, /<div class="msg-acts">/);
+  assert.doesNotMatch(html, /<div class="msg-acts">/);
   assert.match(html, /aria-label="生成分享图"/);
   assert.match(html, /<polyline points="16 6 12 2 8 6"\/>/);
 });
@@ -163,6 +163,7 @@ test("thread renderer and page wiring opt non-main threads into the shared share
   assert.match(renderSource, /shareBlocks: true/);
   assert.match(renderSource, /nonMainShare\.shareActHTML/);
   assert.match(renderSource, /nonMainShare\.virtualId/);
+  assert.match(renderSource, /shareAction = share && !useExternalRow/);
   const pageSource = readFileSync(new URL("web/index.html", ROOT), "utf8");
   assert.match(pageSource, /<script src="\/app-share-nonmain\.js"><\/script>/);
   const actionsSource = readFileSync(new URL("web/app-file-feedback-message-actions.js", ROOT), "utf8");

@@ -18,6 +18,7 @@ function fixture() {
     plainLine: (value) => String(value || "").replace(/\n/g, " ").trim(),
     esc: (value) => String(value).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]),
     ico: (name) => `<i>${name}</i>`,
+    nonMainShare: { shareActHTML: (msg) => `<button type="button" class="share-card-btn" data-share-card="nm:7">${msg.text}</button>` },
     toast: (msg, kind, options) => toasts.push({ msg, kind, options }),
     copyText: async (text) => { copied = text; return true; },
     setReply: (value) => { reply = value; },
@@ -60,6 +61,14 @@ test("external rows contain only the reference action bound to the source messag
   assert.match(html, /data-x-copy-quote="3"/);
   assert.match(html, /复制引用/);
   assert.doesNotMatch(html, /data-copy=|data-re=|pin-btn/);
+});
+
+test("assistant share and reference actions share one non-overlapping row", () => {
+  const f = fixture();
+  const html = f.shared.extMessageRow({ kind: "assistant", text: "正文" }, 3, "msg assistant", "正文", "nm:7");
+  assert.equal((html.match(/<div class="msg-acts">/g) || []).length, 1);
+  assert.match(html, /data-share-card="nm:7"/);
+  assert.match(html, /data-x-copy-quote="3"/);
 });
 
 test("external rows omit the reference action when assistant text is empty", () => {

@@ -258,15 +258,17 @@ collieApp.register(function* (shared) {
         const className = m.kind === "user"
           ? `msg user${m.sending ? " sending" : ""}`
           : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
+        const useExternalRow = el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function";
         const share = m.kind === "assistant" && typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
         const virtualId = share ? (0, shared.nonMainShare.virtualId)(m) : "";
         const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
+        const shareAction = share && !useExternalRow ? (0, shared.nonMainShare.shareActHTML)(m) : "";
         const body = m.kind === "user"
           ? (0, shared.userText)(m.text)
           : share
-            ? (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true }) + (0, shared.nonMainShare.shareActHTML)(m)
+            ? (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true }) + (shareAction ? `<div class="msg-acts">${shareAction}</div>` : "")
             : (0, shared.md)(m.text, { session: top, rich: true });
-        html += el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function"
+        html += useExternalRow
           ? (0, shared.extMessageRow)(m, i, className, body, virtualId)
           : `<div class="${className}"${dataId}>${body}</div>`;
         cut();
