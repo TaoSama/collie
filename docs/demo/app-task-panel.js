@@ -194,8 +194,15 @@ collieApp.register(function* (shared) {
   }
   // The archive may have appeared after the cached memory snapshot.
   function revealMem(fresh = false) {
-    const d = memReveal && (0, shared.$)("#auto-body").querySelector(`details[data-path="${CSS.escape(memReveal)}"]`);
-    if (!d && !fresh && window.collieTasks.donePath(memReveal)) return;
+    const path = memReveal;
+    const d = path && (0, shared.$)("#auto-body").querySelector(`details[data-path="${CSS.escape(path)}"]`);
+    if ((!d && window.collieTasks.donePath(path)) || d?.dataset.lazy) {
+      // Summary mode omits this body; the lazy loader fetches it and reopens
+      // the card on redraw.
+      void shared.ensureMemPath?.(path);
+      memReveal = "";
+      return;
+    }
     memReveal = "";
     if (!d) return;
     const group = d.parentElement.closest("details");

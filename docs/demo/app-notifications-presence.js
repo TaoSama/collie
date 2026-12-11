@@ -18,6 +18,7 @@ collieApp.register(function* (shared) {
     get wbOn() { return wbOn; },
     get applyWorkbench() { return applyWorkbench; },
     get normSup() { return normSup; },
+    get hydrateWorker() { return hydrateWorker; },
     get isWorker() { return isWorker; },
     get workerAtPane() { return workerAtPane; },
     get byTopic() { return byTopic; },
@@ -218,6 +219,20 @@ collieApp.register(function* (shared) {
     s.livePending = live && s.hasPending;
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
     s.resource_alerts = live && Array.isArray(s.resource_alerts) ? s.resource_alerts : [];
+    // The hub caps ended workers in the default snapshot and sends the rest as
+    // a compact index. Surface those as placeholder records so existing views
+    // keep their entry points; full records hydrate on demand.
+    if (Array.isArray(s.ended_worker_index) && s.ended_worker_index.length) {
+      const known = new Set(s.workers.map((w) => w?.name));
+      for (const idx of s.ended_worker_index) {
+        if (!idx?.name || known.has(idx.name)) continue;
+        // Keep a record hydrated on an earlier frame instead of downgrading it.
+        const hydrated = hydratedWorkerCache.get(idx.name);
+        s.workers.push(hydrated ? { ...hydrated } : { ...idx, ended_index: true });
+        known.add(idx.name);
+      }
+    }
+    s.ended_workers_total = s.ended_workers_total || s.workers.filter((w) => w.ended).length;
     // Preserve entries sliding off the front of the hub's 200-entry window when
     // earlier pages are loaded or the viewer is reading above the bottom, so an
     // anchored historical message never vanishes from the DOM on SSE updates.
@@ -239,6 +254,41 @@ collieApp.register(function* (shared) {
     if (s.livePending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.(s.pending);
     if (typeof shared.reconcileClearPendingLocal === "function") shared.reconcileClearPendingLocal(s, shared.state?.agents);
     return s;
+  }
+  const workerHydrateInflight = new Map();
+  // Full records already hydrated, kept across snapshot frames so the next
+  // normSup does not swap a hydrated worker back to its compact placeholder.
+  // Bounded by insertion order so a long session cannot grow it without limit.
+  const hydratedWorkerCache = new Map();
+  const hydratedWorkerCacheMax = 256;
+  function rememberHydratedWorker(name, full) {
+    if (hydratedWorkerCache.has(name)) hydratedWorkerCache.delete(name);
+    hydratedWorkerCache.set(name, full);
+    while (hydratedWorkerCache.size > hydratedWorkerCacheMax) {
+      hydratedWorkerCache.delete(hydratedWorkerCache.keys().next().value);
+    }
+  }
+  // hydrateWorker fetches the full record for an ended worker that only
+  // exists as a compact-index placeholder, then replaces the placeholder.
+  // Concurrent callers share one request.
+  function hydrateWorker(name) {
+    const cached = hydratedWorkerCache.get(name);
+    if (cached) return Promise.resolve(cached);
+    const existing = shared.sup.workers.find((w) => w?.name === name);
+    if (existing && !existing.ended_index) return Promise.resolve(existing);
+    if (!workerHydrateInflight.has(name)) {
+      workerHydrateInflight.set(name, (0, shared.api)("/api/super/worker/" + encodeURIComponent(name))
+        .then((r) => {
+          const full = r.worker;
+          if (!full) throw new Error("missing worker " + name);
+          rememberHydratedWorker(name, full);
+          const idx = shared.sup.workers.findIndex((w) => w?.name === name);
+          if (idx >= 0) shared.sup.workers[idx] = full;
+          return full;
+        })
+        .finally(() => workerHydrateInflight.delete(name)));
+    }
+    return workerHydrateInflight.get(name);
   }
   const isWorker = (name) => shared.sup.workers.some((w) => w.name === name && !w.ended);
   const byTopic = () => shared.sup.worker_title !== "name"; // 自动化 → 设置: call workers by their session's title (default)

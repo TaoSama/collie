@@ -83,6 +83,80 @@ type superView struct {
 	Topics      []topicView `json:"topics,omitempty"`
 	// Follow: the next time Collie set itself to look at something again.
 	Follow *followView `json:"follow,omitempty"`
+	// Ended worker capping: beyond the newest endedWorkerSnapshotCap ended
+	// workers only a compact index is sent; workers=all restores the full list.
+	EndedWorkersTotal   int                     `json:"ended_workers_total,omitempty"`
+	EndedWorkersOmitted int                     `json:"ended_workers_omitted,omitempty"`
+	EndedWorkerIndex    []endedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
+}
+
+// endedWorkerSnapshotCap bounds how many recently ended workers keep their
+// full records in a default snapshot. Older ones survive as a compact index.
+const endedWorkerSnapshotCap = 15
+
+// endedWorkerIndexCap bounds the compact index itself so an extreme burst of
+// worker endings cannot turn the snapshot into an unbounded payload; workers
+// beyond it remain available through workers=all and the detail endpoint.
+const endedWorkerIndexCap = 200
+
+// endedWorkerIndexEntry carries identity and scheduling metadata without the
+// heavy task/report/note texts of a full worker.
+type endedWorkerIndexEntry struct {
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind,omitempty"`
+	Machine   string    `json:"machine,omitempty"`
+	Status    string    `json:"status"`
+	Ended     bool      `json:"ended"`
+	PaneID    string    `json:"pane_id,omitempty"`
+	Session   string    `json:"session,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	EndedAt   time.Time `json:"ended_at,omitempty"`
+	Topic     string    `json:"topic,omitempty"`
+	Thread    string    `json:"thread,omitempty"`
+}
+
+// splitSnapshotWorkers keeps every active worker and, unless all is requested,
+// caps ended workers to the newest endedWorkerSnapshotCap entries while
+// returning compact metadata for the omitted ones.
+func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []endedWorkerIndexEntry, totalEnded, omitted int) {
+	active := make([]*Worker, 0, len(workers))
+	ended := make([]*Worker, 0)
+	for _, w := range workers {
+		if w.Ended {
+			ended = append(ended, w)
+		} else {
+			active = append(active, w)
+		}
+	}
+	totalEnded = len(ended)
+	sort.SliceStable(ended, func(i, j int) bool {
+		ri, rj := ended[i].retentionStart(), ended[j].retentionStart()
+		if !ri.Equal(rj) {
+			return ri.After(rj)
+		}
+		return ended[i].Name < ended[j].Name
+	})
+	headEnded := ended
+	if !(all || len(ended) <= endedWorkerSnapshotCap) {
+		headEnded = ended[:endedWorkerSnapshotCap]
+		rest := ended[endedWorkerSnapshotCap:]
+		if len(rest) > endedWorkerIndexCap {
+			rest = rest[:endedWorkerIndexCap]
+		}
+		index = make([]endedWorkerIndexEntry, 0, len(rest))
+		for _, w := range rest {
+			index = append(index, endedWorkerIndexEntry{
+				Name: w.Name, Kind: w.Kind, Machine: w.Machine, Status: w.Status,
+				Ended: w.Ended, PaneID: w.PaneID, Session: w.Session, CreatedAt: w.CreatedAt,
+				EndedAt: w.EndedAt, Topic: w.Topic, Thread: w.Thread,
+			})
+		}
+		omitted = len(ended) - endedWorkerSnapshotCap
+	}
+	kept = make([]*Worker, 0, len(active)+len(headEnded))
+	kept = append(kept, active...)
+	kept = append(kept, headEnded...)
+	return kept, index, totalEnded, omitted
 }
 
 // workerSummary is the worker data needed by the browser for status badges,
@@ -148,16 +222,19 @@ type superActivity struct {
 // chat entries and browser-only fields while preserving the fields and entry
 // activity timestamps consumed by mobile clients.
 type superCompactView struct {
-	Leaders        []leaderView        `json:"leaders,omitempty"`
-	Pending        []PendingItem       `json:"pending"`
-	InboxPending   []InboxPendingItem  `json:"inbox_pending,omitempty"`
-	Workers        any                 `json:"workers"`
-	ResourceAlerts []resourceAlertView `json:"resource_alerts,omitempty"`
-	Workbench      bool                `json:"workbench"`
-	KB             bool                `json:"kb"`
-	KBRev          uint64              `json:"kb_rev,omitempty"`
-	KBStatus       string              `json:"kb_status,omitempty"`
-	Activity       superActivity       `json:"activity"`
+	Leaders             []leaderView            `json:"leaders,omitempty"`
+	Pending             []PendingItem           `json:"pending"`
+	InboxPending        []InboxPendingItem      `json:"inbox_pending,omitempty"`
+	Workers             any                     `json:"workers"`
+	ResourceAlerts      []resourceAlertView     `json:"resource_alerts,omitempty"`
+	Workbench           bool                    `json:"workbench"`
+	KB                  bool                    `json:"kb"`
+	KBRev               uint64                  `json:"kb_rev,omitempty"`
+	KBStatus            string                  `json:"kb_status,omitempty"`
+	Activity            superActivity           `json:"activity"`
+	EndedWorkersTotal   int                     `json:"ended_workers_total,omitempty"`
+	EndedWorkersOmitted int                     `json:"ended_workers_omitted,omitempty"`
+	EndedWorkerIndex    []endedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
 }
 
 type followView struct {
@@ -166,10 +243,10 @@ type followView struct {
 }
 
 func (s *Server) superState(ctx context.Context) superView {
-	return s.superStateWindow(ctx, false)
+	return s.superStateWindow(ctx, false, false)
 }
 
-func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
+func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool) superView {
 	sp := s.sup
 	sp.mu.Lock()
 	timeout := superLiveAgentsColdTimeout
@@ -288,7 +365,11 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}
 	}
-	v.Workers = sp.snapshotWorkersLocked(now)
+	workers, endedIndex, endedTotal, endedOmitted := splitSnapshotWorkers(sp.snapshotWorkersLocked(now, allWorkers), allWorkers)
+	v.Workers = workers
+	v.EndedWorkerIndex = endedIndex
+	v.EndedWorkersTotal = endedTotal
+	v.EndedWorkersOmitted = endedOmitted
 	v.Follow = sp.followLocked()
 	v.KB, v.KBRev, v.KBStatus = sp.kbViewLocked()
 	for _, t := range sp.st.Triggers {
@@ -319,21 +400,24 @@ func (sp *Super) workerActiveBusyLocked(w *Worker) bool {
 	}
 }
 
-func (sp *Super) snapshotWorkersLocked(now time.Time) []*Worker {
+func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker {
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
-		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
-			cp := cloneWorker(w)
-			if !w.Ended && w.compacting {
-				cp.Status = compacting
-			}
-			cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
-			cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
-			if !sp.workerActiveBusyLocked(w) {
-				cp.BusySince = time.Time{}
-			}
-			workers = append(workers, cp)
+		// The 12-hour retention window only applies to default snapshots;
+		// workers=all callers need the complete history.
+		if !allWorkers && w.Ended && now.Sub(w.retentionStart()) >= 12*time.Hour {
+			continue
 		}
+		cp := cloneWorker(w)
+		if !w.Ended && w.compacting {
+			cp.Status = compacting
+		}
+		cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
+		cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
+		if !sp.workerActiveBusyLocked(w) {
+			cp.BusySince = time.Time{}
+		}
+		workers = append(workers, cp)
 	}
 	sort.Slice(workers, func(i, j int) bool {
 		if !workers[i].CreatedAt.Equal(workers[j].CreatedAt) {
@@ -381,7 +465,7 @@ func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
 	return act
 }
 
-func (s *Server) superCompactState(workerSummary bool) superCompactView {
+func (s *Server) superCompactState(workerSummary, allWorkers bool) superCompactView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	inboxPend := s.inboxPending()
@@ -394,23 +478,26 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 	if pending == nil {
 		pending = []PendingItem{}
 	}
-	workers := sp.snapshotWorkersLocked(now)
+	workers, endedIndex, endedTotal, endedOmitted := splitSnapshotWorkers(sp.snapshotWorkersLocked(now, allWorkers), allWorkers)
 	var wireWorkers any = workers
 	if workerSummary {
 		wireWorkers = summarizeWorkers(workers)
 	}
 	kbOn, kbRev, kbStatus := sp.kbViewLocked()
 	return superCompactView{
-		Leaders:        leaders,
-		Pending:        pending,
-		InboxPending:   inboxPend,
-		Workers:        wireWorkers,
-		ResourceAlerts: resourceAlerts,
-		Workbench:      wb,
-		KB:             kbOn,
-		KBRev:          kbRev,
-		KBStatus:       kbStatus,
-		Activity:       buildSuperActivity(sp.st.Entries, leaders),
+		Leaders:             leaders,
+		Pending:             pending,
+		InboxPending:        inboxPend,
+		Workers:             wireWorkers,
+		ResourceAlerts:      resourceAlerts,
+		Workbench:           wb,
+		KB:                  kbOn,
+		KBRev:               kbRev,
+		KBStatus:            kbStatus,
+		Activity:            buildSuperActivity(sp.st.Entries, leaders),
+		EndedWorkerIndex:    endedIndex,
+		EndedWorkersTotal:   endedTotal,
+		EndedWorkersOmitted: endedOmitted,
 	}
 }
 
@@ -442,10 +529,11 @@ func startupChatStart(entries []*Entry) int {
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	workerSummary := query.Get("workers") == "summary"
+	allWorkers := query.Get("workers") == "all"
 	if query.Get("entries") == "0" {
-		writeJSON(w, 200, s.superCompactState(workerSummary))
+		writeJSON(w, 200, s.superCompactState(workerSummary, allWorkers))
 		return
 	}
-	view := s.superStateWindow(r.Context(), query.Get("startup") == "1")
+	view := s.superStateWindow(r.Context(), query.Get("startup") == "1", allWorkers)
 	writeJSON(w, 200, view.wireView(workerSummary))
 }

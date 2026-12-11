@@ -1,8 +1,10 @@
 package collie
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -85,41 +87,169 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"files": files})
 		return
 	}
+	s.serveMemorySummary(w, r)
+}
+
+// serveMemorySummary serves the default memory listing in slim summary mode,
+// with ?full=1 restoring full bodies, ?meta=1 returning metadata only, and
+// ?file=<path> returning one file with ETag/304 support.
+func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
+	sp := s.sup
+	q := r.URL.Query()
+	if rawFile := strings.TrimSpace(q.Get("file")); rawFile != "" {
+		s.serveMemoryFile(w, r, rawFile)
+		return
+	}
+	metaMode := q.Get("meta") == "1" || q.Get("meta") == "true"
+	fullExplicit := q.Get("full") == "1" || q.Get("full") == "true" ||
+		q.Get("summary") == "0" || q.Get("summary") == "false" ||
+		q.Get("meta") == "0" || q.Get("meta") == "false"
+	summaryMode := metaMode || !fullExplicit
+	includeDone := fullExplicit
+	if raw := strings.TrimSpace(q.Get("include_done")); raw != "" {
+		includeDone = raw != "0" && raw != "false"
+	}
+
 	dir := sp.routerDir()
 	upFront := sp.upFrontSize()
 	msgs := sp.messagesSize()
+	dreaming := sp.dreaming()
+	lastDream := sp.lastDream()
+	nextDream := sp.nextDream(time.Now())
+	dreamPaths := sp.listDreamPaths()
+
+	var files []*memFile
+	var doneCount int
+	if summaryMode {
+		files, doneCount = sp.memSummaryFiles(metaMode, includeDone)
+	} else {
+		files = sp.memFiles()
+		if files == nil {
+			files = []*memFile{}
+		}
+		for _, f := range files {
+			if strings.HasPrefix(f.Name, "tasks/done/") {
+				doneCount++
+			}
+		}
+	}
+
+	// Deterministic version tag built from metadata only, so unchanged listings
+	// answer 304 without re-reading deferred dream bodies.
+	h := sha256.New()
+	fmt.Fprintf(h, "v1|s=%v|meta=%v|d=%v|u=%d|m=%d|dr=%v|ld=%d|nd=%d|dc=%d\n",
+		summaryMode, metaMode, includeDone, upFront, msgs, dreaming,
+		lastDream.UnixNano(), nextDream.UnixNano(), doneCount)
+	for _, f := range files {
+		fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)
+	}
+	dreamInfos := make([]os.FileInfo, len(dreamPaths))
+	for i, p := range dreamPaths {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			dreamInfos[i] = fi
+			fmt.Fprintf(h, "r|%s|%d|%d\n", filepath.Base(p), fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	etag := etagOf(h.Sum(nil))
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagMatches(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	dreams := make([]*memFile, 0, len(dreamPaths))
+	for i, p := range dreamPaths {
+		fi := dreamInfos[i]
+		if fi == nil {
+			continue
+		}
+		if metaMode || (summaryMode && i > 0) {
+			title, preview := sp.memMetaFor(p, fi)
+			dreams = append(dreams, &memFile{
+				Name:        filepath.Base(p),
+				Title:       title,
+				Preview:     preview,
+				SummaryOnly: true,
+				Size:        fi.Size(),
+				Mod:         fi.ModTime(),
+			})
+		} else if f := readMemFile(p); f != nil {
+			dreams = append(dreams, f)
+		}
+	}
+
 	out := map[string]any{
 		"dir":        s.tilde(dir),
-		"files":      sp.memFiles(),
+		"files":      files,
+		"dreams":     dreams,
 		"up_front":   upFront,
 		"messages":   msgs,
 		"loaded":     upFront + msgs,
 		"budget":     upFrontBudget,
-		"dreaming":   sp.dreaming(),
+		"dreaming":   dreaming,
 		"next_dream": nil,
 		"last_dream": nil,
+		"done_count": doneCount,
 	}
-	if t := sp.lastDream(); !t.IsZero() {
-		out["last_dream"] = t
+	if summaryMode {
+		out["summary_mode"] = true
 	}
-	if t := sp.nextDream(time.Now()); !t.IsZero() {
-		out["next_dream"] = t
+	if metaMode {
+		out["meta_mode"] = true
 	}
-	dreams := []*memFile{}
-	if m, _ := filepath.Glob(filepath.Join(dir, "dreams", "*.md")); len(m) > 0 {
-		// Newest first: "2026-11-21-1840" after "2026-11-21", so compare without ".md".
-		sort.Slice(m, func(i, j int) bool { return strings.TrimSuffix(m[i], ".md") > strings.TrimSuffix(m[j], ".md") })
-		if len(m) > 30 {
-			m = m[:30]
-		}
-		for _, p := range m {
-			if f := readMemFile(p); f != nil {
-				dreams = append(dreams, f)
-			}
-		}
+	if !lastDream.IsZero() {
+		out["last_dream"] = lastDream
 	}
-	out["dreams"] = dreams
+	if !nextDream.IsZero() {
+		out["next_dream"] = nextDream
+	}
 	writeJSON(w, 200, out)
+}
+
+// serveMemoryFile returns one memory/dream/legacy file by validated relative
+// path with a content-derived ETag and 304 handling.
+func (s *Server) serveMemoryFile(w http.ResponseWriter, r *http.Request, rawPath string) {
+	sp := s.sup
+	absPath, normName, ok := sp.resolveMemoryReadPath(rawPath)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "memory file not found"})
+		return
+	}
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "memory file not found"})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	etag := etagOf(b)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagMatches(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	fi, err := os.Stat(absPath)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	title, preview := sp.memMetaFor(absPath, fi)
+	writeJSON(w, 200, map[string]any{
+		"file": &memFile{
+			Name:        normName,
+			Text:        string(b),
+			Title:       title,
+			Preview:     preview,
+			Size:        fi.Size(),
+			Mod:         fi.ModTime(),
+			Legacy:      normName == "memory.md" || normName == "memory-archive.md",
+			SummaryOnly: false,
+		},
+	})
 }
 
 // The workbench shows nearby dates in the browser's time zone. Leave a
@@ -317,6 +447,7 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sup.invalidateMemorySearchFile(rel)
+	s.sup.invalidateMemMeta()
 	if isTaskMemRel(rel) {
 		if heldLock {
 			s.sup.bumpTasksVersionLocked()
@@ -367,6 +498,7 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sup.deleteMemorySearchFile(rel)
+	s.sup.invalidateMemMeta()
 	if index := filepath.Join("notes", "index.md"); filepath.Dir(rel) == "notes" && rel != index {
 		if err := dropIndexLine(filepath.Join(dir, index), filepath.Base(rel)); err != nil {
 			fail(w, err)

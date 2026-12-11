@@ -5,6 +5,7 @@
   if (!I) return;
 
   I.add({
+    "shareCard.loadFail": ["分享组件加载失败，请重试", "Export failed to load, please retry"],
     "shareCard.btnTitle": ["生成分享图", "Export image"],
     "shareCard.modalTitle": ["生成回复分享图", "Export reply image"],
     "shareCard.modalCloseAria": ["关闭分享图弹窗", "Close export image dialog"],

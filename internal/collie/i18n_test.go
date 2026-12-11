@@ -38,9 +38,18 @@ func TestWebI18nScriptsEmbeddedAndSynced(t *testing.T) {
 	}
 
 	shell := shellFiles(page)
+	// Share-card dictionaries load on demand with the share-card assets instead
+	// of blocking first paint; they still ship in the offline shell.
+	lazyI18n := map[string]bool{"i18n-share-card.js": true}
 	for _, name := range i18nFiles {
 		tag := `src="/` + name + `"`
 		idx := strings.Index(pageStr, tag)
+		if lazyI18n[name] {
+			if !slices.Contains(shell, "/"+name) {
+				t.Errorf("lazy dictionary /%s missing from offline shell", name)
+			}
+			goto syncCheck
+		}
 		if idx < 0 {
 			t.Errorf("web/index.html missing script tag for %s", name)
 			continue
@@ -52,6 +61,7 @@ func TestWebI18nScriptsEmbeddedAndSynced(t *testing.T) {
 			t.Errorf("shellFiles(index.html) missing /%s", name)
 		}
 
+	syncCheck:
 		// Verify embedded web/i18n*.js matches docs/demo/i18n*.js byte-for-byte.
 		want, err := web.FS.ReadFile(name)
 		if err != nil {

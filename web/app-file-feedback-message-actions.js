@@ -168,8 +168,8 @@ collieApp.register(function* (shared) {
     return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="${label}" aria-label="${label}">${ICON_QUOTE}</button>`;
   };
   const shareCardAct = (e) => {
-    const label = globalThis.CollieI18n?.t("shareCard.btnTitle") ?? "生成分享图";
-    return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
+    const label = globalThis.CollieI18n?.t("shareCard.btnTitle", null, "生成分享图");
+    return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" data-i18n-title="shareCard.btnTitle" data-i18n-aria="shareCard.btnTitle" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
   };
   const feedbackAct = (e) => {
     const label = globalThis.CollieI18n?.t("feedback.title") ?? "反馈问题";
@@ -334,11 +334,62 @@ collieApp.register(function* (shared) {
       msgEl: msgEl || null,
     };
   }
-  globalThis.collieShareCard?.init?.({
+  const shareCardBridge = {
     getContext: resolveShareCardContext,
     getThumbUrl: (path) => thumbs.get(thumbKey(path)) || "",
     toast: (msg, kind) => (0, shared.toast)(msg, kind),
-  });
+  };
+
+  // Share-card assets stay out of the first-paint payload and load on first
+  // use. The cached promise dedupes concurrent clicks; a failed attempt resets
+  // so the next click can retry.
+  let shareCardReady;
+  // Resolve asset URLs against the current document base so the same code works
+  // when served from a sub-path (the static demo lives under /demo/).
+  const shareAssetURL = (name) => new URL(name, document.baseURI).href;
+  // Assets that already loaded successfully, so a retry after a later failure
+  // does not inject a duplicate <link>/<script>.
+  const loadedShareAssets = new Set();
+  function loadShareAsset(tagName, name) {
+    const url = shareAssetURL(name);
+    if (loadedShareAssets.has(url)) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const el = document.createElement(tagName);
+      if (tagName === "link") el.rel = "stylesheet";
+      el[tagName === "link" ? "href" : "src"] = url;
+      el.onload = () => { loadedShareAssets.add(url); resolve(el); };
+      el.onerror = () => { el.remove(); reject(new Error("failed to load " + url)); };
+      document.head.appendChild(el);
+    });
+  }
+  function ensureShareCardLoaded() {
+    if (globalThis.collieShareCard) return Promise.resolve(globalThis.collieShareCard);
+    if (!shareCardReady) {
+      shareCardReady = loadShareAsset("link", "share-card.css")
+        .then(() => loadShareAsset("script", "i18n-share-card.js"))
+        .then(() => loadShareAsset("script", "share-card.js"))
+        .then(() => {
+          const api = globalThis.collieShareCard;
+          if (!api) throw new Error("share card api missing");
+          api.init(shareCardBridge);
+          // The lazy dictionary only registers its keys on load; re-translate
+          // the DOM so buttons and the dialog show real copy, not key names.
+          globalThis.CollieI18n?.applyDOM?.(document);
+          return api;
+        })
+        .catch((err) => { shareCardReady = null; throw err; });
+    }
+    return shareCardReady;
+  }
+  let shareCardErrorToastShown = false;
+  function shareCardLoadFailed() {
+    // Concurrent clicks share one loader; surface a single failure toast per
+    // failed attempt instead of one toast per click.
+    if (shareCardErrorToastShown) return;
+    shareCardErrorToastShown = true;
+    (0, shared.toast)(globalThis.CollieI18n?.t("shareCard.loadFail", null, "分享组件加载失败，请重试"), "attn");
+    setTimeout(() => { shareCardErrorToastShown = false; }, 1500);
+  }
   const shareBlockSelectors = {
     mermaid: 'figure[data-rich-card="mermaid"]',
     table: ".rich-table",
@@ -370,19 +421,35 @@ collieApp.register(function* (shared) {
       },
     };
   }
+  // Mark the clicked entry busy while assets load so slow networks give
+  // immediate feedback; always restore it, including on failure.
+  async function openShareCard(button, open) {
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    (0, shared.busy)(button, true);
+    try {
+      const api = await ensureShareCardLoaded();
+      open(api);
+    } catch {
+      shareCardLoadFailed();
+    } finally {
+      button.disabled = false;
+      (0, shared.busy)(button, false);
+    }
+  }
   document.addEventListener("click", async (ev) => {
     const blockButton = ev.target.closest("[data-share-block]");
     if (blockButton) {
       const target = resolveShareBlock(blockButton);
       if (!target || blockButton.disabled) return;
       ev.preventDefault();
-      globalThis.collieShareCard?.open?.(target.entryId, target.msgEl, { block: target.block });
+      await openShareCard(blockButton, (api) => api.open(target.entryId, target.msgEl, { block: target.block }));
       return;
     }
     const sc = ev.target.closest(".share-card-btn[data-share-card]");
     if (sc) {
       ev.preventDefault();
-      globalThis.collieShareCard?.open?.(sc.dataset.shareCard, sc.closest(".msg"));
+      await openShareCard(sc, (api) => api.open(sc.dataset.shareCard, sc.closest(".msg")));
       return;
     }
     const pb = ev.target.closest(".pin-btn[data-pin]");

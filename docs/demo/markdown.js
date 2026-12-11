@@ -153,7 +153,7 @@
           const label = lang?.label || info.trim().split(/\s+/, 1)[0] || tx("md.plainText", "纯文本");
           const shareIcon = window.collieIcons?.svg("image") || "";
           const shareLabel = tx("shareCard.codeModalTitle", "导出代码为图片");
-          const shareButton = shareBlocks ? `<button type="button" class="md-code-share" data-share-block="code" aria-label="${esc(shareLabel)}" title="${esc(shareLabel)}">${shareIcon}<span>${tx("shareCard.blockExport", "出图")}</span></button>` : "";
+          const shareButton = shareBlocks ? `<button type="button" class="md-code-share" data-share-block="code" data-i18n-title="shareCard.codeModalTitle" data-i18n-aria="shareCard.codeModalTitle" aria-label="${esc(shareLabel)}" title="${esc(shareLabel)}">${shareIcon}<span data-i18n="shareCard.blockExport">${tx("shareCard.blockExport", "出图")}</span></button>` : "";
           const copyButton = copyCode ? `<button type="button" class="md-code-copy" aria-label="${esc(tx("md.copyCodeAria", "复制代码"))}">${window.collieIcons?.svg("copy") || ""}<span>${tx("common.copy", "复制")}</span></button>` : "";
           const { stats, body } = rich ? rich.codeBlock(raw, lang?.id, codePre) : { stats: "", body: codePre(raw) };
           blocks.push(`<div class="md-code"><div class="md-code-bar"><span class="md-code-lang">${esc(label)}</span>${stats}<span class="md-code-acts">${shareButton}${copyButton}</span></div>${body}</div>`);

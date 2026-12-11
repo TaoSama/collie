@@ -9,6 +9,8 @@ collieApp.register(function* (shared) {
     get memEditing() { return memEditing; }, set memEditing(value) { memEditing = value; },
     get memSig() { return memSig; },
     get memParked() { return memParked; }, set memParked(value) { memParked = value; },
+    get ensureMemPath() { return ensureMemPath; },
+    get invalidateMemText() { return invalidateMemText; },
     get memHTML() { return memHTML; },
     get memSearchInputFocused() { return memSearchInputFocused; },
     get inboxHTML() { return inboxHTML; },
@@ -106,6 +108,113 @@ collieApp.register(function* (shared) {
   // made while idle when the data arrives, so opening the tab only draws it.
   let memDrawn = { sig: "", html: "" };
   let memParked = null;
+  // Summary responses omit heavy bodies; full texts are fetched on first
+  // expand and cached here keyed by file version so external edits invalidate
+  // stale bodies instead of letting an old cache shadow newer content.
+  const memFullTexts = new Map(); // path -> { text, mod, size }
+  const memInflight = new Map();
+  let memDoneFiles = [];
+  let memDoneLoaded = false;
+  let memDoneInflight = null;
+  // done_count reconciled by the last successful full load, and the generation
+  // of that load. A summary whose done_count no longer matches re-arms the
+  // latch so externally archived/deleted tasks are fetched again; the
+  // generation makes a stale in-flight response discard itself.
+  let memDoneSig = null;
+  let memDoneGen = 0;
+  const memDreamKey = (name) => "dreams/" + name;
+  const memVersion = (f) => String(f?.mod ?? "") + "|" + String(f?.size ?? 0);
+  const hydrateMemFile = (f) => {
+    if (!f?.summary_only) return f;
+    const cached = memFullTexts.get(f.name);
+    // Only reuse a cached body when the listing still reports the same
+    // version; a changed mod/size means the cache is stale and must be refetched.
+    if (!cached || cached.version !== memVersion(f)) return f;
+    return { ...f, text: cached.text, summary_only: false };
+  };
+  const fetchMemFile = (path, versionInfo) => {
+    const cached = memFullTexts.get(path);
+    // An empty version (no listing entry, e.g. a dream outside the summary)
+    // must not force a refetch: reuse the cached body when we cannot compare.
+    const wanted = versionInfo?.mod ? memVersion(versionInfo) : "";
+    if (cached && (!wanted || cached.version === wanted)) {
+      return Promise.resolve(cached.text);
+    }
+    if (!memInflight.has(path)) {
+      memInflight.set(path, (0, shared.api)("/api/super/memory?file=" + encodeURIComponent(path))
+        .then((r) => {
+          const file = r.file || {};
+          const text = file.text ?? "";
+          memFullTexts.set(path, { text, version: memVersion(file) });
+          return text;
+        })
+        .finally(() => memInflight.delete(path)));
+    }
+    return memInflight.get(path);
+  };
+  // Drop every cached body whose version no longer matches the current
+  // listing, and remove entries for files that disappeared. Dreams and the
+  // lazily loaded done group live under different keys, so callers must pass
+  // all three sources or their cached bodies would be evicted on every redraw.
+  const pruneMemTextCache = (files) => {
+    const live = new Map((files || []).map((f) => [f.name, memVersion(f)]));
+    for (const [path, entry] of memFullTexts) {
+      const current = live.get(path);
+      if (current === undefined || (current && entry.version !== current)) {
+        memFullTexts.delete(path);
+      }
+    }
+  };
+  // Drop cached bodies after an explicit save/delete so the next render
+  // refetches the authoritative content instead of showing stale text.
+  // Clear the one-shot done-loading state and invalidate any in-flight load.
+  function resetDoneLatch() {
+    memDoneLoaded = false;
+    memDoneSig = null;
+    memDoneGen++;
+    memDoneInflight = null;
+  }
+  function invalidateMemText(path) {
+    if (!path) {
+      memFullTexts.clear();
+      resetDoneLatch();
+      memDoneFiles = [];
+      return;
+    }
+    memFullTexts.delete(path);
+    if (path.startsWith("tasks/done/")) {
+      resetDoneLatch();
+      memDoneFiles = memDoneFiles.filter((f) => f.name !== path);
+    }
+  }
+  // Re-arm the done latch when the summary's done_count no longer matches the
+  // last full load, so external archives/deletes are picked up. Bumping the
+  // generation invalidates any in-flight stale full=1 response.
+  const rearmDoneIfChanged = (r) => {
+    if (!memDoneLoaded || r.done_count == null || r.done_count === memDoneSig) return false;
+    resetDoneLatch();
+    return true;
+  };
+  const redrawMemBody = () => {
+    const body = (0, shared.$)("#auto-body");
+    const r = shared.autoData.memory;
+    if (!body || !r) return;
+    const doneWasOpen = !!body.querySelector("details.mem-done")?.open;
+    rearmDoneIfChanged(r);
+    const liveFiles = [
+      ...(r.files || []),
+      ...(r.dreams || []).map((d) => ({ name: memDreamKey(d.name), mod: d.mod, size: d.size })),
+      ...memDoneFiles,
+    ];
+    pruneMemTextCache(liveFiles);
+    memDrawn = { sig: "", html: "" };
+    const sig = memSig(r);
+    body._memSig = sig;
+    body.innerHTML = (0, shared.memHTML)(r, sig);
+    // Keep an expanded done group live: after re-arm the placeholder renders,
+    // so re-fetch through the single-flight loader and let it re-open.
+    if (doneWasOpen && !memDoneLoaded && r.done_count) void ensureDoneFiles();
+  };
 
   // Memory full-text search served from the hub's FTS5 index. Remote hits are
   // snippet-only by default, so the payload stays light.
@@ -284,26 +393,125 @@ collieApp.register(function* (shared) {
     const hit = e.target.closest?.(".mem-search-hit");
     if (hit) openMemHit(hit.dataset.path);
   });
+  // Summary-mode cards and dream journals fetch their body on first expand.
+  (0, shared.$)("#auto-body").addEventListener("toggle", (e) => {
+    const lazyCard = e.target.closest?.("details[data-lazy]");
+    if (lazyCard?.open) void ensureLazyMemCard(lazyCard);
+    const doneBox = e.target.closest?.("details[data-done-lazy]");
+    if (doneBox?.open) void ensureDoneFiles(doneBox);
+  });
+  // Deep links (#/auto/memory?file=) land before the lazy body exists; load the
+  // done group or the single file first, then let the normal reveal focus it.
+  async function ensureMemPath(path) {
+    if (!path) return;
+    const body = (0, shared.$)("#auto-body");
+    if (path.startsWith("tasks/done/") && !memDoneLoaded) {
+      const doneEl = body.querySelector("details[data-done-lazy]") || body.querySelector("details.mem-done");
+      if (doneEl) {
+        doneEl.open = true;
+        await ensureDoneFiles(doneEl);
+      }
+    }
+    const card = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
+    if (card?.dataset.lazy) {
+      card.open = true;
+      await ensureLazyMemCard(card);
+    } else if (card) {
+      card.open = true;
+    }
+  }
+  async function ensureLazyMemCard(cardEl) {
+    const path = cardEl.dataset.path;
+    const hint = cardEl.querySelector(".mem-lazy-hint");
+    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingBody") ?? "正在读取正文…";
+    try {
+      const listing = (shared.autoData.memory?.files || [])
+        .concat(memDoneFiles)
+        .find((f) => f.name === path) || {};
+      await fetchMemFile(path, listing);
+      redrawMemBody();
+      const reopened = (0, shared.$)(`#auto-body .mem-fold[data-path="${CSS.escape(path)}"]`);
+      if (reopened) {
+        reopened.open = true;
+        reopened.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    } catch (err) {
+      cardEl.open = false;
+      if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+  // Single-flight loader for the completed-task group; concurrent toggles and
+  // deep links share one full=1 request. The generation guard makes a response
+  // that lost the race to a newer load discard itself instead of overwriting
+  // fresher state. Failures toast and resolve (callers fire-and-forget) rather
+  // than producing an unhandled rejection.
+  function ensureDoneFiles(doneEl) {
+    const currentCount = shared.autoData.memory?.done_count;
+    if (memDoneLoaded && (currentCount == null || currentCount === memDoneSig)) {
+      return Promise.resolve();
+    }
+    if (memDoneInflight) return memDoneInflight;
+    const gen = ++memDoneGen;
+    const hint = doneEl?.querySelector(".mem-lazy-hint");
+    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingDone") ?? "正在读取已完成任务…";
+    memDoneInflight = (async () => {
+      try {
+        const full = await (0, shared.api)("/api/super/memory?full=1");
+        if (gen !== memDoneGen) return; // superseded; a newer load owns the state
+        shared.autoData.memory = { ...shared.autoData.memory, ...full };
+        // Keep only the done group as an extra data source; the normal
+        // summary files stay owned by autoData.memory to avoid duplicates.
+        memDoneFiles = (full.files || []).filter((f) => f.name.startsWith("tasks/done/"));
+        for (const f of full.files || []) {
+          if (f.text) memFullTexts.set(f.name, { text: f.text, version: memVersion(f) });
+        }
+        for (const d of full.dreams || []) {
+          if (d.text) memFullTexts.set(memDreamKey(d.name), { text: d.text, version: memVersion(d) });
+        }
+        memDoneSig = full.done_count ?? currentCount;
+        memDoneLoaded = true;
+        redrawMemBody();
+        const reopened = (0, shared.$)("#auto-body details.mem-done");
+        if (reopened) reopened.open = true;
+      } catch (err) {
+        if (gen !== memDoneGen) return;
+        if (doneEl) doneEl.open = false;
+        if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+        (0, shared.toast)(err.message, "attn");
+      } finally {
+        if (gen === memDoneGen) memDoneInflight = null;
+      }
+    })();
+    return memDoneInflight;
+  }
   // Clear the search, restore the normal grouped view, then expand and scroll
-  // to the file the snippet came from.
+  // to the file the snippet came from. Done-task hits trigger lazy loading
+  // because default summary responses omit their cards.
   function openMemHit(path) {
     if (!path) return;
     setMemSearch("");
-    requestAnimationFrame(() => {
+    requestAnimationFrame(async () => {
       const body = (0, shared.$)("#auto-body");
-      const target = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
+      let target = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
+      if (!target && path.startsWith("tasks/done/")) {
+        await ensureMemPath(path);
+        target = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
+      }
       if (target) {
         target.closest(".mem-done") && (target.closest(".mem-done").open = true);
         target.open = true;
+        if (target.dataset.lazy) void ensureLazyMemCard(target);
         target.scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
       // Dream journals render as plain details without a data-path.
       const base = path.replace(/\.md$/, "");
-      for (const d of body.querySelectorAll(".mem-view-body details")) {
-        if (d.textContent.includes(base)) {
-          d.open = true;
-          d.scrollIntoView({ behavior: "smooth", block: "start" });
+      for (const dEl of body.querySelectorAll(".mem-view-body details")) {
+        if (dEl.textContent.includes(base)) {
+          dEl.open = true;
+          if (dEl.dataset.lazy) void ensureLazyMemCard(dEl);
+          dEl.scrollIntoView({ behavior: "smooth", block: "start" });
           break;
         }
       }
@@ -333,7 +541,22 @@ collieApp.register(function* (shared) {
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   };
   function memoryHTML(r) {
-    const files = r.files || [];
+    // Deduplicate by name: after a full=1 load the listing may already contain
+    // done files, and memDoneFiles must not render the same card twice.
+    const seenNames = new Set();
+    const files = [];
+    for (const f of (r.files || []).map(hydrateMemFile)) {
+      if (seenNames.has(f.name)) continue;
+      seenNames.add(f.name);
+      files.push(f);
+    }
+    if (memDoneLoaded) {
+      for (const f of memDoneFiles.map(hydrateMemFile)) {
+        if (seenNames.has(f.name)) continue;
+        seenNames.add(f.name);
+        files.push(f);
+      }
+    }
     const by = (f) => files.filter(f);
     const dream = r.dreaming
       ? (globalThis.CollieI18n?.t("mem.dreamingBanner") ?? "<b>Collie 正在做梦</b>：回顾最近的对话，整理记忆。整理完会自己醒来，期间的消息会先攒着。")
@@ -345,6 +568,13 @@ collieApp.register(function* (shared) {
     const crew = (f) => taskCrewHTML(taskWorkers(f.text));
     const card = (f, o = {}) => {
       const edit = !f.legacy && o.edit !== false;
+      if (f.summary_only) {
+        const label = o.label || f.name;
+        const sub = f.preview || f.title || "";
+        return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(f.name)}" data-lazy="1"><summary>
+          <span class="mono mem-name">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
+        <div class="mem-body muted mem-lazy-hint" data-view>${globalThis.CollieI18n?.t("mem.expandToLoad", { name: (0, shared.esc)(label) }) ?? "展开时读取正文…"}</div></details>`;
+      }
       const sub = o.sub ?? firstLine(f.text, "");
       return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${(0, shared.esc)(f.name)}"><summary>
           <span class="mono mem-name">${(0, shared.esc)(o.label || f.name)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
@@ -383,9 +613,15 @@ collieApp.register(function* (shared) {
       ${group(globalThis.CollieI18n?.t("mem.grpIns") ?? "指令", globalThis.CollieI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.CollieI18n?.t("mem.notYet") ?? "还没有" })}
       ${group(globalThis.CollieI18n?.t("mem.grpNotes") ?? "笔记", globalThis.CollieI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) })}
       ${group(globalThis.CollieI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.CollieI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
-      ${r.dreams.length ? `<h4 class="mem-h">${globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((d, i) => `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`).join("")}</div>` : ""}
+      ${(r.dreams || []).length ? `<h4 class="mem-h">${globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((rawDream, i) => {
+        const d = hydrateMemFile({ ...rawDream, name: memDreamKey(rawDream.name) });
+        if (d.summary_only) {
+          return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(memDreamKey(rawDream.name))}" data-lazy="1"><summary><span class="muted mono mem-name">${(0, shared.esc)(rawDream.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(rawDream.preview || rawDream.title || rawDream.name)}</span></summary><div class="mem-body muted mem-lazy-hint" data-view>${globalThis.CollieI18n?.t("mem.expandToLoad", { name: "" }) ?? "展开时读取正文…"}</div></details>`;
+        }
+        return `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/^dreams\//, "").replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`;
+      }).join("")}</div>` : ""}
       ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : ""}`;
+        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-done-lazy="1"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.CollieI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
   }
 
   function inboxHTML(ts) {

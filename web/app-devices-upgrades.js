@@ -40,7 +40,10 @@ collieApp.register(function* (shared) {
     }
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
     (0, shared.loadDevices)(restore);
-    shared.devTimer = setInterval(() => (0, shared.loadDevices)(), 5000);
+    shared.devTimer = setInterval(() => {
+      if (document.hidden) return; // background tabs stop polling until visible again
+      (0, shared.loadDevices)();
+    }, 5000);
   }
 
   async function newCode(kind) {
@@ -265,5 +268,12 @@ collieApp.register(function* (shared) {
     }
     throw new Error(globalThis.CollieI18n?.t("dev.fleetTimeout", { mins: FLEET_UP_WAIT_MS / 60000 }) ?? `${FLEET_UP_WAIT_MS / 60000} 分钟内没回到新版本，展开它的卡片看看`);
   }
+
+  // Returning to a backgrounded tab refreshes devices immediately instead of
+  // waiting for the next 5-second tick; the timer only lives on the devices view.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || shared.view !== "devices" || !shared.devTimer) return;
+    (0, shared.loadDevices)();
+  });
 
 });

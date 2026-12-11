@@ -286,7 +286,8 @@ func TestServiceWorkerStamp(t *testing.T) {
 	}
 	refs := regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*\s(?:src|href)\s*=\s*["'](/[^/"'?#][^"'?#]*)(?:[?#][^"']*)?["']`)
 	linked := []string{"/", "/rich-diagram.js", "/vendor/mermaid/mermaid.min.js",
-		"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES"}
+		"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
+		"/share-card.css", "/i18n-share-card.js", "/share-card.js"}
 	for _, p := range linked {
 		if !slices.Contains(shell, p) {
 			t.Errorf("offline shell is missing %s", p)

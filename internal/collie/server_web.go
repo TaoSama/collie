@@ -32,6 +32,9 @@ type webBuildCache struct {
 var deferredShellFiles = []string{
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.min.js",
 	"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
+	// Share-card export assets load on first use instead of blocking first paint;
+	// precaching them here keeps offline exports working.
+	"/share-card.css", "/i18n-share-card.js", "/share-card.js",
 }
 
 var (

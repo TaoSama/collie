@@ -483,6 +483,7 @@ collieApp.register(function* (shared) {
       } else if (f.classList.contains("mem-edit")) {
         const path = f.closest("[data-path]").dataset.path;
         await (0, shared.api)("/api/super/memory", { body: { path, text: f.text.value } });
+        shared.invalidateMemText?.(path);
         (0, shared.taskMemoryChanged)(path);
         (0, shared.goalsChanged)(path);
         shared.memEditing = false;

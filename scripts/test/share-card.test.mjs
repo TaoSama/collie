@@ -556,11 +556,29 @@ test("entry button renders only on Collie replies, avoids PWA share collisions, 
   assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)/);
   assert.match(css, /min-height:\s*44px/);
 
-  // Index includes assets (auto-picked by server_web.go shellFiles into sw.js SHELL)
+  // Share-card assets are lazy-loaded on first use, so they stay out of index.html.
   const indexHtml = readWeb("index.html");
-  assert.match(indexHtml, /<link rel="stylesheet" href="\/share-card\.css">/);
-  assert.match(indexHtml, /<script src="\/i18n-share-card\.js"><\/script>/);
-  assert.match(indexHtml, /<script src="\/share-card\.js"><\/script>/);
+  assert.doesNotMatch(indexHtml, /<link[^>]+href="\/share-card\.css"/);
+  assert.doesNotMatch(indexHtml, /<script[^>]+src="\/i18n-share-card\.js"/);
+  assert.doesNotMatch(indexHtml, /<script[^>]+src="\/share-card\.js"/);
+
+  // The click entry point awaits the lazy loader instead of touching a global directly.
+  const feedbackSrc = readWeb("app-file-feedback-message-actions.js");
+  assert.match(feedbackSrc, /function ensureShareCardLoaded\(\)/);
+  assert.match(feedbackSrc, /loadShareAsset\("link", "share-card\.css"\)/);
+  assert.match(feedbackSrc, /loadShareAsset\("script", "i18n-share-card\.js"\)/);
+  assert.match(feedbackSrc, /loadShareAsset\("script", "share-card\.js"\)/);
+  assert.match(feedbackSrc, /await ensureShareCardLoaded\(\)/);
+  // Relative names resolve against document.baseURI so sub-path demos work.
+  assert.match(feedbackSrc, /new URL\(name, document\.baseURI\)/);
+  // The lazy dictionary re-translates the DOM once its keys arrive.
+  assert.match(feedbackSrc, /CollieI18n\?\.applyDOM/);
+
+  // Lazy assets stay in the service-worker precache via the deferred shell list.
+  const serverWeb = readFileSync(path.join(ROOT, "internal/collie/server_web.go"), "utf8");
+  assert.match(serverWeb, /"\/share-card\.css"/);
+  assert.match(serverWeb, /"\/i18n-share-card\.js"/);
+  assert.match(serverWeb, /"\/share-card\.js"/);
 
   // Demo assets synced
   assert.equal(existsSync(path.join(ROOT, "docs/demo/share-card.css")), true);

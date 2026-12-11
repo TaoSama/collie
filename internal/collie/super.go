@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,12 +31,20 @@ type Super struct {
 	walCheckpointMu       sync.Mutex
 	lastWALPassive        time.Time
 	lastWALTruncate       time.Time
+	dbMaintMu             sync.Mutex
+	dbMaintRunning        atomic.Bool
+	dbMaintWG             sync.WaitGroup
+	lastDBMaint           time.Time
+	lastDBMaintLoaded     bool
+	shutdownDeadline      time.Time
 	searchBackfillOnce    sync.Once
 	searchBackfillDone    chan struct{}
 	searchStop            chan struct{}
 	searchStopOnce        sync.Once
 	searchHashes          map[string]string
 	searchHashesInit      bool
+	memMetaMu             sync.Mutex
+	memMeta               map[string]memMetaEntry
 	searchDeleteGen       uint64
 	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
 	st                    *State
@@ -243,6 +252,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
 	}
+	sp.loadLastDBMaint()
 	if sp.mainRead, err = loadMainChatRead(db); err != nil {
 		return nil, fmt.Errorf("load main chat read cursor: %w", err)
 	}
@@ -592,8 +602,20 @@ func (sp *Super) Run(ctx context.Context) {
 			if sp.kb != nil {
 				sp.kb.stop()
 			}
-			sp.flush()
-			if sp.db != nil {
+			// A single budget bounds the waits on this exit path. The flush and
+			// maintenance drain give up once it elapses; the final checkpoint is
+			// entered only while meaningful time remains (it cannot itself be
+			// cancelled mid-statement, but runs on an idle connection).
+			deadline := sp.armShutdownDeadline(sp.now())
+			if !sp.flushWithTimeout(time.Until(deadline)) {
+				log.Printf("shutdown flush exceeded budget; continuing without waiting")
+			}
+			if rem := time.Until(deadline); rem > 0 {
+				if !sp.waitDBMaintenanceWithTimeout(rem) {
+					log.Printf("db maintenance still running after %s shutdown wait; exiting without waiting", rem.Round(time.Millisecond))
+				}
+			}
+			if sp.db != nil && time.Until(deadline) > dbShutdownCheckpointFloor {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")
 			}
 			return
@@ -603,7 +625,9 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.sendNotifications()
 			sp.syncAPNSLiveActivity()
 		case <-walTick.C:
-			sp.maybeCheckpointWAL(sp.now())
+			now := sp.now()
+			sp.maybeCheckpointWAL(now)
+			sp.maybeRunScheduledDBMaintenance(now)
 		case <-activityPrune.C:
 			if err := sp.pruneActivityLogs(sp.now()); err != nil {
 				log.Printf("activity log retention: %v", err)

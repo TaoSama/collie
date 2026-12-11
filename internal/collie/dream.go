@@ -347,6 +347,9 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	// stale entries) in the same single-flight window, never as a second
 	// model-driven agent. It is inert while the experiment is off.
 	sp.runKBMaintenance()
+	if d != nil && d.reason == "nightly" {
+		sp.maybeRunNightlyDBMaintenance(sp.now())
+	}
 	sp.ensureRouter(ctx)
 }
 

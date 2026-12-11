@@ -266,8 +266,20 @@ collieApp.register(function* (shared) {
     const toggle = event.target.closest("[data-log-toggle]");
     if (toggle) {
       const id = toggle.dataset.logToggle;
-      if (activityLogState.open.has(id)) activityLogState.open.delete(id); else activityLogState.open.add(id);
+      const opening = !activityLogState.open.has(id);
+      if (opening) activityLogState.open.add(id); else activityLogState.open.delete(id);
       activityLogsDraw();
+      // An expanded row links to its session worker; if that worker is only a
+      // compact-index placeholder, fetch its full record so the link can resolve.
+      if (opening) {
+        const item = activityLogState.items.find((it) => it.id === id);
+        const worker = item?.session && shared.sup.workers.find((w) => w.name === item.session);
+        if (worker?.ended_index && typeof shared.hydrateWorker === "function") {
+          void shared.hydrateWorker(item.session)
+            .then(() => activityLogsDraw())
+            .catch((err) => { shared.toast?.(err.message, "attn"); });
+        }
+      }
       return;
     }
     if (event.target.closest("[data-log-clear]")) {

@@ -1,0 +1,197 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const readWeb = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function loadModule() {
+  const modules = [];
+  const shared = {
+    ROUTER: "collie",
+    KIND_LABEL: { claude: "claude" },
+    STATUS_LABEL: { blocked: "等待", idle: "空闲", done: "已完成" },
+    esc,
+    md: (s) => s,
+    ico: () => "",
+    cardTitle: (_, t) => t,
+    sepTime: () => "10:00",
+    wechatThreadName: (s) => s,
+    $: () => ({ addEventListener() {}, querySelector: () => null }),
+    $$: () => [],
+    prefs: { notify: () => false },
+    store: { get: (_, d) => d, set() {} },
+    state: { agents: [], shells: [] },
+    sup: { workers: [], entries: [], pending: [] },
+    hist: [],
+    workerHist: () => null,
+    liveWorkerPane: () => null,
+    workerStatus: (w) => w.status,
+    workerLabel: (w) => w.name,
+    autoData: {},
+    apiCalls: [],
+    api(path) { this.apiCalls.push(path); return Promise.resolve({}); },
+    toast() {},
+  };
+  const sandbox = {
+    console, Date, Set, Map, WeakMap, URLSearchParams,
+    CSS: { escape: (s) => s },
+    document: { hidden: false, hasFocus: () => true, addEventListener() {} },
+    window: {},
+    location: { origin: "http://127.0.0.1:7788", hash: "#/auto" },
+    navigator: {},
+    addEventListener() {},
+    setInterval: () => 0,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    collieApp: { register(gen) { modules.push(gen(shared)); } },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readWeb("app-memory-events-timers.js"), sandbox);
+  for (const m of modules) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(m.next().value));
+  for (const m of modules) m.next();
+  return shared;
+}
+
+test("summary-only memory files render slim lazy cards without bodies", () => {
+  const shared = loadModule();
+  const html = shared.memHTML({
+    dir: "/router",
+    done_count: 2,
+    dreams: [
+      { name: "2026-12-10-0200.md", text: "newest journal body", size: 10, mod: "2026-12-10T02:00:00Z" },
+      { name: "2026-12-09-0200.md", title: "前夜做梦", preview: "更早的日记", summary_only: true, size: 8, mod: "2026-12-09T02:00:00Z" },
+    ],
+    files: [
+      { name: "instructions.md", text: "# 长期指令\n保持简洁。", size: 20, mod: "2026-12-10T00:00:00Z" },
+      { name: "notes/meeting.md", title: "会议笔记", preview: "第一条实质性内容", summary_only: true, size: 50, mod: "2026-12-09T08:00:00Z" },
+    ],
+  });
+
+  const lazyCard = html.match(/<details[^>]*data-path="notes\/meeting\.md"[^>]*>[\s\S]*?<\/details>/)?.[0] || "";
+  assert.match(lazyCard, /data-lazy="1"/);
+  assert.match(lazyCard, /mem-lazy/);
+  assert.match(lazyCard, /第一条实质性内容/);
+  assert.doesNotMatch(lazyCard, /mem-tools/, "lazy cards must not render edit tools before the body loads");
+  assert.doesNotMatch(lazyCard, /<textarea/);
+
+  // Up-front files keep their full-body card.
+  const fullCard = html.match(/<details[^>]*data-path="instructions\.md"[^>]*>[\s\S]*?<\/details>/)?.[0] || "";
+  assert.match(fullCard, /保持简洁/);
+  assert.match(fullCard, /mem-tools/);
+
+  // Older summary-only dreams get a lazy card keyed by the dreams/ path.
+  const lazyDream = html.match(/<details[^>]*data-path="dreams\/2026-12-09-0200\.md"[^>]*>[\s\S]*?<\/details>/)?.[0] || "";
+  assert.match(lazyDream, /data-lazy="1"/);
+  assert.match(lazyDream, /更早的日记/);
+
+  // The newest dream keeps its inline body.
+  assert.match(html, /newest journal body/);
+
+  // Done count renders a lazy section because no done files were sent.
+  const doneBox = html.match(/<details[^>]*data-done-lazy="1"[\s\S]*?<\/details>/)?.[0] || "";
+  assert.match(doneBox, /2/);
+});
+
+test("the lazy loader wires the single-file and full-listing endpoints", () => {
+  const shared = loadModule();
+  const html = shared.memHTML({
+    dir: "/router",
+    done_count: 1,
+    dreams: [],
+    files: [{ name: "notes/meeting.md", title: "t", preview: "p", summary_only: true, size: 5, mod: "2026-12-09T08:00:00Z" }],
+  });
+  assert.match(html, /mem-lazy/);
+
+  const src = readWeb("app-memory-events-timers.js");
+  assert.match(src, /\/api\/super\/memory\?file=" \+ encodeURIComponent\(path\)/);
+  assert.match(src, /\/api\/super\/memory\?full=1/);
+  assert.match(src, /memInflight/, "loader must dedupe concurrent fetches");
+  assert.match(src, /memFullTexts/, "fetched bodies must be cached across polling redraws");
+  assert.match(src, /addEventListener\("toggle"/, "lazy expansion must listen to toggle events");
+});
+
+test("cached bodies are version-gated and invalidated on save/delete", () => {
+  const shared = loadModule();
+  const src = readWeb("app-memory-events-timers.js");
+  // Cache entries carry a mod+size version and hydration checks it.
+  assert.match(src, /memVersion/);
+  assert.match(src, /cached\.version !== memVersion/);
+  // Explicit invalidation API exists and is exported.
+  assert.equal(typeof shared.invalidateMemText, "function");
+  // Save/delete call sites invalidate the affected path.
+  assert.match(readWeb("app-automation-settings.js"), /invalidateMemText\?\.\(path\)/);
+  assert.match(readWeb("app-inbox-search-settings.js"), /invalidateMemText\?\.\(path\)/);
+});
+
+test("done files are deduplicated across listing and the lazy full load", () => {
+  const shared = loadModule();
+  // Same name present in both the summary listing and the done group.
+  const html = shared.memHTML({
+    dir: "/router",
+    done_count: 1,
+    dreams: [],
+    files: [
+      { name: "tasks/done/archived.md", text: "body", size: 10, mod: "2026-12-09T00:00:00Z" },
+    ],
+  });
+  const matches = html.match(/data-path="tasks\/done\/archived\.md"/g) || [];
+  assert.equal(matches.length, 1, "done card must render once even if both sources contain it");
+  // Source-level dedupe logic is present.
+  assert.match(readWeb("app-memory-events-timers.js"), /seenNames/);
+});
+
+test("done search hits route through the lazy full-load entry point", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // openMemHit must invoke ensureMemPath for tasks/done targets missing a card.
+  assert.match(src, /if \(!target && path\.startsWith\("tasks\/done\/"\)\)/);
+  assert.match(src, /await ensureMemPath\(path\)/);
+  // The done loader is single-flight.
+  assert.match(src, /memDoneInflight/);
+});
+
+test("the done group re-arms and reloads when the summary done_count changes", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // A signature (done_count at last full load) and generation are tracked.
+  assert.match(src, /let memDoneSig = null/);
+  assert.match(src, /let memDoneGen = 0/);
+  // Re-arm compares the latest summary count against the reconciled signature
+  // and resets the latch, generation and in-flight slot when they diverge.
+  assert.match(src, /const rearmDoneIfChanged = \(r\) => \{/);
+  assert.match(src, /r\.done_count === memDoneSig/);
+  // The four-field reset is shared by re-arm, save/delete and full invalidation.
+  assert.match(src, /function resetDoneLatch\(\) \{/);
+  assert.match(src, /memDoneLoaded = false;\s*memDoneSig = null;\s*memDoneGen\+\+;\s*memDoneInflight = null;/);
+  assert.match(src, /rearmDoneIfChanged[\s\S]*?resetDoneLatch\(\)/);
+  // redrawMemBody re-fetches an expanded done group after a re-arm instead of
+  // leaving it frozen on the first full=1 snapshot.
+  assert.match(src, /const doneWasOpen = !!body\.querySelector\("details\.mem-done"\)\?\.open/);
+  assert.match(src, /if \(doneWasOpen && !memDoneLoaded && r\.done_count\) void ensureDoneFiles\(\)/);
+  // A successful load records the signature so the next identical summary
+  // does not reload.
+  assert.match(src, /memDoneSig = full\.done_count \?\? currentCount/);
+});
+
+test("a stale in-flight done load is discarded by generation, and failures do not reject", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // Each load takes a generation; responses that lost the race bail out before
+  // touching shared state or the done file list.
+  assert.match(src, /const gen = \+\+memDoneGen/);
+  assert.match(src, /if \(gen !== memDoneGen\) return; \/\/ superseded; a newer load owns the state/);
+  assert.match(src, /if \(gen === memDoneGen\) memDoneInflight = null/);
+  // The async loader no longer rethrows: fire-and-forget callers must not get
+  // an unhandled rejection after the error has already been toasted.
+  assert.doesNotMatch(src, /throw err;/);
+});
+
+test("cache pruning keeps dream and done bodies that live outside r.files", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // The live set fed to pruneMemTextCache must cover all three sources; a
+  // listing built only from r.files would evict every dreams/* and done body
+  // on each redraw, making expanded journals collapse back to lazy cards.
+  assert.match(src, /\.\.\.\(r\.dreams \|\| \[\]\)\.map\(\(d\) => \(\{ name: memDreamKey\(d\.name\), mod: d\.mod, size: d\.size \}\)\)/);
+  assert.match(src, /\.\.\.memDoneFiles/);
+  // A missing listing entry (no mod) must reuse the cached body, not force a refetch.
+  assert.match(src, /const wanted = versionInfo\?\.mod \? memVersion\(versionInfo\) : ""/);
+});

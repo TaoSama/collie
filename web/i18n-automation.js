@@ -167,6 +167,11 @@
     "mem.dreamLogs": ["做梦日记", "Dream journal"],
     "mem.doneTitle": ["已完成", "Completed"],
     "mem.doneNote": ["{n} 件 · 做完或放弃的任务，不再先读", "{n} · finished or dropped tasks, no longer preloaded"],
+    "mem.expandToLoad": ["展开时读取正文…", "Expand to load the full text…"],
+    "mem.expandToLoadDone": ["展开时读取已完成任务…", "Expand to load completed tasks…"],
+    "mem.loadingBody": ["正在读取正文…", "Loading full text…"],
+    "mem.loadingDone": ["正在读取已完成任务…", "Loading completed tasks…"],
+    "mem.loadBodyFail": ["正文读取失败，再点一次重试", "Failed to load, expand again to retry"],
 
     // Events & Threads
     "evt.intro": ["你的消息、外部事件、扩展会话里唤起的请求、定时器，以及派出的 agent 完成或卡住，都会进这里。先按来源策略过滤；订阅了线程的 agent 直接收到，其余交给 Collie 判断。对方正忙时事件会先攒着，空闲后一次送过去。", "Your messages, webhooks, extension requests, timers, and worker updates all arrive here. Filtered by source policy first; subscribed agents receive their threads directly, and the rest go to Collie. Events queue while an agent is busy."],

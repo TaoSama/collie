@@ -334,7 +334,7 @@ func TestSnapshotWorkersLockedNameTieBreaker(t *testing.T) {
 		"worker-m": {Name: "worker-m", CreatedAt: same, Status: "working"},
 		"worker-n": {Name: "worker-n", CreatedAt: same.Add(time.Second), Status: "working"},
 	}}}
-	got := sp.snapshotWorkersLocked(same.Add(time.Minute))
+	got := sp.snapshotWorkersLocked(same.Add(time.Minute), false)
 	want := []string{"worker-n", "worker-a", "worker-m", "worker-z"}
 	if len(got) != len(want) {
 		t.Fatalf("len = %d, want %d", len(got), len(want))
