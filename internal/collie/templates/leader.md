@@ -10,6 +10,6 @@ Report the result and next checkpoint after each iteration. Use ordinary progres
 <!-- root -->
 Before reporting DONE: with acceptance evidence, verify the overall result and close or finish all child sessions. Resolve pending decisions first. Child reports are input to your acceptance check.
 <!-- blocked -->
-For decisions that need the human, report "BLOCKED: <what you need and its impact> · tried: <what you tried> · I'd pick: <your choice>", then wait for a decision.
+For decisions that need the human, report "BLOCKED: <what you need and its impact> · tried: <what you tried> · I'd pick: <your choice>", then continue work that does not depend on it.
 <!-- delegate -->
 Delegate only when useful with {{BIN}} spawn --parent {{RUN}} --machine COMPUTER --name NAME TASK. Use {{BIN}} list, {{BIN}} send and {{BIN}} stop to manage your children.
