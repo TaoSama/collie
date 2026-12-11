@@ -29,6 +29,7 @@ function loadModule() {
     liveWorkerPane: () => null,
     workerStatus: (w) => w.status,
     workerLabel: (w) => w.name,
+    shownAutoTab: () => "memory",
     autoData: {},
     apiCalls: [],
     api(path) { this.apiCalls.push(path); return Promise.resolve({}); },
@@ -168,15 +169,21 @@ test("done search hits route through the lazy full-load entry point", () => {
   assert.match(src, /memDoneInflight/);
 });
 
-test("the done group re-arms and reloads when the summary done_count changes", () => {
+test("the done group re-arms and reloads when the summary done signature changes", () => {
   const src = readWeb("app-memory-events-timers.js");
-  // A signature (done_count at last full load) and generation are tracked.
+  // A signature (hub digest, or count for older hubs) and generation are tracked.
   assert.match(src, /let memDoneSig = null/);
   assert.match(src, /let memDoneGen = 0/);
-  // Re-arm compares the latest summary count against the reconciled signature
+  // The signature prefers the hub's name+size+mtime digest and falls back to
+  // the done_count shape when the digest is absent.
+  assert.match(src, /const doneSigOf = \(r\) => \{/);
+  assert.match(src, /if \(r\.done_sig != null && r\.done_sig !== ""\) return r\.done_sig/);
+  assert.match(src, /return r\.done_count == null \? "" : "count:" \+ r\.done_count/);
+  // Re-arm compares the latest summary signature against the reconciled one
   // and resets the latch, generation and in-flight slot when they diverge.
   assert.match(src, /const rearmDoneIfChanged = \(r\) => \{/);
-  assert.match(src, /r\.done_count === memDoneSig/);
+  assert.match(src, /const want = doneSigOf\(r\)/);
+  assert.match(src, /if \(!want \|\| want === memDoneSig\) return false/);
   // The four-field reset is shared by re-arm, save/delete and full invalidation.
   assert.match(src, /function resetDoneLatch\(\) \{/);
   assert.match(src, /memDoneLoaded = false;\s*memDoneSig = null;\s*memDoneGen\+\+;\s*memDoneInflight = null;/);
@@ -185,9 +192,92 @@ test("the done group re-arms and reloads when the summary done_count changes", (
   // leaving it frozen on the first full=1 snapshot.
   assert.match(src, /const doneWasOpen = !!body\.querySelector\("details\.mem-done"\)\?\.open/);
   assert.match(src, /if \(doneWasOpen && !memDoneLoaded && r\.done_count\) void ensureDoneFiles\(\)/);
-  // A successful load records the signature so the next identical summary
-  // does not reload.
-  assert.match(src, /memDoneSig = full\.done_count \?\? currentCount/);
+  // A successful load records the same signature shape the summary poll uses.
+  assert.match(src, /memDoneSig = doneSigOf\(full\);/);
+  assert.doesNotMatch(src, /doneSigOf\(full\) \|\|/, "doneSigOf already falls back to the count shape");
+});
+
+test("a same-count swap visible only through done_sig re-arms the done group", async () => {
+  const shared = loadModule();
+  const fullCalls = [];
+  // Both full=1 responses carry the same count (1) but a different digest,
+  // mirroring one task being removed while another is archived.
+  shared.api = (path) => {
+    fullCalls.push(path);
+    if (fullCalls.length === 1) {
+      return Promise.resolve({
+        done_count: 1, done_sig: "digest-a",
+        files: [{ name: "tasks/done/old.md", text: "old body", mod: "2026-12-11T01:00:00Z", size: 8 }],
+        dreams: [],
+      });
+    }
+    return Promise.resolve({
+      done_count: 1, done_sig: "digest-b",
+      files: [{ name: "tasks/done/replacement.md", text: "new body", mod: "2026-12-11T03:00:00Z", size: 9 }],
+      dreams: [],
+    });
+  };
+  const body = { innerHTML: "", _memSig: "", addEventListener() {}, querySelector: () => ({ open: true }) };
+  shared.$ = () => body;
+
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1);
+
+  // Same count, different digest: the swap must re-arm and trigger a refetch.
+  const swapped = { dir: "/router", done_count: 1, done_sig: "digest-b", files: [], dreams: [] };
+  assert.equal(shared.rearmDoneGroup(swapped), true, "same-count digest change re-arms the latch");
+  shared.autoData.memory = swapped;
+  await shared.reloadOpenDoneGroup(swapped);
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 2, "the swap refetches full=1");
+  assert.match(shared.memHTML(shared.autoData.memory), /tasks\/done\/replacement\.md/);
+
+  // An identical digest, count unchanged, must not re-arm or refetch.
+  assert.equal(shared.rearmDoneGroup({ done_count: 1, done_sig: "digest-b" }), false);
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 2);
+});
+
+test("a late full=1 response cannot overwrite another auto tab the user opened", async () => {
+  const shared = loadModule();
+  let resolveFull;
+  shared.api = (path) => {
+    if (path.includes("full=1")) {
+      return new Promise((resolve) => { resolveFull = resolve; });
+    }
+    return Promise.resolve({});
+  };
+  const timersMarkup = "<div>New Timer</div>";
+  const body = {
+    innerHTML: timersMarkup,
+    _memSig: "",
+    addEventListener() {},
+    querySelector: () => ({ open: true }), // the done group stays expanded
+  };
+  shared.$ = () => body;
+
+  // The memory tab starts a full=1 load for the expanded done group.
+  shared.autoData.memory = { dir: "/router", done_count: 1, done_sig: "digest-a", files: [], dreams: [] };
+  const pending = shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(shared.shownAutoTab(), "memory");
+
+  // The user switches to timers while the response is still in flight.
+  shared.shownAutoTab = () => "timers";
+  resolveFull({
+    done_count: 2, done_sig: "digest-b",
+    files: [
+      { name: "tasks/done/old.md", text: "old", mod: "2026-12-11T01:00:00Z", size: 8 },
+      { name: "tasks/done/new.md", text: "new", mod: "2026-12-11T02:00:00Z", size: 9 },
+    ],
+    dreams: [],
+  });
+  await pending;
+
+  // The late response must not touch #auto-body while timers owns it.
+  assert.equal(body.innerHTML, timersMarkup, "late memory response does not overwrite the timers tab");
+  // The fresh data is still reconciled, so returning to memory renders it.
+  assert.equal(shared.autoData.memory.done_sig, "digest-b");
+  shared.shownAutoTab = () => "memory";
+  assert.match(shared.memHTML(shared.autoData.memory), /tasks\/done\/new\.md/);
 });
 
 test("a stale in-flight done load is discarded by generation, and failures do not reject", () => {
@@ -276,4 +366,11 @@ test("drawAuto wires the done re-arm/reload hooks into the real poll render path
   // The production memory branch must invoke both hooks around memHTML.
   assert.match(views, /shared\.rearmDoneGroup\)\?\.\(r\)/);
   assert.match(views, /shared\.reloadOpenDoneGroup\)\?\.\(r\)/);
+});
+
+test("redrawMemBody refuses to write while another auto tab owns #auto-body", () => {
+  const src = readWeb("app-memory-events-timers.js");
+  // A late full=1 response resolves outside any request ordering guarantee, so
+  // the DOM write must be gated on the memory tab still being shown.
+  assert.match(src, /if \(\(0, shared\.shownAutoTab\)\(\) !== "memory"\) return;/);
 });

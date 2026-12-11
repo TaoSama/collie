@@ -521,4 +521,17 @@ test("block export shareCard keys are in the preloaded chat dictionary without t
   }
   assert.equal(I.t("shareCard.blockExport"), "Image");
   assert.equal(I.t("shareCard.codeModalTitle"), "Export code image");
+  // The always-visible message action and its failure copy must translate even
+  // before the lazy share-card dictionary loads (or when that load fails).
+  assert.equal(I.has("shareCard.btnTitle"), true);
+  assert.equal(I.t("shareCard.btnTitle"), "Export image");
+  assert.equal(I.has("shareCard.loadFail"), true);
+  assert.doesNotMatch(I.t("shareCard.loadFail"), /^shareCard\./);
+  // The preloaded keys live in one dictionary: the lazy file must not keep a
+  // second definition that could drift out of sync.
+  const lazyDict = fs.readFileSync(path.join(WEB_DIR, "i18n-share-card.js"), "utf8");
+  for (const key of ["shareCard.btnTitle", "shareCard.loadFail", "shareCard.blockExport",
+    "shareCard.codeModalTitle", "shareCard.diagramModalTitle", "shareCard.tableModalTitle"]) {
+    assert.doesNotMatch(lazyDict, new RegExp(`"${key.replace(/\./g, "\\.")}"`), `${key} must be defined only in the preloaded dictionary`);
+  }
 });

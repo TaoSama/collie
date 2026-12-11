@@ -469,6 +469,10 @@
     "leader.backToList": ["返回任务列表", "Back to tasks"],
     // Preloaded so the block-level export buttons rendered eagerly in chat
     // markdown show real copy before the lazy share-card dictionary loads.
+    // btnTitle backs the always-visible message action and loadFail must still
+    // translate when the lazy dictionary itself fails to load.
+    "shareCard.btnTitle": ["生成分享图", "Export image"],
+    "shareCard.loadFail": ["分享组件加载失败，请重试", "Export failed to load, please retry"],
     "shareCard.blockExport": ["出图", "Image"],
     "shareCard.diagramModalTitle": ["导出图表为图片", "Export diagram image"],
     "shareCard.tableModalTitle": ["导出表格为图片", "Export table image"],
