@@ -146,6 +146,9 @@ func (sp *Super) pruneTerminalTriggers(now time.Time, opts dbMaintenanceOpts) ([
 		if delErr != nil {
 			return deleted, delErr
 		}
+		if sp.pruneBatchHook != nil {
+			sp.pruneBatchHook()
+		}
 		deleted = append(deleted, ids...)
 		if len(ids) < opts.BatchSize {
 			return deleted, nil
@@ -197,6 +200,9 @@ func (sp *Super) pruneStaleTimers(now time.Time, opts dbMaintenanceOpts) ([]stri
 		sp.mu.Unlock()
 		if delErr != nil {
 			return deleted, delErr
+		}
+		if sp.pruneBatchHook != nil {
+			sp.pruneBatchHook()
 		}
 		deleted = append(deleted, staleIDs...)
 	}
