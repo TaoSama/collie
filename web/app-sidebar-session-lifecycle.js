@@ -28,7 +28,7 @@ collieApp.register(function* (shared) {
   if (!(sideView === "all" || sideView === "status" || sideView.startsWith("m:"))) sideView = "all";
   if (!shared.SIDE_KINDS.some(([k]) => k === sideKind)) sideKind = "";
   // Folds of groupings that are gone are dropped.
-  const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k) && k !== "status:done" && k !== "status:idle"));
+  const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p|lark):/.test(k) && k !== "status:done" && k !== "status:idle"));
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
@@ -238,6 +238,172 @@ collieApp.register(function* (shared) {
   }
   const sessionGroupTitle = (g, count, icon = g.project ? shared.FOLDER_SVG : "", chevron = "") =>
     `<h2>${icon}<span class="gname">${(0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${g.countHTML ? g.countHTML : count ? `<span class="count">${(0, shared.esc)(count)}</span>` : ""}${chevron}</h2>`;
+
+  // A Feishu worker whose pane was reclaimed still sits in the 2-minute fade
+  // window: build a quiet ended row from the summary so the folder can show it
+  // without any live agent data.
+  // One presentation for every ended Feishu row, whether its pane still renders
+  // or was reclaimed: the capped task title as the name and the source
+  // conversation plus done/fading state as the subtitle.
+  function larkEndedPresentation(w, baseGlyph, { withFade = true } = {}) {
+    const failed = w.status === "failed" || w.status === "error";
+    const stateText = failed
+      ? (globalThis.CollieI18n?.t("side.lark.failed") ?? "已失败")
+      : (globalThis.CollieI18n?.t("side.lark.done") ?? "已完成");
+    const fade = globalThis.CollieI18n?.t("side.lark.fading") ?? "即将自动移出";
+    const title = w.title || w.name;
+    const sub = [w.conv_name, stateText, (0, shared.ago)(w.ended_at), withFade ? fade : ""]
+      .filter(Boolean).join(" · ");
+    return {
+      name: title,
+      sub,
+      glyph: baseGlyph || (0, shared.sessionGlyph)(w.kind, "cli"),
+      dot: `<span class="dot ${failed ? "error" : "done"}"></span>`,
+      ended: true,
+    };
+  }
+  // A Feishu worker whose pane was reclaimed still sits in the 2-minute fade
+  // window: build a quiet ended row from the summary so the folder can show it
+  // without any live agent data.
+  function endedLarkRow(w) {
+    const id = "larkw:" + w.name;
+    const ext = shared.ext.find((e) => e.session === w.session);
+    const href = ext ? "#/x/" + encodeURIComponent(ext.id) : "";
+    const presentation = larkEndedPresentation(w);
+    const attrs = ` data-row="${(0, shared.esc)(id)}"`;
+    const row = { id, src: "lark-ended", presentation, href, attrs, active: false,
+      bucket: "recent", kind: (0, shared.shortKind)(w.kind), rank: ENDED_RANK,
+      t: Date.parse(w.ended_at) || 0, machine: w.machine || "", name: presentation.name,
+      status: w.status, live: false, pinned: false, session: w.session || "", ended: true };
+    row.html = (0, shared.sideSessionHTML)(presentation, { id, key: "", archived: false, canPin: false, active: false, href, attrs });
+    // With no surviving external session there is nowhere to navigate: the row
+    // renders as a <button type="button">. Drop it from the tab order and mark
+    // it non-interactive rather than leaving a focusable control that does nothing.
+    if (!href) {
+      row.html = row.html.replace('type="button"', 'type="button" tabindex="-1" aria-disabled="true"');
+    }
+    return row;
+  }
+  // Recover a Feishu worker's persisted pin after its pane is gone. The hub mark
+  // is keyed by machine/kind/session, which the worker summary still carries, so
+  // the pin survives pane reclamation even though no live pane row remains.
+  function isWorkerPinned(w) {
+    if (!w || !w.session) return false;
+    const key = markKey(w.machine, w.kind, w.session);
+    return !!key && !!marks[key]?.pinned;
+  }
+  // Archive wins over the recovered pin: a worker the human archived must not
+  // be resurrected into 置顶 by the synthetic row, even if its pin is still set.
+  function isWorkerArchived(w) {
+    if (!w || !w.session) return false;
+    const key = markKey(w.machine, w.kind, w.session);
+    if (!key) return false;
+    return isCollieArchived({ kind: (0, shared.shortKind)(w.kind), mark: marks[key] });
+  }
+  // A pinned Feishu worker whose pane was reclaimed is rendered back into the
+  // 置顶 group (never the fade folder), carrying its real mark key so the
+  // existing pin/unpin and navigation actions keep working.
+  function pinnedLarkRow(w) {
+    const id = "larkw:" + w.name;
+    const key = markKey(w.machine, w.kind, w.session);
+    const ext = shared.ext.find((e) => e.session === w.session);
+    const href = ext ? "#/x/" + encodeURIComponent(ext.id) : "";
+    const presentation = w.ended
+      ? larkEndedPresentation(w, undefined, { withFade: false })
+      : {
+          name: w.title || w.name,
+          sub: [w.conv_name, extStateLabel(w.status)].filter(Boolean).join(" · "),
+          glyph: (0, shared.sessionGlyph)(w.kind, "cli"),
+          dot: "", ended: false,
+        };
+    const attrs = ` data-row="${(0, shared.esc)(id)}"`;
+    const mark = marks[key] || {};
+    const archived = isCollieArchived({ kind: (0, shared.shortKind)(w.kind), mark });
+    const row = { id, src: "lark-pinned", presentation, href, attrs, active: false,
+      bucket: "pinned", kind: (0, shared.shortKind)(w.kind),
+      rank: w.ended ? ENDED_RANK : (RANK[w.status] ?? 3),
+      t: Date.parse(w.ended_at) || 0, machine: w.machine || "", name: presentation.name,
+      status: w.status, live: !w.ended, pinned: true, key, mark,
+      session: w.session || "", ended: !!w.ended };
+    row.html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned: true, archived, canPin: true, active: false, href, attrs });
+    if (!href) {
+      row.html = row.html.replace('type="button"', 'type="button" tabindex="-1" aria-disabled="true"');
+    }
+    return row;
+  }
+  // Rewrite a live Feishu pane row's subtitle to "source conversation · state"
+  // so the folder reads by conversation instead of machine/working directory.
+  function larkLiveRow(row, worker) {
+    if (!row.presentation) return row;
+    // Inline mark-as-read only exists where the sidebar branch supplies
+    // isRowUnread; standalone it is undefined and the option is simply omitted.
+    const unread = shared.isRowUnread ? (0, shared.isRowUnread)(row) : undefined;
+    if (worker.ended) {
+      // Same ended presentation as a reclaimed-pane row, but keep this pane's
+      // real glyph, navigation target and inline mark-as-read action.
+      const presentation = larkEndedPresentation(worker, row.presentation.glyph);
+      const endedRow = { ...row, presentation, ended: true, status: worker.status, name: presentation.name };
+      endedRow.html = (0, shared.sideSessionHTML)(presentation, {
+        id: row.id, key: row.key || "", pinned: !!row.pinned, archived: !!row.archived,
+        active: !!row.active, href: row.href, attrs: row.attrs, unread,
+      });
+      return endedRow;
+    }
+    if (!worker.conv_name) return row;
+    const presentation = { ...row.presentation, sub: [worker.conv_name, extStateLabel(worker.status)].filter(Boolean).join(" · ") };
+    return { ...row, presentation, html: (0, shared.sideSessionHTML)(presentation, {
+      id: row.id, key: row.key || "", pinned: !!row.pinned, archived: !!row.archived,
+      active: !!row.active, href: row.href, attrs: row.attrs, unread,
+    }) };
+  }
+  // The virtual folder collecting Feishu message tasks, placed under 需要你.
+  // liveRows are already rendered (the caller reuses the same objects for the
+  // batch mark-as-read scope); endedRows are the short-lived fade rows.
+  function larkTaskGroup(liveRows, endedRows, query) {
+    // Deterministic order instead of trusting the herdr listing: active rows
+    // first by status rank, then most recently active; ended rows (rank ENDED)
+    // naturally sink to the bottom, newest fade row first among them. Stable.
+    const rows = [...liveRows, ...endedRows]
+      .sort((x, y) => (x.rank ?? ENDED_RANK) - (y.rank ?? ENDED_RANK) || (y.t || 0) - (x.t || 0));
+    if (!rows.length) return null;
+    const down = larkConnectionDown();
+    const logo = larkFolderLogoHTML();
+    const conn = down
+      ? `<span class="lark-conn-label">${(0, shared.esc)(globalThis.CollieI18n?.t("side.lark.reconnecting") ?? "正在重连")}</span><span class="dot lark-conn-down" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.lark.reconnectTip") ?? "飞书实时连接中断，正在重连；重放消息按 ID 去重，不会重复派单")}"></span>`
+      : "";
+    const fk = shared.LARK_TASK_FOLD_KEY;
+    // While searching, a folder with a match is forced open and the stored fold
+    // is ignored, matching project folder behavior.
+    const folded = query ? false : (fk in sideFold ? sideFold[fk] : false);
+    const title = globalThis.CollieI18n?.t("side.lark.folder") ?? "飞书消息任务";
+    return {
+      key: "lark-tasks", lark: true, label: title, rows, folded,
+      html: `<details class="group proj lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
+        <summary><h2>${logo}<span class="gname">${(0, shared.esc)(title)}</span>${conn}<span class="count">${rows.length}</span></h2></summary>
+        <ul class="list">${rows.map((r) => r.html).join("")}</ul>
+      </details>`,
+    };
+  }
+  // Only a real channel fault (error: sync disconnected, process failed or
+  // dial error) shows the reconnect indicator. "pending" is a connector still
+  // starting and "login" means the user must sign in again; neither is an
+  // in-progress reconnect, so they must not raise the amber label. A disabled
+  // (off) extension is an intentional state, not an outage either.
+  function larkConnectionDown() {
+    const links = shared.sup?.ext_links || {};
+    return Object.entries(links).some(([id, state]) =>
+      (0, shared.larkConvExt)(id) && state === "error");
+  }
+  // The connector logo is served straight by the hub (and from ext-icons/ in
+  // the static demo), so the folder can render it before the lazily-loaded
+  // 接入 data has taught collieExt its icon cache.
+  function larkFolderLogoHTML() {
+    const cached = window.collieExt?.logo?.("larkx");
+    if (cached) return cached;
+    const src = window.__collieDemo ? "ext-icons/larkx.png" : "/api/ext/larkx/icon";
+    return `<img class="src-logo" src="${(0, shared.esc)(src)}" alt="">`;
+  }
+
   const sideHere = (r) => shared.view === "ext" ? r.id === shared.extCur : shared.view === "pane" && r.id === shared.current;
   // Opening a session marked unread reads it, once per opening: marking the
   // open one unread keeps it so.
@@ -356,8 +522,35 @@ collieApp.register(function* (shared) {
       }
       rows = rows.filter((r) => hitProjects.has((0, shared.rowProjectKey)(r)) || (0, shared.rowMatchesQuery)(r));
     }
-    // The scope batch mark-as-read acts on: rows left after every active filter.
-    visibleRows = rows;
+    // Feishu message tasks form a virtual folder that is not owned by any
+    // project, so its rows are partitioned before the project archive and
+    // search filters and are exempt from both. They still obey machine/kind.
+    const larkScopedRows = all.filter((r) => (inView(r) || isAttn(r))
+      && (!sideKind || kindOf(r) === sideKind || isAttn(r)));
+    const larkPartition = (0, shared.partitionLarkTaskRows)(shared.sup.workers, larkScopedRows, Date.now(), isAttn, isWorkerPinned);
+    const larkTerms = (0, shared.queryTerms)();
+    const renderedLarkLive = larkPartition.live
+      .filter(({ row, worker }) => (0, shared.larkMatchesTerms)(worker, row, larkTerms))
+      .map(({ row, worker }) => larkLiveRow(row, worker));
+    const obeysMachineKind = (w) => (on === null || w.machine === on)
+      && (!sideKind || (0, shared.shortKind)(w.kind) === sideKind);
+    const larkEndedRows = larkPartition.ended
+      .filter(obeysMachineKind)
+      .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
+      .map(endedLarkRow);
+    // Reclaimed but persistently pinned workers go back to 置顶, not the folder.
+    // Archive takes precedence (no resurrection), and they obey the active
+    // search just like every other row, so a no-match query hides them too.
+    const pinnedOrphanRows = larkPartition.pinnedOrphans
+      .filter((w) => !isWorkerArchived(w))
+      .filter(obeysMachineKind)
+      .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
+      .map(pinnedLarkRow);
+    const regularRows = rows.filter((r) => !larkPartition.movedIds.has(r.id)).concat(pinnedOrphanRows);
+    const larkGroup = larkTaskGroup(renderedLarkLive, larkEndedRows, query);
+    // The batch mark-as-read scope is exactly what is on screen after every
+    // filter, including the Feishu folder rows and reclaimed pinned rows.
+    visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedRows];
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
     const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, (0, shared.machineName)(id), online(id)]) : [])];
@@ -374,6 +567,7 @@ collieApp.register(function* (shared) {
     const projectGroupHTML = (g) => (0, shared.renderProjectGroup)(g, projectCtx);
     const archivedSectionHTML = () => (0, shared.renderArchivedSection)({ all, query, sideFold });
     const groupHTML = (g) => {
+      if (g.lark) return g.html;
       if (g.project) return projectGroupHTML(g);
       const mergedStatus = sideView === "status" && g.key === "going";
       const open = g.rows.filter((r) => r.rank < ENDED_RANK), ended = g.rows.filter((r) => r.rank >= ENDED_RANK);
@@ -426,8 +620,13 @@ collieApp.register(function* (shared) {
       </details>`;
     };
     // 进行中 is always there when nothing runs, to say how to start one.
-    const groups = sideGroups(rows).filter((g) => g.rows.length || (g.key === "going" && !sideKind
-      && !rows.some((r) => ["done", "going", "idle"].includes(sideView === "status" ? (0, shared.statusBucket)(r) : r.bucket))));
+    const groups = sideGroups(regularRows).filter((g) => g.rows.length || (g.key === "going" && !sideKind
+      && !regularRows.some((r) => ["done", "going", "idle"].includes(sideView === "status" ? (0, shared.statusBucket)(r) : r.bucket))));
+    // The Feishu task folder sits directly below 需要你 in both views.
+    if (larkGroup) {
+      const attnAt = groups.findIndex((g) => g.key === "attn");
+      groups.splice(attnAt < 0 ? 0 : attnAt + 1, 0, larkGroup);
+    }
     if (sideView === "status" && sideKind !== "term" && typeof shared.lifecycle !== "undefined") {
       const hotKeys = new Set(all.filter((r) => r.live).map((r) => r.key));
       for (const [key, label] of STATUS_GROUPS) {
@@ -445,7 +644,7 @@ collieApp.register(function* (shared) {
         groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label: groupLabel(key, label), rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
       }
     }
-    const groupsHTML = labelLeaderSessions(groups, rows, sideView).map(groupHTML).join("");
+    const groupsHTML = labelLeaderSessions(groups, regularRows, sideView).map(groupHTML).join("");
     const sectionHTML = archivedSectionHTML();
     const emptyText = query
       ? tSide("side.searchEmpty", `未找到匹配「${query}」的项目或会话。`, { q: query })

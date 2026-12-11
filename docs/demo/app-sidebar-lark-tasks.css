@@ -1,0 +1,54 @@
+/* Virtual sidebar folder collecting Feishu-message-task sessions. It carries
+   the .proj class so its header inherits the approved project-group tokens
+   (--fs-proj / --fw-medium / --t-proj, no uppercase); these rules only adjust
+   the connector-specific bits. */
+
+.lark-task-fold > summary h2 { align-items: center; gap: 6px; text-transform: none; }
+
+/* The connector logo replaces the plain folder glyph; keep it on the quiet
+   icon scale and let it sit on the shared logo backdrop. */
+.lark-task-fold .src-logo {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  align-self: center;
+}
+
+/* Reconnect state: amber means "recovering", not an error. It only appears
+   while the real-time Feishu channel is down, never for a disabled extension.
+   min-width:0 lets the label shrink/ellipsize instead of overflowing a narrow
+   sidebar (e.g. a 320px English "Reconnecting"). */
+.lark-task-fold .lark-conn-label {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  color: var(--attn);
+}
+.lark-task-fold .dot.lark-conn-down {
+  flex: none;
+  background: var(--attn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent);
+}
+/* On very narrow fine-pointer windows, drop the word and keep the dot + its
+   tooltip so the header never pushes past the sidebar. */
+@media (max-width: 360px) and (pointer: fine) {
+  .lark-task-fold .lark-conn-label { display: none; }
+}
+
+/* Ended rows inside the fade window already use .item.ended; keep their meta
+   line quiet so the auto-removal note reads as secondary text. */
+.lark-task-fold .item.ended .sub { color: var(--t-meta); }
+
+/* A fade-window row without a navigation target renders as a button.item;
+   strip the native button shell so it matches the anchor rows around it. */
+.lark-task-fold button.item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}

@@ -124,6 +124,13 @@ function createRuntime({
     draftMissingFromLists: () => false,
     scheduleDraftPrune() {},
     sharePicker: { refresh() {} },
+    // Feishu task folder is a separate module; keep it inert for these tests.
+    partitionLarkTaskRows: () => ({ live: [], ended: [], pinnedOrphans: [], movedIds: new Set() }),
+    larkTaskGroup: () => null,
+    larkMatchesTerms: () => true,
+    queryTerms: () => [],
+    LARK_TASK_FOLD_KEY: "lark:tasks",
+    larkConvExt: () => "",
     localState: { ok: true },
     localShareStateReady: true,
     localExtReady: true,

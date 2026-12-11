@@ -124,7 +124,7 @@ func TestWorkerBackgroundWaitKeepsTopicDoingAndShowsWaiting(t *testing.T) {
 	if show, ok := sp.Show(context.Background(), w.Name, 0); !ok || !strings.Contains(show, "status: waiting") {
 		t.Fatalf("collie show should report waiting:\n%s", show)
 	}
-	summary := summarizeWorkers([]*Worker{w})
+	summary := summarizeWorkers([]*Worker{w}, nil)
 	if len(summary) != 1 || summary[0].Status != "waiting" {
 		t.Fatalf("workerSummary status = %+v, want waiting", summary)
 	}
