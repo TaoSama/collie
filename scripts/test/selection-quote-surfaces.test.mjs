@@ -52,9 +52,15 @@ function makeMessage(thread, { selectableClass = ".msg" } = {}) {
 }
 
 function surfacesHarness() {
-  const events = {};
+  const listeners = {};
   const timers = new Map();
   const noop = () => {};
+  const on = (type, handler) => { (listeners[type] ||= []).push(handler); };
+  const emit = (type, event = {}) => { for (const handler of listeners[type] || []) handler(event); };
+  // Backwards-compatible callable: events.pointerdown(ev) emits to every listener.
+  const events = new Proxy({}, { get: (t, type) => (event = {}) => emit(type, event) });
+  let clock = 1000;
+  const i18nListeners = [];
   const scroller = makeEl({ id: "scroller" });
   scroller.getBoundingClientRect = () => ({ top: 67, bottom: 852, left: 300, right: 1440, width: 1140, height: 785, x: 300, y: 67, toJSON() { return this; } });
   scroller.addEventListener = noop;
@@ -117,8 +123,12 @@ function surfacesHarness() {
   let bindings;
   const context = {
     collieApp: { register(init) { const module = init(shared); bindings = module.next().value; module.next(); } },
+    CollieI18n: {
+      t: (key) => key,
+      onChange: (fn) => { i18nListeners.push(fn); },
+    },
     document: {
-      addEventListener: (e, h) => { events[e] = h; },
+      addEventListener: on,
       body: { append: noop },
       createElement: () => bar,
       querySelector: (sel) => nodes[sel] || null,
@@ -127,10 +137,11 @@ function surfacesHarness() {
     getSelection: () => selection,
     window: { addEventListener: noop, visualViewport: undefined },
     MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} },
-    addEventListener: (e, h) => { events[e] = h; },
+    addEventListener: on,
     requestAnimationFrame: (h) => h(),
     setTimeout: (h) => { const id = Symbol(); timers.set(id, h); return id; },
     clearTimeout: (id) => timers.delete(id),
+    performance: { now: () => clock },
     innerHeight: 900,
     collieShareStorage: { newID: () => "q1" },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
@@ -156,22 +167,35 @@ function surfacesHarness() {
     timers.clear();
     return range;
   }
-  async function clickButton(button) {
+  async function clickButton(button, { touch = false, x = 10, y = 10 } = {}) {
     pressedButton = button;
-    events.pointerdown({ target: bar, isPrimary: true, button: 0, pointerType: "mouse", pointerId: 1, preventDefault: noop });
-    events.pointerup({ pointerId: 1, clientX: 10, clientY: 10, preventDefault: noop });
+    events.pointerdown({ target: bar, isPrimary: true, button: 0, pointerType: touch ? "touch" : "mouse", pointerId: 1, preventDefault: noop });
+    events.pointerup({ pointerId: 1, pointerType: touch ? "touch" : "mouse", clientX: x, clientY: y, preventDefault: noop });
     pressedButton = mainButton;
   }
   const clickMain = () => clickButton(mainButton);
+  const clickEvent = (x = 10, y = 10) => {
+    const calls = { prevented: false, stopped: false };
+    return {
+      event: {
+        clientX: x, clientY: y, target: { closest: () => null },
+        preventDefault() { calls.prevented = true; },
+        stopImmediatePropagation() { calls.stopped = true; },
+      },
+      calls,
+    };
+  };
+  const emitLangChange = (detail = { pref: "en", lang: "en" }) => { for (const fn of i18nListeners) fn(detail); };
+  const setClock = (value) => { clock = value; };
   const superMsg = makeMessage(superThread, { selectableClass: ".chat-quote-body" });
   superMsg.msg.dataset.id = "e1";
   return {
-    bindings, events, selection, bar, forms, calls, shared,
+    bindings, events, emit, selection, bar, forms, calls, shared,
     buttons: { copy: copyButton, main: mainButton, toCollie: toCollieButton },
     superMsg,
     xMsg: makeMessage(xThread),
     paneMsg: makeMessage(paneThread),
-    selectIn, clickMain, clickButton,
+    selectIn, clickMain, clickButton, clickEvent, emitLangChange, setClock,
     setExtWritable(writable) { forms["x-composer"].hidden = !writable; cboxHidden = !writable; },
   };
 }
@@ -285,3 +309,58 @@ test("a managed pane can quote to Collie even when its own reply composer is wri
   assert.equal(h.calls.threadApply.length, 0);
 });
 
+
+test("a touch activation swallows the compatibility click that would land after navigation", async () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  await h.clickButton(h.buttons.toCollie, { touch: true, x: 120, y: 240 });
+  assert.deepEqual(h.calls.toCollie, ["连接池片段"]);
+  // The browser now fires the synthesized click at the same point, but the
+  // view has switched: it must be stopped before reaching another control.
+  const same = h.clickEvent(120, 240);
+  h.emit("click", same.event);
+  assert.equal(same.calls.stopped, true);
+  assert.equal(same.calls.prevented, true);
+  // The swallow is one-shot; a later click at another point propagates normally.
+  const later = h.clickEvent(400, 600);
+  h.emit("click", later.event);
+  assert.equal(later.calls.stopped, false);
+});
+
+test("a touch release far outside the armed point does not swallow an unrelated click", async () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  await h.clickButton(h.buttons.toCollie, { touch: true, x: 120, y: 240 });
+  const offPoint = h.clickEvent(300, 500);
+  h.emit("click", offPoint.event);
+  assert.equal(offPoint.calls.stopped, false);
+});
+
+test("the ghost-click guard expires after its time window", async () => {
+  const h = surfacesHarness();
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "连接池片段");
+  await h.clickButton(h.buttons.toCollie, { touch: true, x: 120, y: 240 });
+  h.setClock(2000); // armed at 1000 with a 500ms window
+  const stale = h.clickEvent(120, 240);
+  h.emit("click", stale.event);
+  assert.equal(stale.calls.stopped, false);
+});
+
+test("a language change in the main chat never reveals the quote-to-Collie button", () => {
+  const h = surfacesHarness();
+  h.selectIn("super", h.superMsg.body, "并行");
+  assert.doesNotMatch(h.bar._html, /data-quote-to-collie/);
+  // onChange delivers a {pref, lang} object; it must not be read as a kind.
+  h.emitLangChange();
+  assert.doesNotMatch(h.bar._html, /data-quote-to-collie/);
+  // Same surface kind means no rebuild on the next selection either.
+  h.selectIn("super", h.superMsg.body, "并行二");
+  assert.doesNotMatch(h.bar._html, /data-quote-to-collie/);
+  // The button still appears where it belongs once a non-main surface opens.
+  h.setExtWritable(true);
+  h.selectIn("x", h.xMsg.body, "外部片段");
+  assert.match(h.bar._html, /data-quote-to-collie/);
+});
