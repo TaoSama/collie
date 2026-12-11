@@ -47,6 +47,7 @@ type Super struct {
 	memMeta               map[string]memMetaEntry
 	searchDeleteGen       uint64
 	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
+	pruneBatchHook        func() // test hook invoked after each prune batch releases sp.mu
 	st                    *State
 	dirty                 bool
 	deletedTimers         []string

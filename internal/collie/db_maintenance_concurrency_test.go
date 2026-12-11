@@ -2,7 +2,6 @@ package collie
 
 import (
 	"fmt"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -249,91 +248,57 @@ func TestNormalizeDBMaintenanceOpts(t *testing.T) {
 
 // TestMaintenancePruneReleasesStateLockBetweenBatches locks the contract that
 // pruning holds sp.mu only for one batch at a time, never across the whole
-// cleanup. The assertion is scheduling-independent: a contender that only
-// Lock/Unlocks sp.mu must be able to enter many times while one prune runs,
-// because every batch boundary releases the lock. A whole-function lock would
-// block that contender for the entire prune, admitting at most a single
-// acquisition after cleanup finished. No wall-clock threshold is used.
+// cleanup. The assertion is fully deterministic: after every batch the prune
+// loop invokes pruneBatchHook while holding no lock, and the hook takes
+// sp.mu through the non-blocking TryLock. Ten batches must admit exactly ten
+// acquisitions with no goroutines or wall-clock assumptions; a whole-function
+// hold would fail every TryLock instead of blocking the test.
 func TestMaintenancePruneReleasesStateLockBetweenBatches(t *testing.T) {
 	const (
 		batchSize = 100
 		seed      = 1000 // 10 batches
 	)
 	batches := seed / batchSize
-	// Half the batch boundaries is a wide margin that still cannot be reached
-	// when the lock is held for the whole prune; allow a couple of retries for
-	// pathologically starved schedulers instead of asserting on timing.
-	wantAcquisitions := batches / 2
 
-	attempt := func() (int64, error) {
-		sp := newRouterTestSuper(t, newFakeHerdr(t))
-		now := time.Now()
-		old20d := now.Add(-20 * 24 * time.Hour)
-		sp.mu.Lock()
-		for i := 0; i < seed; i++ {
-			id := fmt.Sprintf("t-lock-%04d", i)
-			at := old20d.Add(-time.Duration(i) * time.Minute)
-			sp.st.Triggers = append(sp.st.Triggers, &Trigger{
-				ID: id, At: at, Status: "delivered", Source: "worker",
-				Thread: mainThread, Text: "old",
-			})
-		}
-		sp.changed()
-		sp.mu.Unlock()
-		if err := sp.flushLocked(); err != nil {
-			return 0, err
-		}
-
-		var (
-			wg           sync.WaitGroup
-			stop         = make(chan struct{})
-			acquisitions int64
-		)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					sp.mu.Lock()
-					acquisitions++
-					sp.mu.Unlock()
-					runtime.Gosched()
-				}
-			}
-		}()
-
-		opts := normalizeDBMaintenanceOpts(dbMaintenanceOpts{BatchSize: batchSize, AllowFullVacuum: false})
-		delTrigs, _, err := sp.pruneMaintenanceData(now, opts)
-		close(stop)
-		wg.Wait()
-		if err != nil {
-			return acquisitions, err
-		}
-		if len(delTrigs) != seed {
-			t.Fatalf("deleted = %d, want %d", len(delTrigs), seed)
-		}
-		return acquisitions, nil
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	now := time.Now()
+	old20d := now.Add(-20 * 24 * time.Hour)
+	sp.mu.Lock()
+	for i := 0; i < seed; i++ {
+		id := fmt.Sprintf("t-lock-%04d", i)
+		at := old20d.Add(-time.Duration(i) * time.Minute)
+		sp.st.Triggers = append(sp.st.Triggers, &Trigger{
+			ID: id, At: at, Status: "delivered", Source: "worker",
+			Thread: mainThread, Text: "old",
+		})
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	if err := sp.flushLocked(); err != nil {
+		t.Fatal(err)
 	}
 
 	var acquisitions int64
-	for try := 0; try < 3; try++ {
-		got, err := attempt()
-		if err != nil {
-			t.Fatalf("prune attempt %d: %v", try, err)
-		}
-		acquisitions = got
-		if got >= int64(wantAcquisitions) {
-			break
+	sp.pruneBatchHook = func() {
+		if sp.mu.TryLock() {
+			acquisitions++
+			sp.mu.Unlock()
 		}
 	}
-	if acquisitions < int64(wantAcquisitions) {
-		t.Fatalf("competitor entered sp.mu %d times during prune, want >=%d across %d batches (lock not released between batches)",
-			acquisitions, wantAcquisitions, batches)
+
+	opts := normalizeDBMaintenanceOpts(dbMaintenanceOpts{BatchSize: batchSize, AllowFullVacuum: false})
+	delTrigs, _, err := sp.pruneMaintenanceData(now, opts)
+	if err != nil {
+		t.Fatalf("prune failed: %v", err)
 	}
-	t.Logf("batches=%d competitor acquisitions=%d (scheduling-independent, no wall clock)", batches, acquisitions)
+	if len(delTrigs) != seed {
+		t.Fatalf("deleted = %d, want %d", len(delTrigs), seed)
+	}
+	if acquisitions != int64(batches) {
+		t.Fatalf("sp.mu acquirable at %d of %d batch boundaries (lock not released between batches)",
+			acquisitions, batches)
+	}
+	t.Logf("batches=%d batch-boundary acquisitions=%d (deterministic TryLock, no wall clock)", batches, acquisitions)
 }
 
 // TestShutdownFlushHonorsDeadline locks the contract that the exit path never
