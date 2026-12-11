@@ -61,7 +61,12 @@ async function openDemo(context, { width, right = 0, savedSide, withRun = false 
   }
   await page.goto(origin + "/#/collie");
   await page.locator("#v-collie .hs-trigger").waitFor();
-  await page.waitForFunction((w) => innerWidth === w && document.querySelector("#crew").childElementCount === 4, width);
+  await page.waitForFunction((w) => {
+    const crew = document.querySelector("#crew");
+    return innerWidth === w && crew.childElementCount >= 4
+      && crew.textContent.includes("复核多机设备切换和桌面会话同步")
+      && crew.textContent.includes("检查消息历史记录加载和恢复位置");
+  }, width);
   await page.evaluate(() => document.fonts.ready);
   return page;
 }
