@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-labelledby="title">
+  <title id="title">唤起与回复 · 指令气泡</title>
+  <defs>
+    <linearGradient id="bg" x1="10" y1="6" x2="55" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1689F8"/>
+      <stop offset="0.52" stop-color="#2864E8"/>
+      <stop offset="1" stop-color="#5546D8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(15 8) rotate(48) scale(48)">
+      <stop stop-color="#8BE9FF" stop-opacity=".62"/>
+      <stop offset="1" stop-color="#8BE9FF" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect x="2" y="2" width="60" height="60" rx="17"/></clipPath>
+    <filter id="shadow" x="5" y="9" width="54" height="48" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="1.4" flood-color="#172A72" flood-opacity=".24"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="2" y="2" width="60" height="60" fill="url(#bg)"/>
+    <rect x="2" y="2" width="60" height="60" fill="url(#glow)"/>
+    <path d="M-2 52C17 44 35 55 66 33V66H-2Z" fill="#251B85" fill-opacity=".09"/>
+  </g>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" stroke="white" stroke-opacity=".24"/>
+  <path d="M20 13H44C50.627 13 56 18.373 56 25V31C56 37.627 50.627 43 44 43H32.157L21 51V43.343C14.239 41.866 9.135 36.882 8.285 30.249 8.075 28.589 8.075 26.411 8.285 24.751 9.135 18.118 14.239 13.134 21 13Z" fill="white" filter="url(#shadow)"/>
+  <path d="M32.5 20L26.5 37" stroke="#3262D9" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M43.5 23H35M35 23L39.5 18.5M35 23L39.5 27.5" stroke="#7550C9" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M36 34H44" stroke="#7550C9" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

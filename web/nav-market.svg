@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-labelledby="title">
+  <title id="title">扩展市场 · 模块橱窗</title>
+  <defs>
+    <linearGradient id="bg" x1="9" y1="5" x2="56" y2="61" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F28A24"/>
+      <stop offset="0.5" stop-color="#E66132"/>
+      <stop offset="1" stop-color="#C93C63"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(15 8) rotate(48) scale(48)">
+      <stop stop-color="#FFE6A3" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#FFE6A3" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile"><rect x="2" y="2" width="60" height="60" rx="17"/></clipPath>
+    <filter id="shadow" x="7" y="10" width="52" height="47" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="1.4" stdDeviation="1.3" flood-color="#7E2639" flood-opacity=".25"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="2" y="2" width="60" height="60" fill="url(#bg)"/>
+    <rect x="2" y="2" width="60" height="60" fill="url(#glow)"/>
+    <path d="M-3 54C17 44 39 55 67 34V67H-3Z" fill="#791F56" fill-opacity=".1"/>
+  </g>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" stroke="white" stroke-opacity=".24"/>
+  <g filter="url(#shadow)">
+    <path d="M14 28H50V47C50 50.314 47.314 53 44 53H20C16.686 53 14 50.314 14 47V28Z" fill="white"/>
+    <path d="M21 37C21 35.895 21.895 35 23 35H29C30.105 35 31 35.895 31 37V42C31 43.105 30.105 44 29 44H23C21.895 44 21 43.105 21 42V37Z" fill="#D85A45"/>
+    <path d="M36 36C36 34.895 36.895 34 38 34H41C42.105 34 43 34.895 43 36V53H36V36Z" fill="#BC4362"/>
+    <path d="M15 13H49L54 25C55.056 27.322 53.656 30.019 51.158 30.599 48.872 31.132 46.516 29.98 45.5 28 44.468 30.087 41.981 31.259 39.601 30.649 37.455 30.096 35.846 28.351 35.46 26.243 34.373 28.853 31.87 30.508 29.255 30.033 26.852 29.597 25.168 27.651 24.72 25.36 23.588 28.229 20.899 30.067 18.245 29.644 15.178 29.134 13.15 26.563 13.823 23.904 14.012 23.161 14.277 22.439 14.612 21.75L15 13Z" fill="white"/>
+    <path d="M24 15L22.5 24M34 15L34 24M44 15L46 24" stroke="#E5814B" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+</svg>

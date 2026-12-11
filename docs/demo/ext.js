@@ -336,7 +336,7 @@
         <div><div class="meta"><b>${esc(m.name)}</b></div><div class="text">${esc(sub)}</div></div>
         <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && !declarative(m) ? `<span class="ext-st-on">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
     };
-    const nav = (href, title, sub, icon) => `<a class="row ext-row" href="${href}">${symTile(icon)}<div><div class="meta"><b>${esc(title)}</b></div><div class="text">${esc(sub)}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a>`;
+    const nav = (href, title, sub, iconURL) => `<a class="row ext-row" href="${href}">${extIcon({ label: title, icon_url: iconURL })}<div><div class="meta"><b>${esc(title)}</b></div><div class="text">${esc(sub)}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a>`;
     const updates = updateModel.count;
     const extBody = r
       ? (list.map(row).join("") || `<div class="empty-row with-ico">${ico("package")}<div>${esc(tx("ext.emptyList", null, "没有可用的扩展"))}</div></div>`)
@@ -349,8 +349,8 @@
       ${githubHookCleanup(r?.webhook_cleanup)}
       <div class="card"${!r && !state.extErr ? ' aria-busy="true"' : ""}><div class="card-h">${cardTitle("package", tx("ext.sectionTitle", null, "扩展"))}</div><div class="rows">${extBody}</div></div>
       <div class="card"><div class="rows">
-        ${nav("#/auto/hooks/reply", tx("ext.replyNav", null, "唤起与回复"), tx("ext.replyNavSub", { trigger: r?.trigger || r?.default_trigger || "/ai" }, `触发词 ${r?.trigger || r?.default_trigger || "/ai"} · 回复尾标`), "message-square-reply")}
-        ${nav("#/auto/hooks/markets", tx("ext.marketsNav", null, "扩展市场"), marketsSub, "store")}
+        ${nav("#/auto/hooks/reply", tx("ext.replyNav", null, "唤起与回复"), tx("ext.replyNavSub", { trigger: r?.trigger || r?.default_trigger || "/ai" }, `触发词 ${r?.trigger || r?.default_trigger || "/ai"} · 回复尾标`), "nav-reply.svg")}
+        ${nav("#/auto/hooks/markets", tx("ext.marketsNav", null, "扩展市场"), marketsSub, "nav-market.svg")}
       </div></div>`;
   }
 
