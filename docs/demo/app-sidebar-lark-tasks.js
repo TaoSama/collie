@@ -5,6 +5,7 @@ collieApp.register(function* (shared) {
     get larkWorkerVisible() { return larkWorkerVisible; },
     get larkMatchesTerms() { return larkMatchesTerms; },
     get partitionLarkTaskRows() { return partitionLarkTaskRows; },
+    get placeLarkGroup() { return placeLarkGroup; },
     get LARK_TASK_FOLD_KEY() { return LARK_TASK_FOLD_KEY; },
     get LARK_TASK_FADE_MS() { return LARK_TASK_FADE_MS; },
   };
@@ -95,5 +96,20 @@ collieApp.register(function* (shared) {
     const renderedPaneIds = new Set(rows.map((r) => r.id));
     const pinnedOrphans = pinnedCandidates.filter((w) => !w.pane_id || !renderedPaneIds.has(w.pane_id));
     return { live, ended, movedIds, pinnedOrphans };
+  }
+
+  // Slot the virtual folder directly below 置顶. An empty 置顶 renders no
+  // group, so the folder takes the same relative slot right below 需要你;
+  // when neither group is present it leads the sidebar.
+  function placeLarkGroup(groups, larkGroup) {
+    if (!larkGroup) return groups;
+    const pinnedAt = groups.findIndex((g) => g.key === "pinned");
+    if (pinnedAt >= 0) {
+      groups.splice(pinnedAt + 1, 0, larkGroup);
+      return groups;
+    }
+    const attnAt = groups.findIndex((g) => g.key === "attn");
+    groups.splice(attnAt < 0 ? 0 : attnAt + 1, 0, larkGroup);
+    return groups;
   }
 });

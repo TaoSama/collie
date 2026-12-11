@@ -356,7 +356,7 @@ collieApp.register(function* (shared) {
       active: !!row.active, href: row.href, attrs: row.attrs, unread,
     }) };
   }
-  // The virtual folder collecting Feishu message tasks, placed under 需要你.
+  // The virtual folder collecting Feishu message tasks, placed below 置顶.
   // liveRows are already rendered (the caller reuses the same objects for the
   // batch mark-as-read scope); endedRows are the short-lived fade rows.
   function larkTaskGroup(liveRows, endedRows, query) {
@@ -619,11 +619,9 @@ collieApp.register(function* (shared) {
     // 进行中 is always there when nothing runs, to say how to start one.
     const groups = sideGroups(regularRows).filter((g) => g.rows.length || (g.key === "going" && !sideKind
       && !regularRows.some((r) => ["done", "going", "idle"].includes(sideView === "status" ? (0, shared.statusBucket)(r) : r.bucket))));
-    // The Feishu task folder sits directly below 需要你 in both views.
-    if (larkGroup) {
-      const attnAt = groups.findIndex((g) => g.key === "attn");
-      groups.splice(attnAt < 0 ? 0 : attnAt + 1, 0, larkGroup);
-    }
+    // The Feishu task folder sits directly below 置顶 in both views; with an
+    // empty 置顶 it keeps the same relative slot below 需要你.
+    (0, shared.placeLarkGroup)(groups, larkGroup);
     if (sideView === "status" && sideKind !== "term" && typeof shared.lifecycle !== "undefined") {
       const hotKeys = new Set(all.filter((r) => r.live).map((r) => r.key));
       for (const [key, label] of STATUS_GROUPS) {
