@@ -48,6 +48,7 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
 ```
 
 - 全量测试约 100 秒，放后台跑，等它结束再看结果，不要挂在前台等超时。
+- **发布 clone 必须保留完整历史**：更新说明由 `scripts/release-copy.mjs` 从上一个日期 tag 到当前提交的区间生成，浅克隆会把区间截断成只剩 tip 提交（通常是没有 feat/fix 条目的 merge 主题），发出只有安装命令的空说明。`release.sh --publish` 已内置 `git fetch --unshallow` 自愈和 `merge-base --is-ancestor` 区间守卫，失败会中止发布；不要用 `--depth` 克隆发布目录，若手工准备过浅克隆，先 `git fetch --unshallow` 再发布。
 - 在非交互或含自定义 alias 的环境里，用临时空 `ZDOTDIR` 隔离用户 zsh 初始化文件。先确认 `command -v claude` 能找到 CLI。缺失时从本地配置确认可信安装目录 `CLAUDE_BIN_DIR`，只在本次检查中加入 `PATH`。
 
   ```bash

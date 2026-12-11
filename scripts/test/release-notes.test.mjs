@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   collectReleaseEntries,
   dedupeTopics,
   isDateReleaseTag,
+  isMainEntry,
   main,
   parseConventionalSubject,
   parseDateTag,
@@ -228,6 +229,29 @@ test("main() returns usage code 2 for unknown flags and 0 for help", async () =>
   assert.match(out, /新功能/);
 });
 
+test("isMainEntry matches the real file and paths reached through symlinks", (t) => {
+  const root = makeTempRoot(t, "collie-rn-entry-");
+  const target = path.join(root, "release-notes.mjs");
+  fs.copyFileSync(notesCli, target);
+  const moduleUrl = pathToFileURL(target).href;
+
+  assert.equal(isMainEntry(target, moduleUrl), true);
+
+  // macOS /tmp is a symlink to /private/tmp: a literal URL comparison misses
+  // it, so the entry guard must compare real paths.
+  const link = path.join(root, "linked-entry.mjs");
+  fs.symlinkSync(target, link);
+  assert.equal(isMainEntry(link, moduleUrl), true);
+
+  assert.equal(isMainEntry(undefined, moduleUrl), false);
+  assert.equal(isMainEntry("", moduleUrl), false);
+  assert.equal(isMainEntry(path.join(root, "missing.mjs"), moduleUrl), false);
+
+  const other = path.join(root, "other.mjs");
+  fs.writeFileSync(other, "// different file\n");
+  assert.equal(isMainEntry(other, moduleUrl), false);
+});
+
 test("release.sh statically resolves previous tag before tagging and feeds gh notes", () => {
   const src = fs.readFileSync(releaseSh, "utf8");
   assert.match(src, /release-notes\.mjs/);
@@ -235,6 +259,13 @@ test("release.sh statically resolves previous tag before tagging and feeds gh no
   assert.match(src, /--resolve-previous --current "\$version"/);
   assert.match(src, /git fetch origin --tags --quiet \|\| fail/);
   assert.ok(src.indexOf("git fetch origin --tags") < src.indexOf("previous_tag=$(node"));
+  // A shallow clone truncates the commit range and would silently produce
+  // install-only notes: complete the history, then verify the range boundary.
+  assert.match(src, /git rev-parse --is-shallow-repository/);
+  assert.match(src, /git fetch origin --unshallow --tags --quiet \|\| fail/);
+  assert.match(src, /git merge-base --is-ancestor "\$previous_tag" "\$revision" \|\| fail/);
+  assert.ok(src.indexOf("--unshallow") < src.indexOf("previous_tag=$(node"));
+  assert.ok(src.indexOf("merge-base --is-ancestor") < src.indexOf('summary=$(node'));
   // The bilingual copy generator receives the same real git range.
   assert.match(src, /copy_generator=\$notes_dir\/release-copy\.mjs/);
   assert.match(src, /node "\$copy_generator" --from "\$previous_tag" --to "\$revision"/);
@@ -326,4 +357,78 @@ test("release.sh --publish fails instead of publishing when the generator is mis
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /release notes generator is missing/);
   assert.equal(fs.existsSync(fx.ghLog), false, "gh must not run without the notes generator");
+});
+
+test("release.sh --publish completes a shallow clone before generating notes", (t) => {
+  const fx = setupReleasePublish(t);
+  const branch = git(["symbolic-ref", "--short", "HEAD"], fx.repo).trim();
+  git(["push", "-q", fx.origin, `HEAD:refs/heads/${branch}`], fx.repo);
+  git(["push", "-q", fx.origin, "--tags"], fx.repo);
+
+  const shallow = path.join(fx.root, "shallow-clone");
+  git(["clone", "--depth=1", "-q", `file://${fx.origin}`, shallow]);
+  assert.equal(git(["rev-parse", "--is-shallow-repository"], shallow).trim(), "true");
+  // dist/ is gitignored, so a fresh clone never carries the verified assets.
+  fs.cpSync(path.join(fx.repo, "dist"), path.join(shallow, "dist"), { recursive: true });
+
+  const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
+    cwd: shallow,
+    env: fx.env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    git(["rev-parse", "--is-shallow-repository"], shallow).trim(),
+    "false",
+    "the release clone must hold full history when notes are generated",
+  );
+
+  const args = fs.readFileSync(fx.ghLog, "utf8").split("\0").filter(Boolean);
+  const notes = args[args.indexOf("--notes") + 1];
+  // These entries live behind the shallow boundary and only appear after unshallow.
+  assert.match(notes, /shell feature two/);
+  assert.match(notes, /shell fix two/);
+  assert.match(notes, /安装：/);
+});
+
+test("release.sh --publish aborts when a shallow clone cannot be completed", (t) => {
+  const fx = setupReleasePublish(t);
+  const branch = git(["symbolic-ref", "--short", "HEAD"], fx.repo).trim();
+  git(["push", "-q", fx.origin, `HEAD:refs/heads/${branch}`], fx.repo);
+  git(["push", "-q", fx.origin, "--tags"], fx.repo);
+
+  const shallow = path.join(fx.root, "shallow-broken");
+  git(["clone", "--depth=1", "-q", `file://${fx.origin}`, shallow]);
+  fs.cpSync(path.join(fx.repo, "dist"), path.join(shallow, "dist"), { recursive: true });
+
+  // A git wrapper passes every call through but rejects --unshallow, modeling
+  // a network/permission failure while history completion is the only blocker.
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(realGit);
+  const wrapperDir = path.join(fx.root, "git-bin");
+  fs.mkdirSync(wrapperDir, { recursive: true });
+  const wrapper = path.join(wrapperDir, "git");
+  fs.writeFileSync(
+    wrapper,
+    `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--unshallow" ]; then
+    echo "fatal: simulated unshallow failure" >&2
+    exit 1
+  fi
+done
+exec "${realGit}" "$@"
+`,
+  );
+  fs.chmodSync(wrapper, 0o755);
+
+  const result = spawnSync("sh", ["scripts/release.sh", fx.version, "--publish"], {
+    cwd: shallow,
+    env: { ...fx.env, PATH: `${wrapperDir}:${fx.env.PATH}` },
+    encoding: "utf8",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /shallow clone could not be completed/);
+  assert.equal(git(["rev-parse", "--is-shallow-repository"], shallow).trim(), "true");
+  assert.equal(fs.existsSync(fx.ghLog), false, "gh must not run while the range is truncated");
 });
