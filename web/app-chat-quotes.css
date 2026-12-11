@@ -54,7 +54,11 @@
     bottom: auto;
     padding: 4px 8px;
     justify-content: center;
+    max-width: calc(100vw - 16px);
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
+  .qbar.chat-quote-bar button { padding-inline: 8px; }
   .chat-quote-dock .cbox { visibility: hidden; }
   .chat-quote-above::before { content: ""; display: block; height: 56px; }
   .thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }

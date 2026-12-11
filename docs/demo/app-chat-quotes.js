@@ -15,15 +15,20 @@ collieApp.register(function* (shared) {
   bar.className = "qbar chat-quote-bar";
   bar.hidden = true;
   bar.setAttribute("role", "toolbar");
-  const syncQuoteBarText = () => {
+  let lastSurface = null;
+  const syncQuoteBarText = (kind = lastSurface?.kind) => {
     bar.setAttribute("aria-label", globalThis.CollieI18n?.t("chat.quoteBarAria") ?? "选中的原文");
-    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>`;
+    // The main chat cannot quote to itself; external and managed surfaces get
+    // a direct route into the Collie main composer beside the local quote.
+    const toMain = kind && kind !== "super"
+      ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToMain") ?? "引用到 Collie 主会话"}</button>`
+      : "";
+    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}`;
   };
   syncQuoteBarText();
   globalThis.CollieI18n?.onChange?.(syncQuoteBarText);
   document.body.append(bar);
   let pending = null;
-  let lastSurface = null;
   let timer;
   let touch;
   let press;
@@ -263,6 +268,9 @@ collieApp.register(function* (shared) {
     } else {
       pending = { surface, body, range: range.cloneRange(), mobileMode: "", quote: { text } };
     }
+    // Rebuild the buttons only when the surface kind changes; rewriting innerHTML
+    // on every read would detach the button a pointer press is landing on.
+    if (lastSurface?.kind !== surface.kind) syncQuoteBarText(surface.kind);
     lastSurface = surface;
     if (reposition) position();
   }
@@ -278,6 +286,12 @@ collieApp.register(function* (shared) {
       clear();
       const ok = await shared.copyText(quote.text);
       shared.toast(ok ? (globalThis.CollieI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.CollieI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
+      return;
+    }
+    if (button.hasAttribute("data-quote-to-collie")) {
+      getSelection().removeAllRanges();
+      clear();
+      shared.quoteSelectionToCollie?.(quote.text);
       return;
     }
     if (msgEl) {
