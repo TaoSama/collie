@@ -11,12 +11,14 @@ import (
 	"time"
 )
 
-// Allow the adapter's 60-second image upload batch plus request preparation and PutMessage.
-const larkImageSendWait = 2 * time.Minute
+// The adapter's file upload batch budgets ten minutes (chunked uploads plus
+// per-part waits); give the RPC that whole window plus PutMessage headroom so
+// an in-flight ref is never retried into an "uncertain" settlement.
+const larkMediaSendWait = 11 * time.Minute
 
 func extSendWait(id string, send extproto.Send) time.Duration {
-	if id == larkxID && len(send.Images) > 0 {
-		return larkImageSendWait
+	if id == larkxID && (len(send.Images) > 0 || len(send.Files) > 0) {
+		return larkMediaSendWait
 	}
 	return extCallWait
 }
@@ -111,8 +113,12 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return h.store.putOutIf(o, outPending) == nil
 	}
 	if conv.Ext == larkxID && r.man.has(capSendImages) {
+		allowFiles := r.man.has(capSendFiles)
 		for _, f := range o.Files {
-			if f.Link != "" || !strings.HasPrefix(f.Mime, "image/") {
+			if f.Link != "" { // too big for an inline frame: it goes out as the hub download link
+				continue
+			}
+			if !strings.HasPrefix(f.Mime, "image/") && !allowFiles {
 				o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, errLarkOtherFiles.Error(), time.Now()
 				return h.store.putOutIf(o, outPending) == nil
 			}
@@ -126,10 +132,15 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		if o.Decision != nil {
 			send.Decision = &o.Decision.Card
 		}
-		var links []string
-		for _, f := range o.Files {
-			if f.Link != "" { // too big: its link is in the text, or the result's
-				links = append(links, f.Link)
+		var resultLinks, inlineLinks []string
+		var inlineBytes int
+		for i, f := range o.Files {
+			if f.Link != "" {
+				// Measured too big at enqueue time. Non-result kinds already
+				// inlined the link in o.Text; results deliver it via Send.Link.
+				if o.Kind == extproto.KindResult {
+					resultLinks = append(resultLinks, f.Link)
+				}
 				continue
 			}
 			b, rerr := os.ReadFile(f.Path)
@@ -138,6 +149,24 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 				h.store.putOutIf(o, outPending)
 				return true
 			}
+			encodedLen := base64.StdEncoding.EncodedLen(len(b))
+			if inlineBytes+encodedLen > extInlineBatchMost {
+				// The whole batch must stay under one protocol frame; this
+				// attachment becomes a hub download link instead.
+				link, lerr := h.fileLink(o.Ref, i, o.At)
+				if lerr != nil {
+					o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, lerr.Error(), time.Now()
+					h.store.putOutIf(o, outPending)
+					return true
+				}
+				if o.Kind == extproto.KindResult {
+					resultLinks = append(resultLinks, link)
+				} else {
+					inlineLinks = append(inlineLinks, f.Name+"："+link)
+				}
+				continue
+			}
+			inlineBytes += encodedLen
 			blob := extproto.Blob{Name: f.Name, Mime: f.Mime, Data: base64.StdEncoding.EncodeToString(b)}
 			if strings.HasPrefix(f.Mime, "image/") {
 				send.Images = append(send.Images, blob)
@@ -145,8 +174,15 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 				send.Files = append(send.Files, blob)
 			}
 		}
-		if len(links) > 0 && o.Kind == extproto.KindResult {
-			send.Link = strings.Join(links, "\n")
+		if len(resultLinks) > 0 {
+			send.Link = strings.Join(resultLinks, "\n")
+		}
+		if len(inlineLinks) > 0 {
+			// Local copy only: o.Text stays clean so a retried ref renders
+			// this block once instead of stacking it per attempt. The block
+			// goes before the trailing footer, which the adapter strips by
+			// suffix before rendering the footer once as its own quote.
+			send.Text = withBigFileLinks(send.Text, o.Footer, inlineLinks)
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, extSendWait(r.man.ID, send))
 		err = r.call(sendCtx, extproto.MChannelSend, send, &res)

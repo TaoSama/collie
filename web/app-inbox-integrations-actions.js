@@ -229,7 +229,7 @@ collieApp.register(function* (shared) {
         shared.inboxLoading = null;
       }
       const label = globalThis.CollieI18n?.localizeExtLabel?.(conv?.ext, conv?.label) || conv?.label || (globalThis.CollieI18n?.t("inbox.origChat") ?? "原会话");
-      const pending = res.state === "pending" && (personal || (conv?.send_media === "images" && sendFiles.length));
+      const pending = res.state === "pending" && (personal || ((conv?.send_media === "images" || conv?.send_media === "all") && sendFiles.length));
       if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || (globalThis.CollieI18n?.t("inbox.submittedLater") ?? "已提交，稍后送达"), "attn");
       else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)((globalThis.CollieI18n?.t("inbox.sentAsBot", { ch: label }) ?? "已以机器人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
       else (0, shared.toast)(confirmDraft ? (globalThis.CollieI18n?.t("inbox.sentTo", { ch: label }) ?? "已发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")) : (globalThis.CollieI18n?.t("inbox.sentAsSelf", { ch: label }) ?? "已以你本人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));

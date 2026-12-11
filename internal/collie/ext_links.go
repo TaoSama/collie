@@ -27,6 +27,11 @@ const (
 	// extFileInlineMost is the largest file sent inside channel.send: its
 	// base64 has to fit one protocol frame (extproto.MaxFrame).
 	extFileInlineMost = 40 << 20
+	// extInlineBatchMost bounds the base64 bytes of every attachment in one
+	// frame: extproto.MaxFrame is 64 MiB, keep 4 MiB for the JSON fields,
+	// file names, MIME values, text and footer. Files past the budget go out
+	// as hub download links instead of breaking the extension's frame scanner.
+	extInlineBatchMost = 60 << 20
 	// replyFileMost bounds a file sent with `collie reply --file`.
 	replyFileMost = 512 << 20
 	// stagedKeep is how long an uploaded file waits for the reply it goes with.
@@ -160,6 +165,32 @@ func (h *extHost) stagedPath(id string) (string, bool) {
 		return "", false
 	}
 	return filepath.Join(h.stagedDir(), id), true
+}
+
+// bigFileLinkText renders hub download links inside a message body.
+// KindResult delivers links through Send.Link; every other kind inlines them
+// with this block so an overflowing attachment is never dropped silently.
+func bigFileLinkText(links []string) string {
+	return "文件太大，发下载链接（24 小时内有效）：\n" + strings.Join(links, "\n")
+}
+
+// withBigFileLinks inserts the download block ahead of the trailing footer.
+// The larkx adapter only strips a footer that still ends the body, so appending
+// after it would leave the footer in the body and render it a second time as
+// the footer quote. The wire copy is mutated, never the stored outbox text.
+func withBigFileLinks(text, footer string, links []string) string {
+	block := bigFileLinkText(links)
+	if footer != "" && strings.HasSuffix(text, footer) {
+		head := strings.TrimRight(text[:len(text)-len(footer)], "\n ")
+		if head != "" {
+			return head + "\n\n" + block + "\n\n" + footer
+		}
+		return block + "\n\n" + footer
+	}
+	if text != "" {
+		return text + "\n\n" + block
+	}
+	return block
 }
 
 // trimStaged drops uploads no reply took.

@@ -108,6 +108,7 @@ COLLIE_HOME/ext/<id>/
 | `actions` | `connector.actions.do` | 用扩展的动作发消息（`send_action` 指定动作名） |
 | `send` | `channel.send` | 用通道发消息 |
 | `send_images` | `channel.send` | 飞书本人聊天支持发送 `images`，收件箱返回 `send_media: "images"` |
+| `send_files` | `channel.send` | 飞书本人聊天支持发送 `files`（任意类型附件）；与 `send_images` 同时声明时收件箱返回 `send_media: "all"` |
 | `interest` | `channel.interest` | 接收「哪些会话在等结果」（微信续期提醒用） |
 | `working` | `channel.working` | Collie 接下一条请求时告诉扩展，扩展在原应用里标出「在处理」（飞书：表情回复） |
 | `header_status` | `connector.header_status` | 在会话页顶部标题栏右侧槽位显示结构化状态与明细弹层 |

@@ -33,6 +33,9 @@ func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter 
 	}
 	if c.Ext == larkxID && m.has(capSend) && m.has(capSendImages) {
 		sendMedia = "images"
+		if m.has(capSendFiles) {
+			sendMedia = "all"
+		}
 	}
 	if c.sendsAsBot() {
 		return "bot", sendMedia, noFooter
@@ -181,7 +184,7 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 			if text != "" {
 				text += "\n\n"
 			}
-			text += "文件太大，发下载链接（24 小时内有效）：\n" + strings.Join(links, "\n")
+			text += bigFileLinkText(links)
 		}
 	}
 	full := text
@@ -299,8 +302,10 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	if sendMedia == "images" {
-		if err := s.ext.validateLarkImages(files); err != nil {
+	if c.Ext == larkxID && (sendMedia == "images" || sendMedia == "all") {
+		// Feishu's image whitelist and empty-file rules only bind larkx;
+		// other extensions with sendMedia "all" keep their own validation.
+		if err := s.ext.validateLarkMedia(files, sendMedia == "all"); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
