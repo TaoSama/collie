@@ -547,9 +547,12 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	ts := make([]*Trigger, 0, len(sp.st.Triggers))
 	for _, tr := range sp.st.Triggers {
-		if !tr.ActivityOnly {
-			ts = append(ts, tr)
+		// A held self @-mention wake is an internal, sub-second to seconds
+		// coordination state; never surface it in the events timeline.
+		if tr.Status == triggerStatusHeld || tr.ActivityOnly {
+			continue
 		}
+		ts = append(ts, tr)
 	}
 	if len(ts) > 120 {
 		ts = ts[len(ts)-120:]

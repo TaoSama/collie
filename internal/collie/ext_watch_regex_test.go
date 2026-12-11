@@ -203,3 +203,36 @@ func TestWatchRegexCompiledMatcherIsCachedOnRule(t *testing.T) {
 		t.Fatal("an LLM rule must not carry a direct regex matcher")
 	}
 }
+
+// TestWatchRegexGateReadinessUsesCachedMatcher locks R2 P2-1: the per-message
+// readiness gate reads the rule's compiled matcher instead of recompiling the
+// pattern on every inbound message. A valid pattern with a nil cache is not
+// runnable; populating the cache flips readiness without touching any provider.
+func TestWatchRegexGateReadinessUsesCachedMatcher(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule, _, err := sp.addWatch(regexRuleSpec(`^/go\b`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	if rule.compiledDirectRe == nil || !sp.canRunSemanticRuleLocked(rule) {
+		sp.mu.Unlock()
+		t.Fatal("a stored regex rule must be runnable from its cached matcher")
+	}
+
+	// A direct-filter rule carrying a valid pattern but no cached matcher must
+	// read as not-runnable: the gate must not silently recompile per message.
+	raw := *rule
+	raw.compiledDirectRe = nil
+	if sp.canRunSemanticRuleLocked(&raw) {
+		sp.mu.Unlock()
+		t.Fatal("gate must depend on the cached matcher, not a fresh compile")
+	}
+	// Restoring the cache makes it runnable again, still with no model provider.
+	raw.compiledDirectRe = compileDirectFilterRe(raw.Semantic)
+	if raw.compiledDirectRe == nil || !sp.canRunSemanticRuleLocked(&raw) {
+		sp.mu.Unlock()
+		t.Fatal("readiness must follow the populated cache")
+	}
+	sp.mu.Unlock()
+}

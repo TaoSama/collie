@@ -274,6 +274,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.recoverReceiptLaunches()
+	sp.recoverHeldSelfMentionTriggers()
 	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
 	if sp.leaders, err = loadLeaderBook(db); err != nil {
 		return nil, err
@@ -537,6 +538,17 @@ func (sp *Super) prepareTriggerLocked(source, thread, from, text, key, target, r
 	th.LastAt = t.At
 	th.Triggers = append(th.Triggers, t.ID)
 	return t, th
+}
+
+// triggerInMemoryLocked returns the in-memory trigger with the given ID, or nil
+// when it has aged out of the in-memory window. Callers must hold sp.mu.
+func (sp *Super) triggerInMemoryLocked(id string) *Trigger {
+	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
+		if sp.st.Triggers[i].ID == id {
+			return sp.st.Triggers[i]
+		}
+	}
+	return nil
 }
 
 func (sp *Super) publishTriggerLocked(t *Trigger, th *Thread) {

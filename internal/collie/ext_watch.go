@@ -143,11 +143,6 @@ type IngressEvent struct {
 	BotAllowed   bool
 	BotDedicated bool
 	LarkReq      *larkRequest
-	// legacyWakeText is the fully assembled prompt the ordinary trigger path
-	// would wake the agent with (context headers, quote, attachments). It is
-	// carried in-memory only so a deferred self @-mention replay is identical
-	// to the wake that was held back.
-	legacyWakeText string
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -193,14 +188,17 @@ type ingressEvalResult struct {
 // selfMentionPlan coordinates the deferred legacy wake of one self @-mention.
 type selfMentionPlan struct {
 	ev            IngressEvent
+	triggerID     string
 	asyncPending  int
 	syncTakenOver bool
 }
 
 // selfMentionTakeover is the in-memory coordination state for a self @-mention
-// waiting for its asynchronous semantic rule verdicts.
+// waiting for its asynchronous semantic rule verdicts. The legacy wake itself
+// is the durable held trigger identified by triggerID, so a hub restart never
+// loses it: startup recovery releases any trigger still held.
 type selfMentionTakeover struct {
-	ev        IngressEvent
+	triggerID string
 	pending   int
 	takenOver bool
 }
@@ -1528,7 +1526,7 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 			sp.selfMentionTakeovers = map[string]*selfMentionTakeover{}
 		}
 		sp.selfMentionTakeovers[p.ev.MsgKey] = &selfMentionTakeover{
-			ev:        p.ev,
+			triggerID: p.triggerID,
 			pending:   p.asyncPending,
 			takenOver: p.syncTakenOver,
 		}
@@ -1565,10 +1563,11 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 	}
 }
 
-// finishSelfMentionTakeover records one asynchronous verdict for a held-back
-// self @-mention. Once every matched rule has decided without taking over, the
-// equivalent legacy wake is replayed so an explicit @自己唤起 is never silently
-// dropped by a regex miss, a small-model ignore or a classifier error.
+// finishSelfMentionTakeover records one asynchronous verdict for a held
+// self @-mention. Once every matched rule has decided, the durable held legacy
+// wake is either revoked (a rule took over via wake/notify) or released
+// unchanged (all rules ignored/errored), so an explicit @自己唤起 is never
+// silently swallowed by a regex miss, a small-model ignore or a classifier error.
 func (sp *Super) finishSelfMentionTakeover(msgKey string, takenOver bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -1583,75 +1582,114 @@ func (sp *Super) finishSelfMentionTakeover(msgKey string, takenOver bool) {
 	if t.pending > 0 {
 		return
 	}
-	ev := t.ev
+	triggerID := t.triggerID
 	delete(sp.selfMentionTakeovers, msgKey)
-	if t.takenOver {
-		return
-	}
-	sp.replaySelfMentionLegacyLocked(ev)
+	sp.resolveHeldSelfMentionLocked(triggerID, t.takenOver)
 }
 
-// replaySelfMentionLegacyLocked rebuilds the ordinary extension trigger for a
-// self @-mention whose rules all declined it. The trigger key matches the one
-// fileIncoming would have used, so prepareTriggerLocked dedupes any wake that
-// already exists. Callers must hold sp.mu.
-func (sp *Super) replaySelfMentionLegacyLocked(ev IngressEvent) {
-	from := ev.SenderName
-	if ev.FromYou {
-		from = "you"
-	} else if isLarkExtension(ev.Channel) && from == "you" {
-		from = "" // "you" in source policies means the authenticated account
-	}
-	// Prefer the assembled legacy prompt (context/quote/attachments); fall back
-	// to the bare body for events synthesized outside the fileIncoming path.
-	wakeText := ev.legacyWakeText
-	if strings.TrimSpace(wakeText) == "" {
-		wakeText = ev.Text
-	}
-	trig, th := sp.prepareTriggerLocked("ext:"+ev.Channel, ev.Thread, from, wakeText,
-		"ext:"+ev.ConvID+":"+ev.MsgID, "", ev.MsgID)
-	if trig == nil {
+// resolveHeldSelfMentionLocked finalizes the durable held legacy wake created in
+// fileIncoming. Releasing reuses the exact trigger object built on the ordinary
+// legacy path (same action, WaitForConvWorker flag, Lark request/text/images,
+// alias and thread), so the wake the agent receives is field-identical to one
+// the rules never intercepted. A failed write leaves the trigger held so the
+// router keeps skipping it and startup recovery settles it instead. Callers
+// must hold sp.mu.
+func (sp *Super) resolveHeldSelfMentionLocked(triggerID string, takenOver bool) {
+	if triggerID == "" {
 		return
 	}
-	if ev.LarkReq != nil {
-		reqCopy := *ev.LarkReq
-		trig.LarkRequest = &reqCopy
+	trig := sp.triggerInMemoryLocked(triggerID)
+	if trig == nil || trig.Status != triggerStatusHeld {
+		return // already resolved, or reloaded and recovered after a restart
 	}
-	staged := map[string]*Thread{}
-	sp.stageTriggerThreadLocked(staged, trig, th)
-	prevSeq := sp.st.Seq
+	next := "queued"
+	if takenOver {
+		next = "ignored"
+	}
 	tx, err := sp.db.Begin()
 	if err != nil {
-		log.Printf("self-mention legacy replay begin for %s: %v", ev.MsgKey, err)
+		log.Printf("self-mention held wake begin for %s: %v", triggerID, err)
 		return
 	}
+	prevSeq := sp.st.Seq
 	rollback := func() {
 		_ = tx.Rollback()
 		sp.st.Seq = prevSeq
+		trig.Status = triggerStatusHeld // keep holding; startup recovery settles it
 	}
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
-		log.Printf("self-mention legacy replay seq for %s: %v", ev.MsgKey, err)
+		log.Printf("self-mention held wake seq for %s: %v", triggerID, err)
 		rollback()
 		return
 	}
+	trig.Status = next
 	if err := writeTrigger(tx, trig); err != nil {
-		log.Printf("self-mention legacy replay trigger for %s: %v", ev.MsgKey, err)
-		rollback()
-		return
-	}
-	if err := persistStagedThreads(tx, staged); err != nil {
-		log.Printf("self-mention legacy replay threads for %s: %v", ev.MsgKey, err)
+		log.Printf("self-mention held wake trigger for %s: %v", triggerID, err)
 		rollback()
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		log.Printf("self-mention legacy replay commit for %s: %v", ev.MsgKey, err)
+		log.Printf("self-mention held wake commit for %s: %v", triggerID, err)
 		rollback()
 		return
 	}
-	sp.st.Triggers = append(sp.st.Triggers, trig)
 	sp.changed()
-	sp.wakeRouterLoop()
+	if !takenOver {
+		sp.wakeRouterLoop()
+	}
+}
+
+// recoverHeldSelfMentionTriggers releases legacy wakes that were still held
+// awaiting semantic rule verdicts when the hub stopped. The in-memory verdict
+// coordination is gone after a restart, so an explicit self @-mention must never
+// be silently swallowed: every leftover held trigger is released to the queue as
+// an ordinary, fully assembled legacy wake. It runs once during Super
+// construction before Run, with no other goroutine touching the state.
+func (sp *Super) recoverHeldSelfMentionTriggers() {
+	held := make([]*Trigger, 0)
+	for _, trig := range sp.st.Triggers {
+		if trig.Status == triggerStatusHeld {
+			held = append(held, trig)
+		}
+	}
+	if len(held) == 0 {
+		return
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		log.Printf("self-mention held recovery begin: %v", err)
+		return
+	}
+	prevSeq := sp.st.Seq
+	keepHeld := func() {
+		sp.st.Seq = prevSeq
+		for _, h := range held {
+			h.Status = triggerStatusHeld
+		}
+	}
+	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+		_ = tx.Rollback()
+		keepHeld()
+		log.Printf("self-mention held recovery seq: %v", err)
+		return
+	}
+	for _, trig := range held {
+		trig.Status = "queued"
+		if err := writeTrigger(tx, trig); err != nil {
+			_ = tx.Rollback()
+			keepHeld()
+			log.Printf("self-mention held recovery trigger %s: %v", trig.ID, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		keepHeld()
+		log.Printf("self-mention held recovery commit: %v", err)
+		return
+	}
+	sp.dirty = true
+	log.Printf("self-mention: released %d held legacy wake(s) after restart", len(held))
 }
 
 func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {

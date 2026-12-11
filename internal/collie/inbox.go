@@ -220,7 +220,9 @@ func (h *extHost) incoming(m *ExtManifest, in incomingMsg) error {
 	if err != nil {
 		return err
 	}
-	if t != nil && t.Status != "ignored" {
+	// A held self @-mention wake is still awaiting a rule verdict, so do not send
+	// a "working" hint until it is released to the queue or revoked.
+	if t != nil && t.Status != "ignored" && t.Status != triggerStatusHeld {
 		go h.markWorking(conv, in.ID) // 来源策略 may ignore it: then nobody works on it
 	}
 	return nil
