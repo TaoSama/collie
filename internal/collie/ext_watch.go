@@ -1381,12 +1381,22 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					}
 					res.ruleUpdates[cp.ID] = cp
 				default:
-					// Semantic classifier unavailable without fallback: do not record a hit or consume once.
+					// Semantic classifier unavailable without fallback: do not
+					// consume once. v7 rules still leave an error trail so the
+					// rule page can explain why the message never triggered.
 					log.Printf("watch %s: semantic classifier unavailable, skipping msg %s without consuming rule", r.ID, ev.MsgKey)
+					if isV7SemanticRule(r) {
+						if err := recordWatchSemanticUnavailableTx(tx, r.ID, ev.MsgKey, ev, now); err != nil {
+							return ingressEvalResult{}, err
+						}
+					}
 				}
 				continue
 			}
 			if isV7SemanticRule(r) && !gate.canRun {
+				if err := recordWatchSemanticUnavailableTx(tx, r.ID, ev.MsgKey, ev, now); err != nil {
+					return ingressEvalResult{}, err
+				}
 				continue
 			}
 			// Candidate dedup only: do not increment HitCount or disable Once until

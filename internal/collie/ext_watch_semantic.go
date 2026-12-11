@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -242,25 +243,41 @@ func (sp *Super) resolveSemanticHookLocked(r *ExtWatchRule) IngressSemanticHook 
 }
 
 func (sp *Super) canRunSemanticRuleLocked(r *ExtWatchRule) bool {
+	return sp.semanticUnavailableReasonLocked(r) == ""
+}
+
+// Machine-readable readiness reasons for v7 semantic rules. The UI maps these
+// to localized copy; empty means the classifier can run.
+const (
+	watchSemanticReasonDisabled = "small_model_disabled"
+	watchSemanticReasonNoModel  = "model_unavailable"
+	watchSemanticReasonNoFilter = "filter_prompt_missing"
+)
+
+// semanticUnavailableReasonLocked returns "" when the rule's semantic
+// classifier can run, otherwise a stable reason explaining why it cannot.
+// Non-v7 rules are always considered ready here.
+func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 	if !isV7SemanticRule(r) {
-		return true
-	}
-	if sp.resolveSemanticHookLocked(r) == nil {
-		return false
+		return ""
 	}
 	cfg := parseWatchSemanticConfig(r.Semantic)
-	if cfg.FilterPrompt == "" {
-		return false
+	if strings.TrimSpace(cfg.FilterPrompt) == "" {
+		return watchSemanticReasonNoFilter
 	}
-	if sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
-		if !sp.s.ext.setting(featureSmallModel).Enabled {
-			return false
-		}
-		if cfg.ProviderID == "" || !sp.s.ext.smallModel.hasProvider(cfg.ProviderID) {
-			return false
-		}
+	if sp.s == nil || sp.s.ext == nil || sp.s.ext.smallModel == nil {
+		return watchSemanticReasonNoModel
 	}
-	return true
+	if !sp.s.ext.setting(featureSmallModel).Enabled {
+		return watchSemanticReasonDisabled
+	}
+	if cfg.ProviderID == "" || !sp.s.ext.smallModel.hasProvider(cfg.ProviderID) {
+		return watchSemanticReasonNoModel
+	}
+	if sp.resolveSemanticHookLocked(r) == nil {
+		return watchSemanticReasonNoModel
+	}
+	return ""
 }
 
 // semanticGate is the transaction-free readiness snapshot for one semantic
@@ -286,6 +303,20 @@ func (sp *Super) semanticGatesLocked() map[string]semanticGate {
 		gates[r.ID] = semanticGate{hook: hook, canRun: hook != nil && sp.canRunSemanticRuleLocked(r)}
 	}
 	return gates
+}
+
+// semanticReadiness reports the unavailable reason for each v7 semantic rule.
+// Ready rules and non-semantic rules are omitted, so an absent key means ready.
+func (sp *Super) semanticReadiness() map[string]string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	out := map[string]string{}
+	for _, r := range sp.watches {
+		if reason := sp.semanticUnavailableReasonLocked(r); reason != "" {
+			out[r.ID] = reason
+		}
+	}
+	return out
 }
 
 func (sp *Super) watchRuleIncludeAIFooter(ruleID string) (include bool, found bool) {
@@ -367,6 +398,24 @@ func (sp *Super) recordWatchSemanticOutcome(ruleID, msgKey, verdict, summary str
 		ruleID, msgKey, now.Unix(), verdict, latencyMs, clip(oneLine(summary), 200), srcLabel, preview, now.UnixMilli()); err != nil {
 		log.Printf("watch %s: record %s outcome for %s: %v", ruleID, verdict, msgKey, err)
 	}
+}
+
+const watchSemanticUnavailableSummary = "缺少可用模型，分类器未运行，规则未消费"
+
+// recordWatchSemanticUnavailableTx makes a skipped message visible in the hit
+// ledger while a v7 rule's classifier cannot run. It runs inside the caller's
+// write transaction and, like the other skip paths, neither increments
+// HitCount nor consumes an once rule. An already-committed hit row is kept.
+func recordWatchSemanticUnavailableTx(tx *sql.Tx, ruleID, msgKey string, ev IngressEvent, now time.Time) error {
+	fresh, err := claimWatchHit(tx, ruleID, msgKey, "semantic", now)
+	if err != nil || !fresh {
+		return err
+	}
+	srcLabel, preview := watchHitPresentation(ev)
+	_, err = tx.Exec(`UPDATE ext_watch_hits SET verdict = ?, summary = ?, source_label = ?, msg_preview = ?, created_at = ?
+		WHERE rule_id = ? AND msg_key = ?`,
+		watchVerdictError, clip(oneLine(watchSemanticUnavailableSummary), 200), srcLabel, preview, now.UnixMilli(), ruleID, msgKey)
+	return err
 }
 
 func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode, summary string) string {
