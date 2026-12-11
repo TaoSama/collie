@@ -280,9 +280,15 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.mu.Unlock()
 	reply := sp.lastAssistantForSettlement(ctx, &snapshot, snapshot.ReportAt)
 	summary := reply.text
-	stop, errorScreen, hasErrorScreen := sp.workerAgentErrorAndScreen(ctx, &snapshot, summary)
+	stop, errorScreen, screenReadable := sp.workerAgentErrorAndScreen(ctx, &snapshot, summary)
+	if !screenReadable {
+		// The terminal cannot be read right now. Settling anyway would publish
+		// a normal "finished a turn" even when the last screen holds a provider
+		// error, so keep the background wait parked and retry on the next tick.
+		return
+	}
 	var screenEvidence screenReportEvidence
-	if hasErrorScreen && !snapshot.ReportAt.IsZero() {
+	if !snapshot.ReportAt.IsZero() {
 		screenEvidence.sawReport, screenEvidence.toolAfter, _ = inspectScreenPostReportTools(errorScreen)
 	}
 	var run *runInfo
@@ -517,20 +523,27 @@ func (sp *Super) clearConvTrigger(w *Worker, trigger string) {
 	}
 }
 
-// workerAgentError reads the bottom of a worker's terminal after a turn:
-// what its agent printed when it gave up, or "". A line that is also in its
-// last message is the work talking about such things, not the agent.
+// workerAgentError reads the bottom of a worker's terminal after a turn and
+// returns only the stop message, treating an unreadable terminal as no stop.
+// Callers that must distinguish a read failure from a clean screen use
+// workerAgentErrorAndScreen directly.
 func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string) string {
 	msg, _, _ := sp.workerAgentErrorAndScreen(ctx, w, summary)
 	return msg
 }
 
-func (sp *Super) workerAgentErrorAndScreen(ctx context.Context, w *Worker, summary string) (string, string, bool) {
+// workerAgentErrorAndScreen reads the bottom of a worker's terminal after a
+// turn: what its agent printed when it gave up, or "". The third result reports
+// whether the terminal was actually read; a failed read must never look like a
+// clean screen. A line that is also in its last message is the work talking
+// about such things, not the agent.
+func (sp *Super) workerAgentErrorAndScreen(ctx context.Context, w *Worker, summary string) (msg string, screen string, readable bool) {
 	if w.PaneID == "" {
 		return "", "", false
 	}
 	rr, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40)
 	if err != nil {
+		log.Printf("worker %s: terminal unreadable while settling turn, keep waiting: %v", w.Name, err)
 		return "", "", false
 	}
 	return agentStopLine(rr.Text, summary), rr.Text, true

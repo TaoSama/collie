@@ -28,7 +28,10 @@ type fakeHerdr struct {
 	onAgentGet       func()
 	processInfoError *HerdrError
 	readError        *HerdrError
-	promptError      *HerdrError
+	// recentUnwrappedError fails only recent_unwrapped reads, letting a test
+	// keep the detection footer readable while the settlement screen is not.
+	recentUnwrappedError *HerdrError
+	promptError          *HerdrError
 	promptWorking    int // fail this many first prompts with the transient working state
 	createError      *HerdrError
 	startError       *HerdrError
@@ -316,6 +319,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 	case "pane.read":
 		if f.readError != nil {
 			return nil, f.readError
+		}
+		if f.recentUnwrappedError != nil && str("source") == "recent_unwrapped" {
+			return nil, f.recentUnwrappedError
 		}
 		if f.readEntered != nil {
 			select {

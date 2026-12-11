@@ -62,6 +62,40 @@ func TestTickWaitsForWorkerBackground(t *testing.T) {
 	}
 }
 
+func TestTickSettlementWaitsWhenTerminalUnreadable(t *testing.T) {
+	f, sp, p := simAgent(t)
+	sp.st.Settings.Paused = true
+	w := &Worker{Name: "worker-1", Thread: mainThread, Status: "working", PaneID: "wA:p1"}
+	sp.st.Workers[w.Name] = w
+	ctx := context.Background()
+	p.status, p.detection = "done", "● All work done\n❯"
+	sp.tick(ctx) // arms the background wait
+	w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
+
+	// The footer confirms the turn ended, but the settlement screen read fails.
+	// That must never look like a clean "finished a turn".
+	f.recentUnwrappedError = &HerdrError{Code: "node_unavailable", Message: "fixture node unreachable"}
+	sp.tick(ctx)
+	sp.tick(ctx)
+	if len(sp.st.Triggers) != 0 {
+		t.Fatalf("unreadable terminal settled as a clean turn: %+v", sp.st.Triggers)
+	}
+	if w.Background == nil {
+		t.Fatal("the background wait must stay parked while the terminal is unreadable")
+	}
+
+	// Once the node is readable again, the turn settles normally.
+	f.recentUnwrappedError = nil
+	sp.tick(ctx)
+	got := sp.st.Triggers
+	if len(got) != 1 || !strings.Contains(got[0].Text, "finished a turn") {
+		t.Fatalf("want one normal completion after recovery, got %+v", got)
+	}
+	if w.Background != nil {
+		t.Fatalf("background wait should clear after settlement, got %+v", w.Background)
+	}
+}
+
 func TestTickReportsStalledBackgroundOnce(t *testing.T) {
 	_, sp, p := simAgent(t)
 	sp.st.Settings.Paused = true
