@@ -71,6 +71,7 @@ test("buildReleasePrompt carries deduped entries and explicit rewriting rules", 
   assert.match(prompt, /- \[fix\] correct retry/);
   assert.match(prompt, /禁止逐字照搬/);
   assert.match(prompt, /严禁出现.*SHA/s);
+  assert.match(prompt, /router、worker、trigger、herdr、socket、pane、daemon/);
   assert.match(prompt, /一一对应/);
 });
 
