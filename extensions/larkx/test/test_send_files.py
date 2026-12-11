@@ -9,6 +9,7 @@ import requests
 
 from test_adapter import FakeClient, U, answer, lark
 import lark_files
+import lark_inbox
 from main import Extension
 from peer import Error
 
@@ -157,77 +158,123 @@ class FilePost(unittest.TestCase):
         types = [U.L.messages.PutMessageRequest.FromString(p.payload).type for p in f.client.sent]
         self.assertEqual(types, [3, 3, 2])
 
+class RollbackClient(FakeClient):
+    """First file put is accepted (m1); the second fails. Rollback then talks
+    real gateway frames: cmd 9 deletes, cmd 8 reads the message back."""
+
+    def __init__(self, put_error, *, delete_status=0, delete_error=None, readback_deleted=True):
+        super().__init__(answer("m1"))
+        self.put_error = put_error
+        self.delete_status = delete_status
+        self.delete_error = delete_error
+        self.readback_deleted = readback_deleted
+        self.recalled = []
+        self.pull_count = 0
+
+    def _gateway_post(self, packet):
+        if packet.cmd == 5:
+            req = U.L.messages.PutMessageRequest.FromString(packet.payload)
+            if req.type == 3 and len(self.sent) == 1:
+                raise self.put_error
+            return super()._gateway_post(packet)
+        if packet.cmd == 9:
+            req = U.L.messages.DeleteMessageRequest.FromString(packet.payload)
+            self.recalled.append(req.id)
+            if self.delete_error is not None:
+                raise self.delete_error
+            # HTTP 200 frame; the business answer lives in Packet.status.
+            return U.P.Packet(cmd=9, status=self.delete_status).SerializeToString()
+        if packet.cmd == 8:
+            self.pull_count += 1
+            status = U.L.entities.Message.DELETED if self.readback_deleted else U.L.entities.Message.NORMAL
+            _, _, response = U.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
+            payload = U.gateway.request_from_dict(response, {
+                "messages": {"m1": {"id": "m1", "chatId": "41", "type": 3, "status": status}},
+            }).SerializeToString()
+            return U.P.Packet(cmd=8, payload=payload).SerializeToString()
+        raise AssertionError("unexpected gateway cmd %s" % packet.cmd)
+
+
+def rollback_backend(client):
+    f = lark.Feishu(U, "feishu", lambda _: None)
+    f.client = client
+    f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
+    return f
+
+
+def two_files():
+    return lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+
+
+class FilePost(unittest.TestCase):
+    def _send(self, f, files, text="", **kwargs):
+        replies = UploadResponses(files[0].content)
+        with patch.object(lark_files.requests, "post", side_effect=replies):
+            mid = f.post("41", text, files=files, **kwargs)
+        return mid
+
+    def test_file_only_sends_a_type_3_message(self):
+        f = backend()
+        files = lark_files.decode_files([blob()])
+        self.assertEqual(self._send(f, files), "123")
+        packet, = f.client.sent
+        req = U.L.messages.PutMessageRequest.FromString(packet.payload)
+        self.assertEqual((packet.cmd, req.type, req.chatId), (5, 3, "41"))  # type 3 = FILE
+        self.assertEqual((req.content.fileKey, req.content.fileName, req.content.fileMime),
+                         (FILE_KEY, "probe.zip", "application/zip"))
+        self.assertEqual(req.content.fileSize, files[0].size)
+        self.assertIn(req.cid, f.own_cids)
+
+    def test_files_go_before_the_rich_post(self):
+        f = backend()
+        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw", mime="application/octet-stream")])
+        self._send(f, files, text="说明")
+        self.assertEqual(len(f.client.sent), 3)
+        types = [U.L.messages.PutMessageRequest.FromString(p.payload).type for p in f.client.sent]
+        self.assertEqual(types, [3, 3, 2])
+
     def test_failed_put_recalls_the_file_messages_already_sent(self):
-        class FlakyClient(FakeClient):
-            def __init__(self):
-                super().__init__(answer("m1"))
-                self.recalled = []
-
-            def _gateway_post(self, packet):
-                req = U.L.messages.PutMessageRequest.FromString(packet.payload)
-                if req.type == 3 and len(self.sent) == 1:
-                    raise requests.HTTPError("400", response=SimpleNamespace(status_code=400))
-                return super()._gateway_post(packet)
-
-            def api(self, name, data):
-                self.recalled.append((name, data))
-                return {}
-
-        f = lark.Feishu(U, "feishu", lambda _: None)
-        f.client = FlakyClient()
-        f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
-        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+        client = RollbackClient(requests.HTTPError("400", response=SimpleNamespace(status_code=400)))
+        f = rollback_backend(client)
         with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
             with self.assertRaises(lark.NotSent):
-                f.post("41", "", files=files)
-        self.assertEqual(f.client.recalled, [("messages.DeleteMessageRequest", {"id": "m1"})])
+                f.post("41", "", files=two_files())
+        # A status-checked delete followed by a readback that sees the message gone.
+        self.assertEqual(client.recalled, ["m1"])
+        self.assertGreaterEqual(client.pull_count, 1)
 
     def test_unsure_outcome_also_recalls_confirmed_messages(self):
-        class UnsureClient(FakeClient):
-            def __init__(self):
-                super().__init__(answer("m1"))
-                self.recalled = []
-
-            def _gateway_post(self, packet):
-                req = U.L.messages.PutMessageRequest.FromString(packet.payload)
-                if req.type == 3 and len(self.sent) == 1:
-                    raise requests.ReadTimeout("no answer")
-                return super()._gateway_post(packet)
-
-            def api(self, name, data):
-                self.recalled.append((name, data))
-                return {}
-
-        f = lark.Feishu(U, "feishu", lambda _: None)
-        f.client = UnsureClient()
-        f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
-        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+        client = RollbackClient(requests.ReadTimeout("no answer"))
+        f = rollback_backend(client)
         with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
             with self.assertRaises(lark.Unsure):
-                f.post("41", "", files=files)
-        self.assertEqual(f.client.recalled, [("messages.DeleteMessageRequest", {"id": "m1"})])
+                f.post("41", "", files=two_files())
+        self.assertEqual(client.recalled, ["m1"])
+        self.assertGreaterEqual(client.pull_count, 1)
 
-    def test_failed_recall_settles_as_unsure_and_keeps_the_ref(self):
-        class RecallFailClient(FakeClient):
-            def __init__(self):
-                super().__init__(answer("m1"))
-
-            def _gateway_post(self, packet):
-                req = U.L.messages.PutMessageRequest.FromString(packet.payload)
-                if req.type == 3 and len(self.sent) == 1:
-                    raise requests.HTTPError("400", response=SimpleNamespace(status_code=400))
-                return super()._gateway_post(packet)
-
-            def api(self, name, data):
-                raise RuntimeError("recall rejected")
-
-        f = lark.Feishu(U, "feishu", lambda _: None)
-        f.client = RecallFailClient()
-        f.client.auth = SimpleNamespace(region=U.region.get_region("feishu"), cookies={"session": "t"})
-        files = lark_files.decode_files([blob("a.zip"), blob("b.bin", b"raw")])
+    def test_recall_business_status_403_settles_as_unsure(self):
+        # HTTP 200 carrying Packet.status=403 is a gateway refusal: without the
+        # business-status check the recall would look successful.
+        client = RollbackClient(requests.HTTPError("400", response=SimpleNamespace(status_code=400)),
+                                delete_status=403)
+        f = rollback_backend(client)
         with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
             with self.assertRaisesRegex(lark.Unsure, "撤回失败"):
-                f.post("41", "", files=files)
+                f.post("41", "", files=two_files())
+        self.assertEqual(client.recalled, ["m1"])  # the delete was attempted and refused
+        self.assertEqual(client.pull_count, 0)     # nothing to read back after the refusal
+
+    def test_recall_not_confirmed_by_readback_settles_as_unsure(self):
+        # The delete answers success, but every readback still shows NORMAL:
+        # the recall is unconfirmed, so the ref must stay uncertain.
+        client = RollbackClient(requests.HTTPError("400", response=SimpleNamespace(status_code=400)),
+                                readback_deleted=False)
+        f = rollback_backend(client)
+        with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
+            with self.assertRaisesRegex(lark.Unsure, "撤回失败"):
+                f.post("41", "", files=two_files())
+        self.assertEqual(client.recalled, ["m1"])
+        self.assertEqual(client.pull_count, len(lark_inbox.RECALL_READBACK_WAITS))
 
     def test_publish_opens_one_topic_for_every_file(self):
         f = backend()
@@ -318,3 +365,22 @@ class FileDelivery(unittest.TestCase):
         with self.assertRaises(Error) as again:
             ext.send({"ref": "out-uncertain", "chat": "41", "files": [blob()]})
         self.assertEqual(again.exception.code, "uncertain")
+
+    def test_recall_status_403_keeps_the_ref_claim_without_clearing_it(self):
+        # R2 P1-2 end to end: a business-level recall refusal settles
+        # uncertain, leaves the durable claim in place and never resends.
+        client = RollbackClient(requests.HTTPError("400", response=SimpleNamespace(status_code=400)),
+                                delete_status=403)
+        f = rollback_backend(client)
+        ext = extension(self.data, f)
+        payload = [blob("a.zip"), blob("b.bin", b"raw")]
+        with patch.object(lark_files.requests, "post", side_effect=UploadResponses(b"raw")):
+            with self.assertRaises(Error) as err:
+                ext.send({"ref": "out-recall-403", "chat": "41", "files": payload})
+            self.assertEqual(err.exception.code, "uncertain")
+        self.assertEqual(client.recalled, ["m1"])
+        with self.assertRaises(Error) as again:
+            ext.send({"ref": "out-recall-403", "chat": "41", "files": payload})
+        self.assertEqual(again.exception.code, "uncertain")
+        # The retry never reached the gateway: the claim blocked the resend.
+        self.assertEqual(client.recalled, ["m1"])

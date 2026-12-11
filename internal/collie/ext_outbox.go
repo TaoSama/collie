@@ -307,7 +307,7 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 			o.Files = append(o.Files, of)
 		}
 		if len(links) > 0 && kind != extproto.KindResult {
-			text += "\n\n文件太大，发下载链接（24 小时内有效）：\n" + strings.Join(links, "\n")
+			text += "\n\n" + bigFileLinkText(links)
 		}
 	}
 	full := text

@@ -120,12 +120,14 @@ class FeishuSending:
             raise NotSent(str(e)) from e
 
     def _rollback(self, client, sent_ids):
-        """Recalls confirmed messages. Any failed recall means external side
-        effects may remain, so the caller must settle the ref as uncertain."""
+        """Recalls confirmed messages. The gateway's business status and the
+        readback are both checked: a refusal (even HTTP 200 with a non-zero
+        Packet.status) or an unconfirmed deletion means external side effects
+        may remain, so the caller must settle the ref as uncertain."""
         failed = []
         for mid in sent_ids:
             try:
-                client.api("messages.DeleteMessageRequest", {"id": mid})
+                self.native_inbox.recall_just_sent(client, mid)
             except Exception as e:
                 failed.append(mid)
                 log.warning("could not recall partial file send %s: %s", mid, e)
