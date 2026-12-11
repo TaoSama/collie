@@ -289,6 +289,10 @@ func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 type semanticGate struct {
 	hook   IngressSemanticHook
 	canRun bool
+	// reason explains why canRun is false; empty when the rule can run. It is
+	// resolved outside the write transaction so the ledger records the actual
+	// cause instead of re-reading extension locks inside the transaction.
+	reason string
 }
 
 // semanticGatesLocked snapshots the classifier gate of every semantic rule.
@@ -300,7 +304,12 @@ func (sp *Super) semanticGatesLocked() map[string]semanticGate {
 			continue
 		}
 		hook := sp.resolveSemanticHookLocked(r)
-		gates[r.ID] = semanticGate{hook: hook, canRun: hook != nil && sp.canRunSemanticRuleLocked(r)}
+		canRun := hook != nil && sp.canRunSemanticRuleLocked(r)
+		gate := semanticGate{hook: hook, canRun: canRun}
+		if !canRun {
+			gate.reason = sp.semanticUnavailableReasonLocked(r)
+		}
+		gates[r.ID] = gate
 	}
 	return gates
 }
@@ -400,13 +409,33 @@ func (sp *Super) recordWatchSemanticOutcome(ruleID, msgKey, verdict, summary str
 	}
 }
 
-const watchSemanticUnavailableSummary = "缺少可用模型，分类器未运行，规则未消费"
+// Ledger summaries for each unavailability reason. They stay payload-free and
+// explain why the matching message was skipped without consuming the rule.
+const (
+	watchSemanticSummaryModel    = "缺少可用模型，分类器未运行，规则未消费"
+	watchSemanticSummaryDisabled = "小模型接入总开关已关闭，分类器未运行，规则未消费"
+	watchSemanticSummaryNoFilter = "判别提示词缺失，分类器未运行，规则未消费"
+)
+
+func watchSemanticUnavailableSummary(reason string) string {
+	switch reason {
+	case watchSemanticReasonDisabled:
+		return watchSemanticSummaryDisabled
+	case watchSemanticReasonNoFilter:
+		return watchSemanticSummaryNoFilter
+	default:
+		return watchSemanticSummaryModel
+	}
+}
 
 // recordWatchSemanticUnavailableTx makes a skipped message visible in the hit
 // ledger while a v7 rule's classifier cannot run. It runs inside the caller's
 // write transaction and, like the other skip paths, neither increments
 // HitCount nor consumes an once rule. An already-committed hit row is kept.
-func recordWatchSemanticUnavailableTx(tx *sql.Tx, ruleID, msgKey string, ev IngressEvent, now time.Time) error {
+// The reason was resolved before the transaction and drives a cause-specific
+// summary so a disabled switch or missing prompt is never logged as a missing
+// model.
+func recordWatchSemanticUnavailableTx(tx *sql.Tx, ruleID, msgKey, reason string, ev IngressEvent, now time.Time) error {
 	fresh, err := claimWatchHit(tx, ruleID, msgKey, "semantic", now)
 	if err != nil || !fresh {
 		return err
@@ -414,7 +443,7 @@ func recordWatchSemanticUnavailableTx(tx *sql.Tx, ruleID, msgKey string, ev Ingr
 	srcLabel, preview := watchHitPresentation(ev)
 	_, err = tx.Exec(`UPDATE ext_watch_hits SET verdict = ?, summary = ?, source_label = ?, msg_preview = ?, created_at = ?
 		WHERE rule_id = ? AND msg_key = ?`,
-		watchVerdictError, clip(oneLine(watchSemanticUnavailableSummary), 200), srcLabel, preview, now.UnixMilli(), ruleID, msgKey)
+		watchVerdictError, clip(oneLine(watchSemanticUnavailableSummary(reason)), 200), srcLabel, preview, now.UnixMilli(), ruleID, msgKey)
 	return err
 }
 
