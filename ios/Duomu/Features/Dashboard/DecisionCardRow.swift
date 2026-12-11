@@ -165,12 +165,12 @@ struct AutoPickCountdownRow: View {
 
     var body: some View {
         let palette = DuomuPalette.forScheme(colorScheme)
-        HStack(spacing: 8) {
-            Image(systemName: "clock")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.fg3)
-            TimelineView(.periodic(from: Date(), by: 1)) { context in
-                let remaining = AutoPickCountdown.remainingSeconds(deadline: info.deadline, now: context.date)
+        TimelineView(.periodic(from: Date(), by: 1)) { context in
+            let remaining = AutoPickCountdown.remainingSeconds(deadline: info.deadline, now: context.date)
+            HStack(spacing: 8) {
+                Image(systemName: "clock")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.fg3)
                 if remaining > 0 {
                     Text(String(
                         format: String(localized: "autopick.countdown.after", defaultValue: "%@ 后按推荐执行"),
@@ -188,31 +188,33 @@ struct AutoPickCountdownRow: View {
                     .monospacedDigit()
                     .foregroundStyle(palette.attn)
                 }
-            }
-            Spacer(minLength: 4)
-            Button(action: onCancel) {
-                HStack(spacing: 4) {
-                    if cancelling {
-                        ProgressView()
-                            .controlSize(.mini)
+                Spacer(minLength: 4)
+                if remaining > 0 {
+                    Button(action: onCancel) {
+                        HStack(spacing: 4) {
+                            if cancelling {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                            Text(cancelling
+                                 ? String(localized: "autopick.cancel.in_progress", defaultValue: "取消中…")
+                                 : String(localized: "autopick.cancel", defaultValue: "取消代选"))
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(palette.fg3)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                .foregroundStyle(palette.line2)
+                        )
                     }
-                    Text(cancelling
-                         ? String(localized: "autopick.cancel.in_progress", defaultValue: "取消中…")
-                         : String(localized: "autopick.cancel", defaultValue: "取消代选"))
-                        .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .disabled(cancelling || actionInFlight)
+                    .accessibilityLabel(String(localized: "autopick.cancel.a11y", defaultValue: "取消推荐项倒计时代选，卡片继续等待手动选择"))
                 }
-                .foregroundStyle(palette.fg3)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .foregroundStyle(palette.line2)
-                )
             }
-            .buttonStyle(.plain)
-            .disabled(cancelling || actionInFlight)
-            .accessibilityLabel(String(localized: "autopick.cancel.a11y", defaultValue: "取消推荐项倒计时代选，卡片继续等待手动选择"))
         }
         .padding(.top, 1)
     }
