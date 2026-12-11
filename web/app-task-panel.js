@@ -26,7 +26,7 @@ collieApp.register(function* (shared) {
   // TASK_REFRESH_MS: how stale the task files may get while the panel is open.
   const TASK_REFRESH_MS = 10e3;
   let taskFiles = null, taskAt = 0, taskFreshness = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
-  let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
+  let taskFollowup = {}, taskFollowupDeliveries = {}, taskTimezone = "", taskReminderEdit = null;
   let taskTab = "topics", taskScrollRestore = 0, taskPanelLayer = 0;
   const foldedTaskGroups = new Set();
   const taskParseCache = window.collieTasks.parseCache();
@@ -162,10 +162,29 @@ collieApp.register(function* (shared) {
       : (globalThis.CollieI18n?.t("task.checkAgain", { when }) ?? `${when} 再查`)) : "";
     const line = [state[f.status] || (globalThis.CollieI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`), whenText, f.detail].filter(Boolean);
     return `<div class="tp-followup">${(0, shared.esc)(line.join(" · "))}</div>
+      ${taskFollowupDeliveriesHTML(path)}
       <div class="tp-actions">
         ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${(0, shared.esc)(question)}">${(0, shared.esc)(decision ? (globalThis.CollieI18n?.t("task.openQuestion") ?? "打开原问题") : (globalThis.CollieI18n?.t("task.viewQuestion") ?? "查看原问题"))}</button>` : ""}
         <button type="button" class="chip tp-chip" data-task-remind>${(0, shared.esc)(globalThis.CollieI18n?.t("task.changeRemind") ?? "改提醒时间")}</button>${delivery}${memory}
       </div>`;
+  }
+  // Delivery state projected onto this task: the scheduled review handed to
+  // Collie, and nudges sent to workers (collie send --task). Reuses the chat
+  // receipt visual language; the rows have no actions because some have no
+  // chat entry of their own.
+  function taskFollowupDeliveriesHTML(path) {
+    const rows = taskFollowupDeliveries[path];
+    if (!Array.isArray(rows) || !rows.length || !window.collieDeliveryReceipts) return "";
+    const kindLabel = (kind) => kind === "review"
+      ? (globalThis.CollieI18n?.t("task.reviewNudge") ?? "核查")
+      : (globalThis.CollieI18n?.t("task.nudge") ?? "催办");
+    const items = rows.map((d) => {
+      const r = d.receipt;
+      if (!r?.state) return "";
+      const at = r.received ? `<time class="tp-delivery-time">${(0, shared.esc)(shared.hhmm(r.received))}</time>` : "";
+      return `<div class="tp-delivery" data-delivery-trigger="${(0, shared.esc)(d.trigger_id || "")}"><span class="tp-delivery-where">${(0, shared.esc)(kindLabel(d.kind))} · ${(0, shared.esc)(d.target || "Collie")}</span>${window.collieDeliveryReceipts.status(r.state, at)}</div>`;
+    }).join("");
+    return items ? `<div class="tp-deliveries">${items}</div>` : "";
   }
   // A worker on a task by the name the file uses, its session title after.
   function taskChipHTML(w) {
@@ -265,6 +284,7 @@ collieApp.register(function* (shared) {
     taskParseCache.clear();
     taskLoad = taskFiles = null;
     taskFollowup = {};
+    taskFollowupDeliveries = {};
     taskAt = 0;
     taskFreshness = 0;
     taskTimezone = taskErr = "";
@@ -315,6 +335,7 @@ collieApp.register(function* (shared) {
       taskFiles = data.files || [];
       taskParseCache.retain(taskFiles);
       taskFollowup = data.followup || {};
+      taskFollowupDeliveries = data.followup_deliveries || {};
       taskTimezone = data.timezone || "";
       taskFreshness = reqFreshness;
       taskErr = "";

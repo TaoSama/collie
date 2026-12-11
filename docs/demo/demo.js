@@ -629,6 +629,15 @@
     "tasks/v1.4-release.md": { status: "waiting", detail: "确认是否直接开 PR", next_at: later(60 * 18), version: 1 },
     "tasks/e2e-linux.md": { status: "review", detail: "核对 3 条截图差异", next_at: later(30), version: 1 },
   };
+  // Mock follow-up deliveries: a scheduled review handed to Collie, plus a
+  // queued nudge and one confirmed in the worker's session. All mock data.
+  const followupDeliveries = {
+    "tasks/e2e-linux.md": [
+      { kind: "nudge", trigger_id: "t9102", target: "worker-e2e", receipt: { state: "queued", received: ago(3) } },
+      { kind: "nudge", trigger_id: "t9088", target: "worker-e2e", receipt: { state: "in_session", received: ago(60 * 42) } },
+      { kind: "review", trigger_id: "t9071", target: "collie", receipt: { state: "delivered", received: ago(60 * 43) } },
+    ],
+  };
   const settings = {
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
@@ -1964,7 +1973,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (method === "GET" && q.get("area") === "tasks") {
         const release = taskFollowup["tasks/v1.4-release.md"];
         release.decision = computePending().some((e) => e.id === taskDecision.id) ? taskDecision.id : "";
-        return json({ files: memory.files.filter((f) => /^tasks\/[^/]+\.md$/.test(f.name)).map((file) => ({ ...file, projects: demoTaskProjects[file.name] })), followup: taskFollowup, timezone: "UTC" });
+        return json({ files: memory.files.filter((f) => /^tasks\/[^/]+\.md$/.test(f.name)).map((file) => ({ ...file, projects: demoTaskProjects[file.name] })), followup: taskFollowup, followup_deliveries: followupDeliveries, timezone: "UTC" });
       }
       if (method === "POST" && body.path) {
         const f = memory.files.find((x) => x.name === body.path);
