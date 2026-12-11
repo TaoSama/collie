@@ -34,6 +34,7 @@ type HostResourceSample struct {
 	SwapFreeBytes  uint64    `json:"swap_free_bytes,omitempty"`
 	Load1          float64   `json:"load1,omitempty"`
 	HasLoad        bool      `json:"has_load,omitempty"`
+	CPU            *float64  `json:"cpu,omitempty"`
 	Cores          int       `json:"cores,omitempty"`
 	PSISomeAvg10   float64   `json:"psi_some_avg10,omitempty"`
 	PSIFullAvg10   float64   `json:"psi_full_avg10,omitempty"`
@@ -156,43 +157,23 @@ func parseLinuxPSIMemory(raw string) (someAvg10, fullAvg10 float64) {
 	return someAvg10, fullAvg10
 }
 
-func parseDarwinVMStat(raw string, memTotal uint64) (HostResourceSample, bool) {
+func parseDarwinMemoryLevel(raw string, memTotal uint64) (uint64, bool) {
 	if memTotal == 0 {
-		return HostResourceSample{}, false
+		return 0, false
 	}
-	pageSize := uint64(4096)
-	var freeP, inactiveP, specP uint64
-	found := false
-	for _, line := range strings.Split(raw, "\n") {
-		if idx := strings.Index(line, "page size of "); idx >= 0 {
-			if f := strings.Fields(line[idx+len("page size of "):]); len(f) > 0 {
-				if ps, err := strconv.ParseUint(f[0], 10, 64); err == nil && ps > 0 {
-					pageSize = ps
-				}
-			}
-			continue
-		}
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		n, err := strconv.ParseUint(strings.TrimRight(strings.TrimSpace(val), "."), 10, 64)
-		if err != nil {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "Pages free":
-			freeP, found = n, true
-		case "Pages inactive":
-			inactiveP, found = n, true
-		case "Pages speculative":
-			specP, found = n, true
-		}
+	level, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil || level > 100 {
+		return 0, false
 	}
-	if !found {
-		return HostResourceSample{}, false
+	return memTotal * level / 100, true
+}
+
+func readDarwinMemoryAvailable(ctx context.Context, memTotal uint64) (uint64, bool) {
+	raw, err := guardRunCmd(ctx, "sysctl", "-n", "kern.memorystatus_level")
+	if err != nil {
+		return 0, false
 	}
-	return HostResourceSample{TotalBytes: memTotal, AvailableBytes: min((freeP+inactiveP+specP)*pageSize, memTotal)}, true
+	return parseDarwinMemoryLevel(string(raw), memTotal)
 }
 
 func parseDarwinLoad1(raw string) (float64, bool) {
@@ -212,7 +193,9 @@ func readHostResourcesAt(goos, procRoot string, numCPU int, sysmon *sysMonitor) 
 
 func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon *sysMonitor) (HostResourceSample, bool) {
 	now := time.Now().UTC()
-	// Reuse existing sysmon 10s sample when fresh (avoids extra vm_stat/sysctl forks on macOS).
+	// Reuse sysmon's 10s load and CPU sample when fresh. Darwin's available
+	// memory comes from the kernel memory level rather than Activity Monitor's
+	// memory-used figure, which excludes reusable file-backed and cached pages.
 	if sysmon != nil && procRoot == defaultProcRoot {
 		if sm, cores, ok := sysmon.latestSample(now); ok && sm.MemTotal > 0 {
 			avail := uint64(0)
@@ -224,6 +207,7 @@ func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon 
 			s := HostResourceSample{
 				TotalBytes:     sm.MemTotal,
 				AvailableBytes: avail,
+				CPU:            sm.CPU,
 				Cores:          cores,
 				OS:             goos,
 				SampledAt:      sampledAt,
@@ -234,6 +218,15 @@ func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon 
 			}
 			if sm.Load != nil && *sm.Load >= 0 {
 				s.Load1, s.HasLoad = *sm.Load, true
+			}
+			if goos == "darwin" {
+				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				defer cancel()
+				available, ok := readDarwinMemoryAvailable(ctx, s.TotalBytes)
+				if !ok {
+					return HostResourceSample{}, false
+				}
+				s.AvailableBytes = available
 			}
 			if goos == "linux" {
 				if psi, err := os.ReadFile(filepath.Join(procRoot, "pressure", "memory")); err == nil {
@@ -276,14 +269,11 @@ func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon 
 		if err != nil || total == 0 {
 			return HostResourceSample{}, false
 		}
-		rawVM, err := guardRunCmd(ctx, "vm_stat")
-		if err != nil {
-			return HostResourceSample{}, false
-		}
-		s, ok := parseDarwinVMStat(string(rawVM), total)
+		available, ok := readDarwinMemoryAvailable(ctx, total)
 		if !ok {
 			return HostResourceSample{}, false
 		}
+		s := HostResourceSample{TotalBytes: total, AvailableBytes: available}
 		if rawLoad, err := guardRunCmd(ctx, "sysctl", "-n", "vm.loadavg"); err == nil {
 			if l1, lok := parseDarwinLoad1(string(rawLoad)); lok {
 				s.Load1, s.HasLoad = l1, true
@@ -413,4 +403,3 @@ func readProcessTreeRSSMapAt(goos, procRoot string, rootPIDs []int) map[int]uint
 		return nil
 	}
 }
-

@@ -28,27 +28,28 @@ const (
 	guardMiB uint64 = 1024 * guardKiB
 	guardGiB uint64 = 1024 * guardMiB
 
-	guardCacheTTL             = 15 * time.Second
-	guardStaleTTL             = 60 * time.Second
-	guardRemoteTimeout        = 2 * time.Second
-	guardAlertCooldown        = 15 * time.Minute
-	guardRSSNormalInterval    = 30 * time.Second
-	guardConfirmSamples       = 2
-	guardCriticalSurfaceDelay = 90 * time.Second
-	guardWarnIdleLimit        = 2 * time.Minute
-	guardCritIdleLimit        = 30 * time.Second
-	guardWarnFloorLarge       = 4 * guardGiB
-	guardWarnFloorSmall       = 2 * guardGiB
-	guardWarnSmallHostMax     = 32 * guardGiB
-	guardCritFloor            = 2 * guardGiB
-	guardHysteresisMinGap     = 512 * guardMiB
-	guardWorkerRSSWarnCap     = 24 * guardGiB
-	guardPSICritEnter         = 15.0
-	guardPSICritExit          = 10.0
-	guardLoadWarnEnterMult    = 1.5
-	guardLoadWarnExitMult     = 1.0
-	guardLoadCritEnterMult    = 3.0
-	guardLoadCritExitMult     = 2.0
+	guardCacheTTL                = 15 * time.Second
+	guardStaleTTL                = 60 * time.Second
+	guardRemoteTimeout           = 2 * time.Second
+	guardAlertCooldown           = 15 * time.Minute
+	guardRSSNormalInterval       = 30 * time.Second
+	guardConfirmSamples          = 2
+	guardCriticalSurfaceDelay    = 90 * time.Second
+	guardWarnIdleLimit           = 2 * time.Minute
+	guardCritIdleLimit           = 30 * time.Second
+	guardWarnFloorLarge          = 4 * guardGiB
+	guardWarnFloorSmall          = 2 * guardGiB
+	guardWarnSmallHostMax        = 32 * guardGiB
+	guardCritFloor               = 2 * guardGiB
+	guardHysteresisMinGap        = 512 * guardMiB
+	guardWorkerRSSWarnCap        = 24 * guardGiB
+	guardPSICritEnter            = 15.0
+	guardPSICritExit             = 10.0
+	guardLoadWarnEnterMult       = 1.5
+	guardLoadWarnExitMult        = 1.0
+	guardLoadCritEnterMult       = 3.0
+	guardLoadCritExitMult        = 2.0
+	guardDarwinLoadMinCPUPercent = 90.0
 )
 
 type guardLevel uint8
@@ -307,15 +308,20 @@ func classifyMemCandidate(cur guardLevel, avail uint64, psiFull float64, th memT
 	}
 }
 
-func classifyLoadCandidate(cur guardLevel, load1 float64, hasLoad bool, cores int) guardLevel {
-	if !hasLoad || cores <= 0 {
+func classifyLoadCandidate(cur guardLevel, s HostResourceSample) guardLevel {
+	if !s.HasLoad || s.Cores <= 0 {
 		return guardLevelNormal
 	}
-	c := float64(cores)
+	// Darwin load includes threads waiting on I/O and waking from sleep. High
+	// load alone is not CPU saturation; require the simultaneous CPU sample.
+	if s.OS == "darwin" && (s.CPU == nil || *s.CPU < guardDarwinLoadMinCPUPercent) {
+		return guardLevelNormal
+	}
+	c := float64(s.Cores)
 	switch {
-	case load1 > guardLoadCritEnterMult*c || (cur == guardLevelCritical && load1 >= guardLoadCritExitMult*c):
+	case s.Load1 > guardLoadCritEnterMult*c || (cur == guardLevelCritical && s.Load1 >= guardLoadCritExitMult*c):
 		return guardLevelCritical
-	case load1 > guardLoadWarnEnterMult*c || (cur >= guardLevelWarning && load1 >= guardLoadWarnExitMult*c):
+	case s.Load1 > guardLoadWarnEnterMult*c || (cur >= guardLevelWarning && s.Load1 >= guardLoadWarnExitMult*c):
 		return guardLevelWarning
 	default:
 		return guardLevelNormal
@@ -380,7 +386,7 @@ func (m *machineResourceState) recordSample(sample HostResourceSample, now time.
 		return prevLevel, m.level, false
 	}
 	memCand := classifyMemCandidate(m.memDim.level, sample.AvailableBytes, sample.PSIFullAvg10, th)
-	loadCand := classifyLoadCandidate(m.loadDim.level, sample.Load1, sample.HasLoad, sample.Cores)
+	loadCand := classifyLoadCandidate(m.loadDim.level, sample)
 	m.memDim.advance(memCand)
 	m.loadDim.advance(loadCand)
 	m.level = max(m.memDim.level, m.loadDim.level)
