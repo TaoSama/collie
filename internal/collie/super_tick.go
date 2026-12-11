@@ -221,6 +221,9 @@ func (sp *Super) tick(parent context.Context) {
 	fin, dead, resumes, noAgentChecks := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
+	// Retry held self @-mention wakes whose finalization previously failed to
+	// persist, so an I/O hiccup does not park an explicit wake until restart.
+	sp.retryReadyHeldSelfMentionsLocked()
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	docTurns := map[string]bool{}

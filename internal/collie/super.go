@@ -551,6 +551,20 @@ func (sp *Super) triggerInMemoryLocked(id string) *Trigger {
 	return nil
 }
 
+// triggerInMemoryByKeyLocked returns the in-memory trigger with the given
+// idempotency key, or nil. Callers must hold sp.mu.
+func (sp *Super) triggerInMemoryByKeyLocked(key string) *Trigger {
+	if key == "" {
+		return nil
+	}
+	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
+		if sp.st.Triggers[i].Key == key {
+			return sp.st.Triggers[i]
+		}
+	}
+	return nil
+}
+
 func (sp *Super) publishTriggerLocked(t *Trigger, th *Thread) {
 	if t == nil {
 		return

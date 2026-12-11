@@ -16,7 +16,6 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	sp, store := h.sp, h.store
 	var (
 		watchWake, watchNotify bool
-		watchHook              IngressSemanticHook
 		watchSem               []watchSemanticDispatch
 		// pendingMaybe / withTrigger route the Feishu pending SSE update through
 		// the signature-aware notifyPending path after the locks release, so a
@@ -28,7 +27,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		kbEvent *IngressEvent
 	)
 	defer func() {
-		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchHook, watchSem)
+		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchSem)
 		if kbEvent != nil {
 			sp.kbEnqueueFromIngress(*kbEvent)
 		}
@@ -252,6 +251,6 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		sp.changed()
 		withTrigger = true
 	}
-	watchWake, watchNotify, watchHook, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
+	watchWake, watchNotify, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
 	return c, t, nil
 }
