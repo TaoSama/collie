@@ -122,7 +122,7 @@
     "changelog.versionCount": ["{count} 个版本", "{count} releases"],
     "changelog.loadedCount": ["{count} 个已加载", "{count} loaded"],
     "changelog.expandDay": ["展开查看这一天的发布记录", "Expand to read this day's releases"],
-    "changelog.moreTopics": ["等", "and more"],
+    "changelog.moreTopics": ["等 {count} 项", "and more ({count} total)"],
     "changelog.end": ["已加载全部发布记录", "All releases loaded"],
     "changelog.dateAdded": ["{date} 新增 {count} 个", "{count} added to {date}"],
     "changelog.dateGroup": ["新增 {date} 分组", "Added the {date} group"],
