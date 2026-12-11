@@ -59,11 +59,12 @@ func TestWatchRuleSemanticMatchIgnoresConversationSwitch(t *testing.T) {
 			want:      true,
 		},
 		{
-			name:      "self chat remains excluded",
+			name:      "self chat matches dm rule scope",
 			chatKind:  chatSelf,
 			replyMode: watchReplyModeApproval,
 			scopes:    []string{watchScopeDM},
 			fromYou:   true,
+			want:      true,
 		},
 		{
 			name:      "dm event must match dm rule scope",
@@ -96,6 +97,77 @@ func TestWatchRuleSemanticMatchIgnoresConversationSwitch(t *testing.T) {
 			got := watchRuleAllowed(ev, rule) && rule.Filter.matches(ev, nil)
 			if got != tc.want {
 				t.Fatalf("semantic match = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWatchFilterDMScopeMatchesSelf(t *testing.T) {
+	tests := []struct {
+		name     string
+		scope    string
+		scopes   []string
+		chatKind string
+		want     bool
+	}{
+		{
+			name:     "array dm matches direct message",
+			scopes:   []string{watchScopeDM},
+			chatKind: watchScopeDM,
+			want:     true,
+		},
+		{
+			name:     "array dm matches self chat",
+			scopes:   []string{watchScopeDM},
+			chatKind: chatSelf,
+			want:     true,
+		},
+		{
+			name:     "single dm matches direct message",
+			scope:    watchScopeDM,
+			chatKind: watchScopeDM,
+			want:     true,
+		},
+		{
+			name:     "single dm matches self chat",
+			scope:    watchScopeDM,
+			chatKind: chatSelf,
+			want:     true,
+		},
+		{
+			name:     "array group still matches selected group",
+			scopes:   []string{watchScopeGroup},
+			chatKind: chatGroup,
+			want:     true,
+		},
+		{
+			name:     "single group still matches group",
+			scope:    watchScopeGroup,
+			chatKind: chatGroup,
+			want:     true,
+		},
+		{
+			name:     "array group still rejects self chat",
+			scopes:   []string{watchScopeGroup},
+			chatKind: chatSelf,
+		},
+		{
+			name:     "single group still rejects self chat",
+			scope:    watchScopeGroup,
+			chatKind: chatSelf,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filter := WatchFilter{
+				Scope:  tc.scope,
+				Scopes: tc.scopes,
+				Chats:  []string{"chat"},
+			}
+			ev := IngressEvent{Chat: "chat", ChatKind: tc.chatKind}
+			if got := filter.matches(ev, nil); got != tc.want {
+				t.Fatalf("matches() = %v, want %v", got, tc.want)
 			}
 		})
 	}
