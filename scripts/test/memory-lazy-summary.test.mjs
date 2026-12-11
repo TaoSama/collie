@@ -142,6 +142,23 @@ test("done files are deduplicated across listing and the lazy full load", () => 
   assert.match(readWeb("app-memory-events-timers.js"), /seenNames/);
 });
 
+test("the lazy done placeholder keeps the same data-path as the loaded group", () => {
+  // A fresh module has the done latch unloaded, so the summary renders the
+  // lazy placeholder. It must carry the same data-path the loaded group uses,
+  // otherwise a poll-driven re-arm swaps the node and drawAuto's open-state
+  // restore (keyed by data-path) collapses the group instead of reloading it.
+  const shared = loadModule();
+  const lazyHTML = shared.memHTML({ dir: "/router", done_count: 1, dreams: [], files: [] });
+  const lazyBox = lazyHTML.match(/<details[^>]*data-done-lazy="1"[^>]*>/)?.[0] || "";
+  assert.match(lazyBox, /class="mem-done"/);
+  assert.match(lazyBox, /data-path="tasks\/done\/"/, "lazy placeholder carries the group data-path");
+
+  // Source-level: both render branches hard-code the same group path.
+  const src = readWeb("app-memory-events-timers.js");
+  const groupPaths = src.match(/data-path="tasks\/done\/"/g) || [];
+  assert.ok(groupPaths.length >= 2, "loaded and lazy done details share data-path tasks/done/");
+});
+
 test("done search hits route through the lazy full-load entry point", () => {
   const src = readWeb("app-memory-events-timers.js");
   // openMemHit must invoke ensureMemPath for tasks/done targets missing a card.
@@ -194,4 +211,69 @@ test("cache pruning keeps dream and done bodies that live outside r.files", () =
   assert.match(src, /\.\.\.memDoneFiles/);
   // A missing listing entry (no mod) must reuse the cached body, not force a refetch.
   assert.match(src, /const wanted = versionInfo\?\.mod \? memVersion\(versionInfo\) : ""/);
+});
+
+test("production poll re-arms and refetches the done group when done_count changes", async () => {
+  const shared = loadModule();
+  const fullCalls = [];
+  // First full=1 has one archived task; the later one (after external archive) has two.
+  shared.api = (path) => {
+    fullCalls.push(path);
+    if (fullCalls.length === 1) {
+      return Promise.resolve({
+        done_count: 1,
+        files: [{ name: "tasks/done/old.md", text: "old body", mod: "2026-12-11T01:00:00Z", size: 8 }],
+        dreams: [],
+      });
+    }
+    return Promise.resolve({
+      done_count: 2,
+      files: [
+        { name: "tasks/done/old.md", text: "old body", mod: "2026-12-11T01:00:00Z", size: 8 },
+        { name: "tasks/done/newly-archived.md", text: "new body", mod: "2026-12-11T02:00:00Z", size: 9 },
+      ],
+      dreams: [],
+    });
+  };
+  const body = {
+    innerHTML: "",
+    _memSig: "",
+    addEventListener() {},
+    querySelector() { return { open: true }; }, // expanded details.mem-done
+  };
+  shared.$ = () => body;
+
+  // Initial summary and first load driven through the same expanded-group
+  // entry the production poll uses (latch starts unloaded + details open).
+  shared.autoData.memory = { dir: "/router", done_count: 1, files: [], dreams: [] };
+  await shared.reloadOpenDoneGroup(shared.autoData.memory);
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 1, "first expansion issues one full=1");
+  assert.equal(shared.autoData.memory.done_count, 1);
+
+  // A production 5s summary poll arrives with done_count 1 -> 2. The poll
+  // entry calls rearm before render and reload after render (drawAuto wiring).
+  const pollSummary = { dir: "/router", done_count: 2, files: [], dreams: [] };
+  const rearmed = shared.rearmDoneGroup(pollSummary);
+  assert.equal(rearmed, true, "changed done_count re-arms the latch");
+  shared.autoData.memory = pollSummary;
+  await shared.reloadOpenDoneGroup(pollSummary);
+
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 2, "poll triggers a second full=1 through single-flight");
+  assert.equal(shared.autoData.memory.done_count, 2, "new signature reconciled");
+
+  // The rendered memory view now contains the externally archived file.
+  const html = shared.memHTML(shared.autoData.memory);
+  assert.match(html, /tasks\/done\/newly-archived\.md/, "newly archived task is rendered after poll refresh");
+  assert.match(html, /tasks\/done\/old\.md/, "previously loaded task is retained");
+
+  // An identical summary must not re-arm or refetch.
+  assert.equal(shared.rearmDoneGroup({ done_count: 2 }), false, "unchanged count does not re-arm");
+  assert.equal(fullCalls.filter((p) => p.includes("full=1")).length, 2, "no extra full=1 for an unchanged summary");
+});
+
+test("drawAuto wires the done re-arm/reload hooks into the real poll render path", () => {
+  const views = readWeb("app-automation-views.js");
+  // The production memory branch must invoke both hooks around memHTML.
+  assert.match(views, /shared\.rearmDoneGroup\)\?\.\(r\)/);
+  assert.match(views, /shared\.reloadOpenDoneGroup\)\?\.\(r\)/);
 });

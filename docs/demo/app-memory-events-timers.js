@@ -11,6 +11,8 @@ collieApp.register(function* (shared) {
     get memParked() { return memParked; }, set memParked(value) { memParked = value; },
     get ensureMemPath() { return ensureMemPath; },
     get invalidateMemText() { return invalidateMemText; },
+    get rearmDoneGroup() { return rearmDoneGroup; },
+    get reloadOpenDoneGroup() { return reloadOpenDoneGroup; },
     get memHTML() { return memHTML; },
     get memSearchInputFocused() { return memSearchInputFocused; },
     get inboxHTML() { return inboxHTML; },
@@ -215,6 +217,23 @@ collieApp.register(function* (shared) {
     // so re-fetch through the single-flight loader and let it re-open.
     if (doneWasOpen && !memDoneLoaded && r.done_count) void ensureDoneFiles();
   };
+
+  // Production poll hook (drawAuto → memHTML), called before the memory HTML is
+  // rebuilt. Re-arms the done latch when the summary's done_count changed, so a
+  // redraw driven by the 5s summary poll picks up external archives/deletes.
+  function rearmDoneGroup(r) {
+    return rearmDoneIfChanged(r);
+  }
+  // Production poll hook, called after the poll renderer replaced the DOM. If
+  // the done group is still expanded and its latch was re-armed, reload it
+  // through the single-flight loader; a collapsed group loads on next expand.
+  function reloadOpenDoneGroup(r) {
+    if (!r?.done_count || memDoneLoaded) return Promise.resolve();
+    const body = (0, shared.$)("#auto-body");
+    // Return the loader promise so callers/tests can await it; drawAuto invokes
+    // it without awaiting, so production remains fire-and-forget.
+    return body?.querySelector("details.mem-done")?.open ? ensureDoneFiles() : Promise.resolve();
+  }
 
   // Memory full-text search served from the hub's FTS5 index. Remote hits are
   // snippet-only by default, so the payload stays light.
@@ -621,7 +640,7 @@ collieApp.register(function* (shared) {
         return `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/^dreams\//, "").replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`;
       }).join("")}</div>` : ""}
       ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-done-lazy="1"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.CollieI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
+        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.CollieI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
   }
 
   function inboxHTML(ts) {
