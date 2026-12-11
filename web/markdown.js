@@ -97,7 +97,11 @@
       if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode, shareBlocks });
       const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
       const langTag = globalThis.CollieI18n?.getLang?.() || "zh";
-      const key = cwd || workers.length ? JSON.stringify([langTag, copyCode, shareBlocks, cwd, workers, text]) : langTag + (copyCode ? "1" : "0") + (shareBlocks ? "1" : "0") + text;
+      // Include the dictionary generation so HTML rendered before a lazy
+      // dictionary loaded (with fallback copy) is not reused afterwards. A
+      // single JSON array key avoids variable-width concatenation ambiguity.
+      const dictVer = globalThis.CollieI18n?.dictVersion?.() ?? 0;
+      const key = JSON.stringify([langTag, dictVer, copyCode, shareBlocks, cwd, workers, text]);
       let out = mdCache.get(key);
       if (out === undefined) {
         out = mdRender(text, { session, rich, relativeFiles, copyCode, shareBlocks, cwd, workers });

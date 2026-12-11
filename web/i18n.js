@@ -87,14 +87,21 @@
   }
 
   const D = { zh: Object.create(null), en: Object.create(null) };
+  // Bumped whenever a dictionary adds entries, so renderers caching
+  // language-dependent output (e.g. Markdown) can invalidate stale HTML built
+  // before a lazy dictionary arrived.
+  let dictVersion = 0;
 
   function add(pairs) {
     if (!pairs || typeof pairs !== "object") return;
+    let added = false;
     for (const [key, pair] of Object.entries(pairs)) {
       if (!Array.isArray(pair) || pair.length !== 2) continue;
       D.zh[key] = pair[0];
       D.en[key] = pair[1];
+      added = true;
     }
+    if (added) dictVersion++;
   }
 
   let curPref = readPref();
@@ -107,6 +114,24 @@
     if (raw === undefined) raw = D.zh[key];
     if (raw === undefined) raw = fallback !== undefined ? fallback : key;
     return interpolate(raw, vars);
+  }
+
+  // tIfKnown resolves a key in one lookup pass and returns null when neither
+  // the active nor fallback dictionary has it, so callers can preserve existing
+  // content instead of falling back to the raw key name.
+  function tIfKnown(key, vars) {
+    const dict = D[curLang] || D.zh;
+    let raw = dict[key];
+    if (raw === undefined) raw = D.zh[key];
+    return raw === undefined ? null : interpolate(raw, vars);
+  }
+
+  // has reports whether a key is known by either the active or fallback
+  // dictionary, so callers (e.g. applyDOM) can leave existing content untouched
+  // instead of overwriting it with the raw key name when a lazy dictionary has
+  // not loaded yet.
+  function has(key) {
+    return tIfKnown(key) !== null;
   }
 
   function tx(key, zh, vars) {
@@ -143,34 +168,45 @@
   function applyDOM(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
     if (!doc || typeof doc.querySelectorAll !== "function") return;
+    // Translate only when the key exists; a missing key (lazy dictionary not
+    // loaded yet) leaves the element's existing content/attribute untouched
+    // instead of exposing the raw key string.
+    const tr = (key) => (key ? tIfKnown(key) : null);
     syncHtmlAttrs();
     doc.querySelectorAll("[data-i18n]").forEach((el) => {
       const k = el.getAttribute("data-i18n");
-      if (k) el.textContent = t(k);
+      const v = k ? tr(k) : null;
+      if (v !== null) el.textContent = v;
     });
     doc.querySelectorAll("[data-i18n-html]").forEach((el) => {
       const k = el.getAttribute("data-i18n-html");
-      if (k) el.innerHTML = t(k);
+      const v = k ? tr(k) : null;
+      if (v !== null) el.innerHTML = v;
     });
     doc.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
       const k = el.getAttribute("data-i18n-placeholder");
-      if (k) el.setAttribute("placeholder", t(k));
+      const v = k ? tr(k) : null;
+      if (v !== null) el.setAttribute("placeholder", v);
     });
     doc.querySelectorAll("[data-i18n-title]").forEach((el) => {
       const k = el.getAttribute("data-i18n-title");
-      if (k) el.title = t(k);
+      const v = k ? tr(k) : null;
+      if (v !== null) el.title = v;
     });
     doc.querySelectorAll("[data-i18n-aria]").forEach((el) => {
       const k = el.getAttribute("data-i18n-aria");
-      if (k) el.setAttribute("aria-label", t(k));
+      const v = k ? tr(k) : null;
+      if (v !== null) el.setAttribute("aria-label", v);
     });
     doc.querySelectorAll("[data-i18n-pick-title]").forEach((el) => {
       const k = el.getAttribute("data-i18n-pick-title");
-      if (k) el.dataset.title = t(k);
+      const v = k ? tr(k) : null;
+      if (v !== null) el.dataset.title = v;
     });
     doc.querySelectorAll("[data-i18n-lead]").forEach((el) => {
       const k = el.getAttribute("data-i18n-lead");
-      if (k) setLeadingText(el, t(k));
+      const v = k ? tr(k) : null;
+      if (v !== null) setLeadingText(el, v);
     });
     const forceRestartBtn = doc.querySelector?.('#collie-menu [data-act="router-restart"]');
     if (forceRestartBtn) forceRestartBtn.textContent = t("collie.menuForceRestart");
@@ -245,9 +281,12 @@
     add,
     t,
     tx,
+    has,
+    tIfKnown,
     getLang: () => curLang,
     getPref: () => curPref,
     isEn: () => curLang === "en",
+    dictVersion: () => dictVersion,
     locale: () => localeFor(curLang),
     htmlLang: () => htmlLang(curLang),
     detectSystemLang,
