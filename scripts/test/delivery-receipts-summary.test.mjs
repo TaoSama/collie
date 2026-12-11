@@ -372,15 +372,15 @@ test("detail read-back step explains the rejection class", () => {
     id: "e20",
     role: "user",
     at: "2026-12-11T03:40:00Z",
-    trigger_id: "t43577",
-    text: "看看这个为什么超时了",
+    trigger_id: "t-sample",
+    text: "示例任务说明",
     receipt: {
-      trigger_id: "t43577",
+      trigger_id: "t-sample",
       entry_id: "e20",
       state: "unknown",
       target: "router",
-      machine_name: "macpro",
-      pane_id: "wCP:p1",
+      machine_name: "sample-host",
+      pane_id: "sample-ws:p1",
       reason: "没能确认终端收到了这条消息",
       reject_class: "generation",
       retry: false,
@@ -390,19 +390,54 @@ test("detail read-back step explains the rejection class", () => {
     failed_items: [],
   };
   const dialog = makeDialog();
-  receipts.detail(dialog, entry, esc, () => "03:40:15", "#/p/wCP%3Ap1", false);
+  receipts.detail(dialog, entry, esc, () => "03:40:15", "#/p/sample-ws%3Ap1", false);
   assert.match(dialog.body.innerHTML, /已有新的重试，旧尝试不再确认/, "reject class must be explained in the read-back step");
   assert.match(dialog.body.innerHTML, /没能确认终端收到了这条消息/, "original reason must remain visible");
 
   // A receipt without a rejection class renders no classification suffix.
   const plain = { ...entry, receipt: { ...entry.receipt, reject_class: "" } };
   const dialog2 = makeDialog();
-  receipts.detail(dialog2, plain, esc, () => "03:40:15", "#/p/wCP%3Ap1", false);
+  receipts.detail(dialog2, plain, esc, () => "03:40:15", "#/p/sample-ws%3Ap1", false);
   assert.doesNotMatch(dialog2.body.innerHTML, /旧尝试不再确认/);
 
   // An unknown class is ignored rather than echoed raw.
   const weird = { ...entry, receipt: { ...entry.receipt, reject_class: "mystery" } };
   const dialog3 = makeDialog();
-  receipts.detail(dialog3, weird, esc, () => "03:40:15", "#/p/wCP%3Ap1", false);
+  receipts.detail(dialog3, weird, esc, () => "03:40:15", "#/p/sample-ws%3Ap1", false);
   assert.doesNotMatch(dialog3.body.innerHTML, /mystery/);
+});
+
+test("screen rejection class does not duplicate the read-back reason", () => {
+  const receipts = loadDeliveryReceipts();
+  const base = {
+    id: "e30",
+    role: "user",
+    at: "2026-12-11T03:40:00Z",
+    trigger_id: "t-screen",
+    text: "示例任务",
+    receipt: {
+      trigger_id: "t-screen",
+      entry_id: "e30",
+      state: "unknown",
+      target: "router",
+      machine_name: "sample-host",
+      pane_id: "sample-ws:p1",
+      reason: "消息停在输入框里，没有提交",
+      reject_class: "screen",
+      started: "2026-12-11T03:40:00Z",
+      finished: "2026-12-11T03:40:15Z",
+    },
+    failed_items: [],
+  };
+  const dialog = makeDialog();
+  receipts.detail(dialog, base, esc, () => "03:40:15", "#/p/sample-ws%3Ap1", false);
+  // The typed-in-box reason stays, but no separate screen classification is appended.
+  assert.match(dialog.body.innerHTML, /消息停在输入框里，没有提交/);
+  assert.doesNotMatch(dialog.body.innerHTML, /终端里没有看到这条消息/);
+
+  // A distinct-dimension class (network) is still appended.
+  const net = { ...base, receipt: { ...base.receipt, reject_class: "network" } };
+  const dialog2 = makeDialog();
+  receipts.detail(dialog2, net, esc, () => "03:40:15", "#/p/sample-ws%3Ap1", false);
+  assert.match(dialog2.body.innerHTML, /网络中断，确认证据未能回传/);
 });

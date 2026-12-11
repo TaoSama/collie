@@ -96,8 +96,11 @@
       : unknown || failed ? [unknown ? "warn" : "bad", unknown && r.started ? tx("rcpt.readBackPrefix", "回读：{reason}", { reason: r.reason }) : r.reason, r.finished]
       : step(tx("rcpt.readBackWait", "回读确认"));
     // Surface which evidence gate refused the attempt so an "unknown" receipt
-    // is diagnosable instead of only carrying a generic sentence.
-    const rejectLabel = rejectClassLabel(r.reject_class);
+    // is diagnosable instead of only carrying a generic sentence. The screen
+    // class restates what r.reason already says (typed in the box / not seen),
+    // so appending it would duplicate or contradict the reason; only classes
+    // that add a distinct dimension (network, pane, generation, log, busy) show.
+    const rejectLabel = r.reject_class === "screen" ? "" : rejectClassLabel(r.reject_class);
     if (rejectLabel && readBack[1]) {
       readBack[1] = `${readBack[1]} · ${rejectLabel}`;
     }
