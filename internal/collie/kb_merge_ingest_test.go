@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ingestKBMergeEvents(t *testing.T, in *kbIngest, events ...kbEvent) {
@@ -109,6 +110,11 @@ func TestKBChainedMergeIngestsIntoCurrentPrimary(t *testing.T) {
 	if _, err := sp.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
+	for _, pair := range [][2]string{{objects[1].ID, objects[0].ID}, {objects[2].ID, objects[1].ID}} {
+		if _, err := sp.mergeObjects(pair[0], pair[1], kbKindChat); err == nil {
+			t.Fatalf("merge %s <- %s must reject a trashed endpoint", pair[0], pair[1])
+		}
+	}
 	if _, err := sp.mergeObjects(objects[2].ID, objects[0].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
@@ -125,4 +131,48 @@ func TestKBChainedMergeIngestsIntoCurrentPrimary(t *testing.T) {
 	}
 	requireKBSearchObject(t, sp, events[1].Text, objects[2].ID)
 	requireKBSearchObject(t, sp, after.Text, objects[2].ID)
+}
+
+func TestKBCurrentObjectIDRejectsMergeCycle(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	in := sp.kb.ingest
+	events := []kbEvent{
+		{Source: "ext:cycle-a", Ref: "conv-a", MsgID: "m1", ChatKind: "dm", Text: "cycle a"},
+		{Source: "ext:cycle-b", Ref: "conv-b", MsgID: "m1", ChatKind: "dm", Text: "cycle b"},
+	}
+	ingestKBMergeEvents(t, in, events...)
+	store := &kbObjectStore{db: sp.db}
+	objects := make([]*kbObject, len(events))
+	for i, ev := range events {
+		obj, err := store.get(kbObjectIDFor(ev))
+		if err != nil {
+			t.Fatal(err)
+		}
+		objects[i] = obj
+	}
+	if _, err := sp.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
+		t.Fatal(err)
+	}
+	// Restoring a merged shell is an existing independent operation. A later
+	// reverse merge can therefore create a live cycle with both objects active.
+	if err := (&kbCorrect{db: sp.db}).restore(objects[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.mergeObjects(objects[1].ID, objects[0].ID, kbKindChat); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := in.currentObjectID(objects[0].ID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a persisted merge cycle must return an error")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("currentObjectID did not terminate on a persisted merge cycle")
+	}
 }

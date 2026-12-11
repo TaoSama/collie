@@ -315,6 +315,9 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if primary.Status == kbObjectTrashed || merged.Status == kbObjectTrashed {
+		return "", errors.New("cannot merge a trashed object")
+	}
 	mergeID := "merge-" + randomToken()[:12]
 
 	// Snapshot every row that is about to move so unmerge can restore it by

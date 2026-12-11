@@ -436,7 +436,12 @@ func (in *kbIngest) currentRules() kbRules {
 
 // currentObjectID follows live merge edges to the archive that owns new input.
 func (in *kbIngest) currentObjectID(id string) (string, error) {
+	seen := map[string]bool{}
 	for {
+		if seen[id] {
+			return "", errors.New("kb merge cycle detected")
+		}
+		seen[id] = true
 		var primaryID string
 		err := in.engine.sp.db.QueryRow(`SELECT primary_id FROM kb_merges WHERE merged_id=? AND split=0`, id).Scan(&primaryID)
 		if errors.Is(err, sql.ErrNoRows) {
