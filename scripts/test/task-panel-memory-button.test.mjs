@@ -51,6 +51,7 @@ function makePanelRenderCtx(ctx, overrides = {}) {
     taskFiles: [],
     taskParseCache: ctx.window.collieTasks.parseCache(),
     taskFollowup: {},
+    taskFollowupDeliveries: {},
     taskTab: "active",
     foldedTaskGroups: new Set(),
     taskCompletions: { snapshot: () => ({ tasks: [] }) },

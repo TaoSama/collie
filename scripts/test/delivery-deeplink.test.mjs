@@ -76,7 +76,7 @@ test("delivery retries immediately after task prefetch fails", async () => {
   const state = vm.createContext({
     window: {}, AbortSignal, Date: { now: () => now }, TASK_REFRESH_MS: 10000,
     taskAuthenticated: true, view: "collie", taskAt: 0, taskLoad: null, taskErr: "",
-    taskFiles: null, taskFollowup: {}, taskTimezone: "",
+    taskFiles: null, taskFollowup: {}, taskFollowupDeliveries: {}, taskTimezone: "",
     renderTaskPanel() {},
     async api(path) {
       reads.push(path);

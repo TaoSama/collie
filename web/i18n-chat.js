@@ -216,6 +216,8 @@
     "task.viewAllMem": ["在「记忆」里查看全部，包括已完成的", "View all in Memory, including completed"],
     "task.viewWorkbench": ["在工作台「今天」查看", "View in Workbench Today"],
     "task.doneEmpty": ["今天还没有完成的任务", "No tasks completed today"],
+    "task.nudge": ["催办", "Nudge"],
+    "task.reviewNudge": ["核查", "Review"],
     "task.followupNone": ["待补跟进", "No follow-up yet"],
     "task.followupReview": ["{owner} 核查中", "{owner} reviewing"],
     "task.followupStalled": ["{owner} 核查中 · 疑似卡住", "{owner} reviewing · possibly stalled"],
