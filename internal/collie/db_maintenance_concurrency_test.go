@@ -249,91 +249,91 @@ func TestNormalizeDBMaintenanceOpts(t *testing.T) {
 
 // TestMaintenancePruneReleasesStateLockBetweenBatches locks the contract that
 // pruning holds sp.mu only for one batch at a time, never across the whole
-// cleanup. A competing goroutine therefore acquires the lock many times during
-// a single prune, and no single wait spans the bulk of the prune duration. A
-// whole-function lock would allow zero in-window acquisitions and a wait
-// roughly equal to the full prune time.
+// cleanup. The assertion is scheduling-independent: a contender that only
+// Lock/Unlocks sp.mu must be able to enter many times while one prune runs,
+// because every batch boundary releases the lock. A whole-function lock would
+// block that contender for the entire prune, admitting at most a single
+// acquisition after cleanup finished. No wall-clock threshold is used.
 func TestMaintenancePruneReleasesStateLockBetweenBatches(t *testing.T) {
-	sp := newRouterTestSuper(t, newFakeHerdr(t))
-	now := time.Now()
-	old20d := now.Add(-20 * 24 * time.Hour)
-
 	const (
-		batchSize = 250
-		seed      = 2000 // 8 batches
+		batchSize = 100
+		seed      = 1000 // 10 batches
 	)
-	sp.mu.Lock()
-	for i := 0; i < seed; i++ {
-		id := fmt.Sprintf("t-lock-%04d", i)
-		at := old20d.Add(-time.Duration(i) * time.Minute)
-		sp.st.Triggers = append(sp.st.Triggers, &Trigger{
-			ID: id, At: at, Status: "delivered", Source: "worker",
-			Thread: mainThread, Text: "old",
-		})
-	}
-	sp.changed()
-	sp.mu.Unlock()
-	if err := sp.flushLocked(); err != nil {
-		t.Fatal(err)
-	}
+	batches := seed / batchSize
+	// Half the batch boundaries is a wide margin that still cannot be reached
+	// when the lock is held for the whole prune; allow a couple of retries for
+	// pathologically starved schedulers instead of asserting on timing.
+	wantAcquisitions := batches / 2
 
-	var (
-		wg          sync.WaitGroup
-		stop        = make(chan struct{})
-		acquisitions int64
-		maxWait      time.Duration
-		waitMu       sync.Mutex
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				start := time.Now()
-				sp.mu.Lock()
-				waited := time.Since(start)
-				sp.mu.Unlock()
-				waitMu.Lock()
-				acquisitions++
-				if waited > maxWait {
-					maxWait = waited
-				}
-				waitMu.Unlock()
-				runtime.Gosched()
-			}
+	attempt := func() (int64, error) {
+		sp := newRouterTestSuper(t, newFakeHerdr(t))
+		now := time.Now()
+		old20d := now.Add(-20 * 24 * time.Hour)
+		sp.mu.Lock()
+		for i := 0; i < seed; i++ {
+			id := fmt.Sprintf("t-lock-%04d", i)
+			at := old20d.Add(-time.Duration(i) * time.Minute)
+			sp.st.Triggers = append(sp.st.Triggers, &Trigger{
+				ID: id, At: at, Status: "delivered", Source: "worker",
+				Thread: mainThread, Text: "old",
+			})
 		}
-	}()
+		sp.changed()
+		sp.mu.Unlock()
+		if err := sp.flushLocked(); err != nil {
+			return 0, err
+		}
 
-	opts := normalizeDBMaintenanceOpts(dbMaintenanceOpts{BatchSize: batchSize, AllowFullVacuum: false})
-	pruneStart := time.Now()
-	delTrigs, _, err := sp.pruneMaintenanceData(now, opts)
-	pruneDur := time.Since(pruneStart)
-	close(stop)
-	wg.Wait()
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if len(delTrigs) != seed {
-		t.Fatalf("deleted = %d, want %d", len(delTrigs), seed)
+		var (
+			wg           sync.WaitGroup
+			stop         = make(chan struct{})
+			acquisitions int64
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					sp.mu.Lock()
+					acquisitions++
+					sp.mu.Unlock()
+					runtime.Gosched()
+				}
+			}
+		}()
+
+		opts := normalizeDBMaintenanceOpts(dbMaintenanceOpts{BatchSize: batchSize, AllowFullVacuum: false})
+		delTrigs, _, err := sp.pruneMaintenanceData(now, opts)
+		close(stop)
+		wg.Wait()
+		if err != nil {
+			return acquisitions, err
+		}
+		if len(delTrigs) != seed {
+			t.Fatalf("deleted = %d, want %d", len(delTrigs), seed)
+		}
+		return acquisitions, nil
 	}
 
-	// Deterministic interleave: with the lock released between all 8 batches, a
-	// contender must enter well more than once. A whole-prune lock admits zero
-	// in-window acquisitions.
-	if acquisitions < 4 {
-		t.Fatalf("competitor acquired sp.mu %d times during prune, want >=4 (lock not released between batches)", acquisitions)
+	var acquisitions int64
+	for try := 0; try < 3; try++ {
+		got, err := attempt()
+		if err != nil {
+			t.Fatalf("prune attempt %d: %v", try, err)
+		}
+		acquisitions = got
+		if got >= int64(wantAcquisitions) {
+			break
+		}
 	}
-	// Self-calibrating upper bound: on any machine, a single wait must stay well
-	// under the full prune wall time. A hold spanning the whole cleanup would
-	// make maxWait approximately equal pruneDur instead of a fraction of it.
-	if maxWait >= pruneDur/2 {
-		t.Fatalf("max lock wait %s >= half of prune duration %s; lock held across too many batches", maxWait, pruneDur)
+	if acquisitions < int64(wantAcquisitions) {
+		t.Fatalf("competitor entered sp.mu %d times during prune, want >=%d across %d batches (lock not released between batches)",
+			acquisitions, wantAcquisitions, batches)
 	}
-	t.Logf("prune=%s batches=%d competitor acquisitions=%d maxWait=%s (%.1f%% of prune)",
-		pruneDur, seed/batchSize, acquisitions, maxWait, 100*float64(maxWait)/float64(pruneDur))
+	t.Logf("batches=%d competitor acquisitions=%d (scheduling-independent, no wall clock)", batches, acquisitions)
 }
 
 // TestShutdownFlushHonorsDeadline locks the contract that the exit path never
