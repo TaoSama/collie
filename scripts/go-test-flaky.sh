@@ -31,7 +31,10 @@ if [ "${GO_TEST_FLAKY_DISABLE:-0}" = "1" ]; then
   exec go test -count=1 "$@"
 fi
 
-log=${GO_TEST_FLAKY_LOG:-/tmp/collie-go-test-flaky.log}
+# Each invocation owns its log and partial file: release lanes and other checks
+# may run concurrently on the same host, so a fixed path would let them delete
+# one another's active output.
+log=${GO_TEST_FLAKY_LOG:-/tmp/collie-go-test-flaky.$$.log}
 : > "$log"
 part=${log}.part
 
