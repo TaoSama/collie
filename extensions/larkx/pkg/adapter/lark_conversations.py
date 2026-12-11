@@ -422,7 +422,7 @@ class FeishuConversations:
         def put():
             start = time.monotonic()
             try:
-                self.react(message_id)
+                self.react(message_id, self.working_reaction or WORKING_REACTION)
             except Exception as e:
                 log.warning("reaction on %s: %s", message_id, e)
                 return

@@ -92,12 +92,13 @@ func TestExtOtherTriggerSettingsValidateAndPersist(t *testing.T) {
 	}
 }
 
-func TestLarkxOtherTriggerWordSentToAdapter(t *testing.T) {
+func TestLarkxReplySettingsSentToAdapter(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	sp.mu.Lock()
 	sp.st.Settings.ExtTrigger = "/ai"
 	sp.st.Settings.ExtOtherTriggerEnabled = true
 	sp.st.Settings.ExtOtherTrigger = "/wt"
+	sp.st.Settings.ExtWorkingReaction = "DONE"
 	sp.mu.Unlock()
 
 	man := fakeManifest(larkxID, "receive")
@@ -128,7 +129,7 @@ func TestLarkxOtherTriggerWordSentToAdapter(t *testing.T) {
 	select {
 	case got := <-calls:
 		if got.method != extproto.MChannelSettings || got.args.Trigger != "/ai" ||
-			!got.args.OtherTriggerEnabled || got.args.OtherTrigger != "/wt" {
+			!got.args.OtherTriggerEnabled || got.args.OtherTrigger != "/wt" || got.args.WorkingReaction != "DONE" {
 			t.Fatalf("adapter settings = %+v %+v", got.method, got.args)
 		}
 	case <-ctx.Done():

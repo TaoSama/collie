@@ -19,14 +19,16 @@ class DirectedSettings(unittest.TestCase):
         from main import Extension
 
         ext = Extension()
-        backend = types.SimpleNamespace(trigger="", other_trigger="", ignored=False, defer_group=False, other_trigger_enabled=False)
+        backend = types.SimpleNamespace(trigger="", other_trigger="", ignored=False, defer_group=False, other_trigger_enabled=False, working_reaction="")
         ext.backend = backend
-        ext.handle("channel.settings", {"trigger": "/ai", "other_trigger_enabled": True, "other_trigger": "/wt"})
+        ext.handle("channel.settings", {"trigger": "/ai", "other_trigger_enabled": True, "other_trigger": "/wt", "working_reaction": "DONE"})
         self.assertTrue(ext.other_trigger_enabled)
         self.assertTrue(backend.other_trigger_enabled)
         self.assertEqual((ext.other_trigger, backend.other_trigger), ("/wt", "/wt"))
+        self.assertEqual((ext.working_reaction, backend.working_reaction), ("DONE", "DONE"))
         ext.handle("channel.settings", {"trigger": "/ai", "other_trigger_enabled": False})
         self.assertFalse(backend.other_trigger_enabled)
+        self.assertEqual(backend.working_reaction, "")
 
 
 class Session(unittest.TestCase):

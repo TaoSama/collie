@@ -233,7 +233,7 @@ class Fake:
     def mark_working(self, message_id, got=None):
         if message_id not in self.marked:
             self.marked.add(message_id)
-            self.react(message_id)
+            self.react(message_id, getattr(self, "working_reaction", "") or lark.WORKING_REACTION)
 
     def react(self, message_id, key=lark.WORKING_REACTION):
         with open(os.path.join(os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-reactions.jsonl"), "a") as f:

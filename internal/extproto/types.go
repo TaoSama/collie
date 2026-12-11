@@ -588,6 +588,8 @@ type ChannelSettings struct {
 	// owner addresses another person immediately after the main trigger.
 	OtherTriggerEnabled bool   `json:"other_trigger_enabled,omitempty"`
 	OtherTrigger        string `json:"other_trigger,omitempty"`
+	// WorkingReaction is the reaction key to add when work starts.
+	WorkingReaction string `json:"working_reaction,omitempty"`
 	// Ignored: 来源策略 ignores this extension's requests, so none is taken
 	// and none may be marked as being worked on.
 	Ignored bool `json:"ignored,omitempty"`
