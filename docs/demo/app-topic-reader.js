@@ -22,6 +22,7 @@ collieApp.register(function* (shared) {
   const rt = () => shared.topicRuntime;
 
   let reading = null, readerEntries = [], readerBase = [], readerLoaded = "", readerSig = "";
+  let readerBefore = "", loadingOlder = false;
   let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
 
   // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
@@ -209,7 +210,6 @@ collieApp.register(function* (shared) {
     clearTimeout(readerTimer);
     readerTimer = setTimeout(() => { if (reading || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
   }
-  const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
   function renderTopicReader({ scrollBottom = false } = {}) {
     const r = rt();
     if (!r || reading?.kind !== "topic" || readerLoaded !== reading.name) return;
@@ -244,13 +244,16 @@ collieApp.register(function* (shared) {
     if (runInput && !runComposer?._isOptLinked?.()) {
       runInput.placeholder = topicReaderPlaceholder(r, name);
     }
+    if (t.scheduled) merged.sort(T.newestEntryFirst);
     const drawn = shared.drawn || {};
+    const older = t.scheduled && readerBefore
+      ? `<button type="button" class="btn small" data-topic-older ${loadingOlder ? 'disabled aria-busy="true"' : ""}>${esc(r.tx("chat.loadOlder", "加载更早消息"))}</button>` : "";
     const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,
       pinIds: drawn.pinIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
       receiptHTML: typeof globalThis.collieDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
-      allEntries: drawn.allEntries,
-    });
+      allEntries: drawn.allEntries, showDates: t.scheduled,
+    }) + older;
     if (html === readerSig && !scrollBottom) return;
     const atBottom = runBody.scrollHeight - runBody.scrollTop - runBody.clientHeight <= (shared.AT_BOTTOM_PX || 40);
     if (html !== readerSig) {
@@ -258,22 +261,46 @@ collieApp.register(function* (shared) {
       if (typeof shared.replaceThreadPreservingOptWrite === "function") shared.replaceThreadPreservingOptWrite(runBox, html, "run");
       else window.collieRichText.replaceThread(runBox, html);
     }
-    if (scrollBottom || atBottom) runBody.scrollTop = runBody.scrollHeight;
+    if (t.scheduled) {
+      if (scrollBottom) runBody.scrollTop = 0;
+    } else if (scrollBottom || atBottom) runBody.scrollTop = runBody.scrollHeight;
+  }
+  const topicURL = (name) => "/api/super/topic?name=" + encodeURIComponent(name);
+  async function loadOlderTopicEntries() {
+    if (!reading || !readerBefore || loadingOlder) return;
+    const req = reading;
+    loadingOlder = true;
+    renderTopicReader();
+    try {
+      const { entries, before } = await shared.api(topicURL(req.name) + "&before=" + encodeURIComponent(readerBefore));
+      if (reading !== req) return;
+      readerBase = [...(entries || []), ...readerBase];
+      readerBefore = before || "";
+    } catch (err) {
+      if (reading === req) shared.toast(rt().tx("task.readErr", "读取失败：{err}", { err: err.message || String(err) }), "attn");
+    } finally {
+      if (reading === req) {
+        loadingOlder = false;
+        renderTopicReader();
+      }
+    }
   }
   async function drawTopic(name) {
     const r = rt();
     readerBase = []; readerEntries = []; readerLoaded = ""; readerSig = "";
+    readerBefore = ""; loadingOlder = false;
+    const req = reading;
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: 0 };
     const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc);
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
     runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
-    let entries, color;
-    try { ({ entries, color } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name))); }
+    let entries, color, before;
+    try { ({ entries, color, before } = await shared.api(topicURL(name))); }
     catch (err) {
-      if (readingTopic(name)) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
+      if (reading === req) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
       return;
     }
-    if (!readingTopic(name)) return;
+    if (reading !== req) return;
     const valid = T.validColor ? T.validColor(color) : 0;
     if (valid && valid !== t.color) {
       r.savedColors?.set(name, valid);
@@ -281,6 +308,7 @@ collieApp.register(function* (shared) {
       $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
     }
     readerBase = Array.isArray(entries) ? entries : [];
+    readerBefore = before || "";
     readerLoaded = name;
     renderTopicReader({ scrollBottom: true });
   }
@@ -300,6 +328,7 @@ collieApp.register(function* (shared) {
     const line = t.closest?.("[data-pt-okr]");
     if (line) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr.md", Number(line.dataset.ptOkr)); return; }
     if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); return; }
+    if (t.closest?.("#run-thread [data-topic-older]")) { loadOlderTopicEntries(); return; }
     const go = reading?.kind === "topic" && t.closest?.("#run-thread a.re[data-goto]");
     const hit = go && runBox.querySelector?.(`.msg[data-id="${CSS.escape(go.dataset.goto)}"]`);
     if (hit) { ev.preventDefault(); ev.stopPropagation(); runBody.scrollTop = (0, shared.centerTop)(runBody, hit); (0, shared.replayClass)(hit, "flash"); }

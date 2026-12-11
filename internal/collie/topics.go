@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -139,6 +140,7 @@ type topicView struct {
 	PendingID           string     `json:"pending_id,omitempty"`
 	PendingIDs          []string   `json:"pending_ids,omitempty"`
 	Worker              string     `json:"worker,omitempty"` // the latest worker on it
+	Scheduled           bool       `json:"scheduled,omitempty"`
 	HasWaitingTimer     bool       `json:"has_waiting_timer,omitempty"`
 	WaitingTimerNextRun *time.Time `json:"waiting_timer_next_run,omitempty"`
 	ManualClosed        bool       `json:"manual_closed,omitempty"` // the human marked it done; fresh activity clears the marker
@@ -211,11 +213,18 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 		out[i].PendingID = p.ID
 	}
 	for _, t := range sp.st.Timers {
-		if !isWaitingTopicTimer(t) {
+		if t == nil || !isMainThread(t.Thread) {
 			continue
 		}
 		name := cleanTopic(t.Topic)
 		if name == "" {
+			continue
+		}
+		if !isOneShotTimerSpec(t.Spec) && !isWatchTimer(t) {
+			out[ensure(name)].Scheduled = true
+			continue
+		}
+		if !isWaitingTopicTimer(t) {
 			continue
 		}
 		i := ensure(name)
@@ -356,10 +365,18 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
 		return
 	}
+	before := int64(math.MaxInt64)
+	if cursor := r.URL.Query().Get("before"); cursor != "" {
+		before = idNum(cursor)
+		if before <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid topic cursor"})
+			return
+		}
+	}
 	var entries []*Entry
 	err := loadRows(sp.db, `SELECT data FROM entries WHERE data->>'topic' = ? AND (thread = ? OR thread = '')
-		AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) { entries = append(entries, e) }, name, mainThread, topicReadLimit)
+		AND n < ? AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
+		func(e *Entry) { entries = append(entries, e) }, name, mainThread, before, topicReadLimit+1)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法读取话题"})
 		return
@@ -392,21 +409,26 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 		byID[e.ID] = e
 	}
 	for _, m := range mem {
-		if m.Topic == name && !m.Removed {
+		if m.Topic == name && !m.Removed && idNum(m.ID) < before {
 			byID[m.ID] = m
 		}
 	}
 	expandTopicQuoteChain(sp, name, byID, mem, workerTopics)
 	entries = make([]*Entry, 0, len(byID))
 	for _, e := range byID {
-		entries = append(entries, e)
+		if idNum(e.ID) < before {
+			entries = append(entries, e)
+		}
 	}
 	slices.SortStableFunc(entries, func(a, b *Entry) int { return cmp.Compare(idNum(a.ID), idNum(b.ID)) })
+	resp := map[string]any{"name": name, "color": color}
 	if len(entries) > topicReadLimit {
 		entries = entries[len(entries)-topicReadLimit:]
+		resp["before"] = entries[0].ID
 	}
+	resp["entries"] = entries
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "color": color, "entries": entries})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // deliveryTopics: the topic of each event delivered to Collie, so it can pass

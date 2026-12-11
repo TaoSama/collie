@@ -80,6 +80,9 @@
 /* A topic or a goal file read beside the chat (the run pane). */
 .topics-on #run-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pt-run-meta { font-size: var(--fs-small); line-height: 1.6; color: var(--t-meta); padding: 2px 0 14px; }
+#run-thread > .pt-run-date { margin-top: 20px; color: var(--t-meta); font-size: var(--fs-small); }
+#run-thread > .pt-run-meta + .pt-run-date { margin-top: 0; }
+#run-thread > .pt-run-date + * { margin-top: 6px; }
 .pt-link { border: 0; background: none; padding: 0; font: inherit; color: var(--t-secondary); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .pt-link:hover { color: var(--fg); }
 .pt-src { margin: 0; font: calc(var(--fs-meta) - .5px)/1.75 var(--mono); color: var(--t-secondary); white-space: pre-wrap; }
@@ -281,4 +284,8 @@ body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; 
   .ptx-bar-note .pt-link.pt-close-link::before { content: ""; position: absolute; inset: -7px 0; }
   #run-view .fv-actions .pt-topic-state { height: 32px; min-height: 0; position: relative; }
   #run-view .fv-actions .pt-topic-state::before { content: ""; position: absolute; inset: -6px 0; }
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  #run-thread [data-topic-older] { min-height: 44px; }
 }

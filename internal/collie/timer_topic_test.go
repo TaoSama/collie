@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,5 +129,98 @@ func TestTimerAddTopicCLIAndPersistence(t *testing.T) {
 	}
 	if persisted.Topic != "发布跟进" {
 		t.Fatalf("persisted timer topic = %q", persisted.Topic)
+	}
+}
+
+func TestRecurringTopicListsPausedTimerAndReadsPastRuns(t *testing.T) {
+	sp := manualCloseTestSuper(t)
+	timer := &Timer{ID: "m1", Spec: "daily 09:00", Thread: mainThread, Topic: "每日简报", Enabled: true}
+	sp.mu.Lock()
+	sp.st.Timers = []*Timer{
+		timer,
+		{ID: "m2", Spec: "daily 09:00", Thread: "ext:lark:room", Topic: "外部简报", Enabled: true},
+		{ID: "m3", Spec: "every 1h", Thread: mainThread, Enabled: true},
+	}
+	sp.mu.Unlock()
+
+	var results []*Entry
+	var previousTrigger string
+	for _, text := range []string{"第一期简报", "第二期简报"} {
+		sp.mu.Lock()
+		timer.NextRun = time.Now().Add(-time.Minute)
+		sp.mu.Unlock()
+		sp.tick(t.Context())
+		sp.mu.Lock()
+		var trigger string
+		for _, tr := range sp.st.Triggers {
+			if tr.Source == "timer" && tr.Ref == timer.ID {
+				trigger = tr.ID
+			}
+		}
+		sp.mu.Unlock()
+		if trigger == "" || trigger == previousTrigger {
+			t.Fatal("recurring timer did not fire")
+		}
+		previousTrigger = trigger
+		result, _, err := sp.reply("", text, trigger, nil, false, nil, nil, "", "", "")
+		if err != nil || result == nil || result.Topic != timer.Topic {
+			t.Fatalf("reply to timer trigger %s = %+v, %v", trigger, result, err)
+		}
+		results = append(results, result)
+	}
+	sp.mu.Lock()
+	timer.Enabled = false
+	if err := saveState(sp.db, sp.st, nil); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.st.Entries = nil
+	views := sp.topicViewsLocked(nil)
+	sp.mu.Unlock()
+	if len(views) != 1 || views[0].Name != timer.Topic || !views[0].Scheduled || views[0].State != topicDone || !views[0].LastChatAt.Equal(results[1].At) {
+		t.Fatalf("paused recurring topic after memory trim = %+v", views)
+	}
+	res := topicsAPI(t, sp)("GET", "/api/super/topic?name=每日简报", nil)
+	var got struct{ Entries []Entry }
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil || len(got.Entries) != 2 ||
+		got.Entries[0].ID != results[0].ID || got.Entries[1].ID != results[1].ID {
+		t.Fatalf("saved recurring runs: %d %s", res.Code, res.Body)
+	}
+}
+
+func TestTopicReadPagesByEntryID(t *testing.T) {
+	sp := topicsTestSuper(t)
+	sp.mu.Lock()
+	sp.st.Entries = nil
+	for n := 1; n <= topicReadLimit+2; n++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{ID: fmt.Sprintf("e%d", n), Thread: mainThread, Topic: "设备巡检", Role: "collie"})
+	}
+	if err := saveState(sp.db, sp.st, nil); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.st.Entries = sp.st.Entries[topicReadLimit:]
+	sp.mu.Unlock()
+
+	call := topicsAPI(t, sp)
+	read := func(query string) (entries []Entry, before string) {
+		t.Helper()
+		res := call("GET", "/api/super/topic?name=设备巡检"+query, nil)
+		var page struct {
+			Entries []Entry
+			Before  string
+		}
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil {
+			t.Fatalf("read topic page: %d %s", res.Code, res.Body)
+		}
+		return page.Entries, page.Before
+	}
+	first, before := read("")
+	if len(first) != topicReadLimit || before != "e3" || first[0].ID != before {
+		t.Fatalf("first page length = %d, cursor = %q", len(first), before)
+	}
+	last, before := read("&before=" + before)
+	if len(last) != 2 || before != "" || last[0].ID != "e1" || last[1].ID != "e2" {
+		t.Fatalf("last page = %+v, cursor = %q", last, before)
 	}
 }
