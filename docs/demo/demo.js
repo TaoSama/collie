@@ -907,7 +907,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       ] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
       personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
-      self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
+      self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true, "x-ui-hidden": true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
       read_back: { type: "boolean", title: "在 Duomu 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。", default: false, "x-read-back": true },
       doc_read_back: { type: "boolean", title: "允许同步飞书文档通知已读", description: "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Duomu。", default: true },
@@ -1613,6 +1613,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const id = decodeURIComponent(p.slice("/api/ext/".length));
       const extEntry = extData.extensions.find((x) => x.manifest.id === id);
       if (extEntry && body.auto_update !== undefined) extEntry.setting.auto_update = body.auto_update;
+      if (extEntry && body.config && typeof body.config === "object") {
+        extEntry.setting.config = body.merge_config
+          ? { ...(extEntry.setting.config || {}), ...body.config }
+          : { ...body.config };
+      }
       return json({ view: extEntry || null });
     }
     if (p === "/api/ext/lark-bot/personal") {
