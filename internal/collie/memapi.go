@@ -53,7 +53,8 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	case "tasks":
 		files, followup := sp.taskPanel()
 		s.enrichTaskPanelProjects(r.Context(), files)
-		writeJSON(w, 200, map[string]any{"files": files, "followup": followup, "timezone": time.Local.String()})
+		writeJSON(w, 200, map[string]any{"files": files, "followup": followup,
+			"followup_deliveries": sp.findFollowupDeliveriesLocked(s.receiptMachines()), "timezone": time.Local.String()})
 		return
 	case "goals":
 		if !sp.topicsOn() {

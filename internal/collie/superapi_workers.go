@@ -172,6 +172,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		To     string `json:"to"`
 		Text   string `json:"text"`
 		Thread string `json:"thread"`
+		Task   string `json:"task"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -184,15 +185,35 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
 		return
 	}
+	taskRef := ""
+	if body.Task != "" {
+		if !validTaskPath(body.Task) {
+			sp.mu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": "task must be an open tasks/<slug>.md path"})
+			return
+		}
+		task := sp.st.TaskFollowups[body.Task]
+		if task == nil || !task.ClosedAt.IsZero() {
+			sp.mu.Unlock()
+			writeJSON(w, 404, map[string]any{"error": "no open task follow-up " + body.Task})
+			return
+		}
+		taskRef = body.Task
+	}
 	if body.Thread == "" {
 		body.Thread = wk.Thread
 	}
-	t, th := sp.prepareTriggerLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
+	t, th := sp.prepareTriggerLocked("router", body.Thread, routerName, body.Text, "", body.To, taskRef)
 	var e *Entry
 	if body.Thread == mainThread {
 		e = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Ref: wk.Name, Tone: "send", At: t.At,
 			Text: fmt.Sprintf("发给 %s：%s", wk.Name, clip(firstLine(body.Text), 120))}
 		trackReceipt(e, t, wk.Name, wk.Machine)
+	} else if taskRef != "" {
+		// A task-bound nudge on the worker's own thread has no chat row, but
+		// still needs the delivery state machine so the task panel can show
+		// whether the nudge is queued, in flight or confirmed in session.
+		t.Receipt = &deliveryReceipt{Target: wk.Name, Machine: wk.Machine}
 	}
 	err := sp.commitTriggerLocked(t, th, e, nil)
 	sp.mu.Unlock()
