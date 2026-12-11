@@ -508,17 +508,25 @@ collieApp.register(function* (shared) {
     const hubIds = new Set(ms.filter(isHubMachine).map((m) => m.id));
     const online = (id) => { const m = ms.find((x) => x.id === id); return m ? (m.local ? shared.state.ok : m.online) : undefined; };
     let on = sideView.startsWith("m:") ? sideView.slice(2) : null;
-    // A chip needs a session of its own (or an active saved filter). Hub
-    // computers keep the fixed "hub" name and sink to the end of the row;
-    // rows still surface any machine missing from the hub's own list.
-    const seenIds = new Set();
-    const chipIds = [];
-    for (const id of [...ms.map((m) => m.id), ...all.map((r) => r.machine)]) {
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-      if (nOn[id] || id === on) chipIds.push(id);
-    }
-    const ids = [...chipIds.filter((id) => !hubIds.has(id)), ...chipIds.filter((id) => hubIds.has(id))];
+    // Feishu workers whose pane was reclaimed never reach sideRows(); their
+    // machines still own visible tasks and must stay eligible for a chip.
+    const larkWorkerMachines = (shared.sup.workers || [])
+      .filter((w) => (0, shared.larkConvExt)(w.conv))
+      .map((w) => w.machine || "");
+    const candidateIds = [...ms.map((m) => m.id), ...all.map((r) => r.machine), ...larkWorkerMachines];
+    // A chip needs a visible task of its own (or an active saved filter). Hub
+    // computers keep the fixed "hub" name and sink to the end of the row.
+    const orderChips = (counts) => {
+      const seen = new Set();
+      const chips = [];
+      for (const id of candidateIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (counts[id] || id === on) chips.push(id);
+      }
+      return [...chips.filter((id) => !hubIds.has(id)), ...chips.filter((id) => hubIds.has(id))];
+    };
+    let ids = orderChips(nOn);
     // A computer that is gone (not even offline) leaves the view on all.
     if (on !== null && !ids.includes(on)) { on = null; sideView = "all"; }
     const inView = (r) => on === null || r.machine === on;
@@ -563,11 +571,22 @@ collieApp.register(function* (shared) {
     // The batch mark-as-read scope is exactly what is on screen after every
     // filter, including the Feishu folder rows and reclaimed pinned rows.
     visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedRows];
+    // Synthetic Feishu rows sit on machines whose pane rows are gone, so they
+    // never entered nOn from sideRows(); count the visible ones or the machine
+    // loses its filter while a task is still on screen.
+    for (const r of [...pinnedOrphanRows, ...larkEndedRows]) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
+    ids = orderChips(nOn);
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
-    const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, hubIds.has(id) ? "hub" : (0, shared.machineName)(id), online(id)]) : [])];
-    const viewHTML = viewList.map(([v, label, up]) =>
-      `<button type="button" data-view="${(0, shared.esc)(v)}" class="${v === sideView ? "on" : ""}">${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
+    const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => {
+      const isHub = hubIds.has(id);
+      // Every hub chip reads "hub"; its real machine name survives on hover
+      // and for assistive tech, so two hubs in one row stay distinguishable.
+      const realName = (0, shared.machineName)(id);
+      return ["m:" + id, isHub ? "hub" : realName, online(id), isHub ? realName : ""];
+    }) : [])];
+    const viewHTML = viewList.map(([v, label, up, title]) =>
+      `<button type="button" data-view="${(0, shared.esc)(v)}" class="${v === sideView ? "on" : ""}"${title ? ` title="${(0, shared.esc)(title)}" aria-label="${(0, shared.esc)(title)}"` : ""}>${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
     const kinds = shared.SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
     const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) => {
       const text = v === "term" ? (globalThis.CollieI18n?.t("launch.shell") ?? label) : label;
