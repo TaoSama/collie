@@ -277,15 +277,35 @@ func directFilterReady(cfg WatchSemanticConfig) bool {
 	return err == nil
 }
 
+// compileDirectFilterRe builds the cached RE2 matcher for a regex rule, or
+// nil for LLM rules / empty or invalid patterns. The compiled pointer is
+// read-only and safe to share across rule clones.
+func compileDirectFilterRe(sem map[string]any) *regexp.Regexp {
+	cfg := parseWatchSemanticConfig(sem)
+	if !cfg.isDirectFilter() || strings.TrimSpace(cfg.FilterPattern) == "" {
+		return nil
+	}
+	re, err := regexp.Compile(cfg.FilterPattern)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
 // evalDirectWatchFilter is the zero-token IngressSemanticHook used in place of
 // the small-model classifier: the RE2 pattern is tested against the message
 // body (and the same body with leading @-mentions stripped), and a match is an
 // immediate wake while anything else is ignored.
 func evalDirectWatchFilter(_ context.Context, r ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
 	cfg := parseWatchSemanticConfig(r.Semantic)
-	re, err := regexp.Compile(cfg.FilterPattern)
-	if err != nil {
-		return IngressSemanticResult{}, fmt.Errorf("正则表达式无效：%w", err)
+	re := r.compiledDirectRe
+	if re == nil {
+		// Rules loaded before the cache existed still compile on demand.
+		var err error
+		re, err = regexp.Compile(cfg.FilterPattern)
+		if err != nil {
+			return IngressSemanticResult{}, fmt.Errorf("正则表达式无效：%w", err)
+		}
 	}
 	body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
 	candidates := make([]string, 0, 2)
@@ -553,7 +573,11 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 	}
 	fmt.Fprintf(&b, "[消息回复规则命中 · %s] (rule=%s · 回复策略=%s)\n", name, rule.ID, modeLabel)
 	if summary != "" {
-		fmt.Fprintf(&b, "小模型判别摘要：%s\n", summary)
+		summaryLabel := "小模型判别摘要"
+		if cfg.isDirectFilter() {
+			summaryLabel = "规则判别摘要"
+		}
+		fmt.Fprintf(&b, "%s：%s\n", summaryLabel, summary)
 	}
 	if cfg.LLMPrompt != "" {
 		b.WriteString("\n【用户配置的处理指令】\n")

@@ -72,6 +72,7 @@ type Super struct {
 	leaders                   leaderBook
 	semanticSem               chan struct{}
 	semanticWg                sync.WaitGroup
+	selfMentionTakeovers      map[string]*selfMentionTakeover
 
 	searchBackfillFirstDone chan struct{}                // first attempt finished; retries may still be running
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default

@@ -163,3 +163,43 @@ func TestExtWatchRegexRuleRunsWithoutModelProvider(t *testing.T) {
 		t.Fatalf("hit ledger = %+v err=%v", hits, err)
 	}
 }
+
+func TestWatchRegexCompiledMatcherIsCachedOnRule(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule, _, err := sp.addWatch(regexRuleSpec(`^/help\b`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.compiledDirectRe == nil {
+		t.Fatal("addWatch must cache the compiled direct regex matcher")
+	}
+	sp.mu.Lock()
+	idx, stored := sp.watchByIDLocked(rule.ID)
+	cached := stored != nil && stored.compiledDirectRe == rule.compiledDirectRe
+	sp.mu.Unlock()
+	if idx < 0 || !cached {
+		t.Fatal("stored rule must share the cached matcher")
+	}
+
+	updated, found, err := sp.updateWatch(rule.ID, watchUpdateSpec{
+		Semantic: map[string]any{
+			"filter_mode": "regex", "filter_pattern": `^/ping\b`,
+			"llm_prompt": "h", "reply_mode": "approval",
+		},
+	})
+	if err != nil || !found {
+		t.Fatalf("updateWatch: found=%v err=%v", found, err)
+	}
+	if updated.compiledDirectRe == nil || updated.compiledDirectRe == rule.compiledDirectRe {
+		t.Fatal("updating the pattern must rebuild the cached matcher")
+	}
+	llm, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{
+		Semantic: map[string]any{"filter_prompt": "p", "llm_prompt": "h", "reply_mode": "approval"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if llm.compiledDirectRe != nil {
+		t.Fatal("an LLM rule must not carry a direct regex matcher")
+	}
+}
