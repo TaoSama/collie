@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strings"
 )
 
 // This file owns the deterministic regex (RE2) path of semantic message rules:
@@ -15,25 +14,29 @@ import (
 
 var leadingAtMentionRe = regexp.MustCompile(`^(?:@\S+\s*)+`)
 
-// directFilterReady reports whether a deterministic filter rule carries a
-// compilable pattern, so it can run without any model provider.
+// directFilterReady reports whether a deterministic filter rule can run
+// without any model provider.
 func directFilterReady(cfg WatchSemanticConfig) bool {
-	if !cfg.isDirectFilter() {
+	switch cfg.filterMode() {
+	case watchFilterModeExact:
+		return cfg.FilterExact != ""
+	case watchFilterModeRegex:
+		if cfg.FilterPattern == "" {
+			return false
+		}
+		_, err := regexp.Compile(cfg.FilterPattern)
+		return err == nil
+	default:
 		return false
 	}
-	if strings.TrimSpace(cfg.FilterPattern) == "" {
-		return false
-	}
-	_, err := regexp.Compile(cfg.FilterPattern)
-	return err == nil
 }
 
 // compileDirectFilterRe builds the cached RE2 matcher for a regex rule, or
-// nil for LLM rules / empty or invalid patterns. The compiled pointer is
-// read-only and safe to share across rule clones.
+// nil for non-regex rules and empty or invalid patterns. The compiled pointer
+// is read-only and safe to share across rule clones.
 func compileDirectFilterRe(sem map[string]any) *regexp.Regexp {
 	cfg := parseWatchSemanticConfig(sem)
-	if !cfg.isDirectFilter() || strings.TrimSpace(cfg.FilterPattern) == "" {
+	if cfg.filterMode() != watchFilterModeRegex || cfg.FilterPattern == "" {
 		return nil
 	}
 	re, err := regexp.Compile(cfg.FilterPattern)
@@ -64,18 +67,10 @@ func evalDirectWatchFilter(_ context.Context, r ExtWatchRule, ev IngressEvent) (
 			return IngressSemanticResult{}, fmt.Errorf("正则表达式无效：%w", err)
 		}
 	}
-	body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
-	candidates := make([]string, 0, 2)
-	if body != "" {
-		candidates = append(candidates, body)
-		if stripped := strings.TrimSpace(leadingAtMentionRe.ReplaceAllString(body, "")); stripped != "" && stripped != body {
-			candidates = append(candidates, stripped)
-		}
-	}
-	for _, cand := range candidates {
+	for _, cand := range directFilterCandidates(ev) {
 		if re.MatchString(cand) {
 			return IngressSemanticResult{Verdict: watchActionWake, Summary: "正则规则命中"}, nil
 		}
 	}
-	return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "未命中正则规则，已跳过（0 模型消耗）"}, nil
+	return IngressSemanticResult{Verdict: watchActionIgnore, Summary: watchFilterSkipSummary(cfg.filterMode())}, nil
 }

@@ -55,6 +55,7 @@
       if (!root || !state.draft) return;
       const nameEl = sheetEl?.querySelector('[data-mt-field="name"]');
       const filterEl = sheetEl?.querySelector('[data-mt-field="filter_prompt"]');
+      const exactEl = sheetEl?.querySelector('[data-mt-field="filter_exact"]');
       const patternEl = sheetEl?.querySelector('[data-mt-field="filter_pattern"]');
       const llmEl = sheetEl?.querySelector('[data-mt-field="llm_prompt"]');
       const fixedEl = sheetEl?.querySelector('[data-mt-field="fixed_reply"]');
@@ -62,6 +63,7 @@
       const incMutedEl = sheetEl?.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (filterEl) state.draft.filter_prompt = filterEl.value;
+      if (exactEl) state.draft.filter_exact = exactEl.value;
       if (patternEl) state.draft.filter_pattern = patternEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
       if (fixedEl) state.draft.fixed_reply = fixedEl.value;
@@ -453,7 +455,7 @@
           }
           if (btn.dataset.mtFilterMode && state.draft) {
             syncDraftFromDOM();
-            const next = btn.dataset.mtFilterMode === "regex" ? "regex" : "llm";
+            const next = ["exact", "regex"].includes(btn.dataset.mtFilterMode) ? btn.dataset.mtFilterMode : "llm";
             if (state.draft.filter_mode !== next) {
               state.draft.filter_mode = next;
               state.draftDirty = true;

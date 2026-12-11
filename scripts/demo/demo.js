@@ -953,12 +953,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       created_at: now - 86400e3 * 5, updated_at: now - 1800e3,
     },
     {
-      id: "w_demo_faq", kind: "rule", name: "产品周会答疑自动回复", enabled: true, action: "semantic",
+      id: "w_demo_faq", kind: "rule", name: "设备信息固定回复", enabled: true, action: "semantic",
       filter: { channel: "larkx", scopes: ["dm", "group"], chats: ["oc_1"], at_me: true },
       semantic: {
-        provider_id: "sm_demo_fast", model: "gpt-luna-mini", reply_mode: "auto", include_ai_footer: false,
-        filter_prompt: "仅当有人明确询问版本发布时间、接口变更说明或文档位置时命中；其余消息跳过。",
-        llm_prompt: "读取 ~/code/shop-web/CHANGELOG.md，按要点简洁回答对方问题，不确定的事项改由人工确认。",
+        filter_mode: "exact", filter_exact: "DeviceId\n/help",
+        exec_mode: "fixed", fixed_reply: "DeviceId: 100001",
+        reply_mode: "auto", include_ai_footer: false,
       },
       created_at: now - 86400e3 * 3, updated_at: now - 900e3,
     },
@@ -971,9 +971,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       { id: 4, rule_id: "w_demo_duty", msg_key: "m_d4", verdict: "hit", reply_kind: "approved", latency_ms: 244, summary: "命中：灰度回滚确认请求", source_label: "发布值班群 · 林悦", msg_preview: "10% 流量报错率略升，要不要先暂停灰度？", created_at: now - 36 * 3600e3 },
     ],
     w_demo_faq: [
-      { id: 5, rule_id: "w_demo_faq", msg_key: "m_f1", verdict: "hit", reply_kind: "auto", latency_ms: 186, summary: "命中：询问 v1.4 升级注意事项", source_label: "产品周会 · 张三", msg_preview: "@我 v1.4 的 Node 版本最低要求是多少？", created_at: now - 22 * 60e3 },
-      { id: 6, rule_id: "w_demo_faq", msg_key: "m_f2", verdict: "skip", reply_kind: "", latency_ms: 121, summary: "跳过：非发布答疑内容", source_label: "李四", msg_preview: "明天的评审改到下午了吗", created_at: now - 65 * 60e3 },
-      { id: 7, rule_id: "w_demo_faq", msg_key: "m_f3", verdict: "hit", reply_kind: "auto", latency_ms: 194, summary: "命中：询问配置项改名细节", source_label: "产品周会 · 王五", msg_preview: "@我 cart.ttl 改名后旧配置还能兼容吗？", created_at: now - 52 * 3600e3 },
+      { id: 5, rule_id: "w_demo_faq", msg_key: "m_f1", verdict: "hit", reply_kind: "auto", latency_ms: 0, summary: "完全匹配命中", source_label: "产品周会 · 张三", msg_preview: "@我 /help", created_at: now - 22 * 60e3 },
+      { id: 6, rule_id: "w_demo_faq", msg_key: "m_f2", verdict: "skip", reply_kind: "", latency_ms: 0, summary: "未命中完全匹配规则，已跳过（0 模型消耗）", source_label: "李四", msg_preview: "DeviceId please", created_at: now - 65 * 60e3 },
+      { id: 7, rule_id: "w_demo_faq", msg_key: "m_f3", verdict: "hit", reply_kind: "auto", latency_ms: 0, summary: "完全匹配命中", source_label: "产品周会 · 王五", msg_preview: "DeviceId", created_at: now - 52 * 3600e3 },
     ],
   };
   const demoWatchRefCounts = () => {

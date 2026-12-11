@@ -35,6 +35,10 @@
     return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
   }
 
+  function isDirectFilterMode(mode) {
+    return mode === "exact" || mode === "regex";
+  }
+
   function ruleToDraft(rule, providers = []) {
     if (!rule) {
       const first = providers[0];
@@ -50,6 +54,7 @@
         provider_id: first ? first.id : "",
         model: first ? (first.default_model || first.models?.[0] || "") : "",
         filter_mode: "llm",
+        filter_exact: "",
         filter_pattern: "",
         filter_prompt: "",
         exec_mode: "llm",
@@ -64,7 +69,8 @@
       ? f.scopes
       : (f.scope === "dm" ? ["dm"] : f.scope === "group" ? ["group"] : []);
     const sem = rule.semantic || {};
-    const filterMode = sem.filter_mode === "regex" ? "regex" : "llm";
+    const filterMode = isDirectFilterMode(sem.filter_mode) ? sem.filter_mode : "llm";
+    const isDirect = isDirectFilterMode(filterMode);
     return {
       id: rule.id || "",
       isNew: false,
@@ -78,11 +84,12 @@
       chats: [...(f.chats || [])],
       include_bot: !!f.include_bot,
       include_muted: !!f.include_muted,
-      provider_id: filterMode === "regex" ? "" : (sem.provider_id || ""),
-      model: filterMode === "regex" ? "" : (sem.model || ""),
+      provider_id: isDirect ? "" : (sem.provider_id || ""),
+      model: isDirect ? "" : (sem.model || ""),
       filter_mode: filterMode,
+      filter_exact: sem.filter_exact || "",
       filter_pattern: sem.filter_pattern || "",
-      filter_prompt: filterMode === "regex" ? "" : (sem.filter_prompt || ""),
+      filter_prompt: isDirect ? "" : (sem.filter_prompt || ""),
       exec_mode: sem.exec_mode === "fixed" ? "fixed" : "llm",
       llm_prompt: sem.llm_prompt || "",
       fixed_reply: sem.fixed_reply || "",
@@ -95,7 +102,6 @@
     const scopes = [];
     if (draft.scopes?.dm) scopes.push("dm");
     if (draft.scopes?.group) scopes.push("group");
-    const isRegex = draft.filter_mode === "regex";
     const semantic = {
       exec_mode: draft.exec_mode === "fixed" ? "fixed" : "llm",
       llm_prompt: String(draft.llm_prompt || "").trim(),
@@ -103,7 +109,10 @@
       reply_mode: draft.reply_mode === "auto" ? "auto" : "approval",
       include_ai_footer: draft.include_ai_footer !== false,
     };
-    if (isRegex) {
+    if (draft.filter_mode === "exact") {
+      semantic.filter_mode = "exact";
+      semantic.filter_exact = String(draft.filter_exact || "").trim();
+    } else if (draft.filter_mode === "regex") {
       semantic.filter_mode = "regex";
       semantic.filter_pattern = String(draft.filter_pattern || "").trim();
     } else {
@@ -135,7 +144,11 @@
     if (scopes.includes("group") && !(payload.filter?.chats || []).length) {
       return tx("mt.errGroupsRequired", null, "选择「指定群聊」时请至少勾选一个群聊");
     }
-    if (payload.semantic?.filter_mode === "regex") {
+    if (payload.semantic?.filter_mode === "exact") {
+      if (!String(payload.semantic?.filter_exact || "").trim()) {
+        return tx("mt.errExactRequired", null, "请填写完全匹配内容");
+      }
+    } else if (payload.semantic?.filter_mode === "regex") {
       // Only the empty check runs in the browser: JS RegExp uses a different
       // dialect than Go/RE2 (e.g. (?P<name>...) groups), so syntax validation
       // is authoritative on the hub and its save error is shown inline.
@@ -147,7 +160,7 @@
     if (payload.semantic?.exec_mode === "fixed" && !payload.semantic?.fixed_reply) {
       return tx("mt.errFixedReplyRequired", null, "请填写固定回复内容");
     }
-    if (payload.semantic?.filter_mode === "regex") return "";
+    if (isDirectFilterMode(payload.semantic?.filter_mode)) return "";
     if (Array.isArray(providers) && payload.semantic?.provider_id) {
       const prov = providers.find((p) => p.id === payload.semantic.provider_id);
       if (prov) {
@@ -217,13 +230,13 @@
     return `<span class="pill attn">${esc(tx(key, null, fallback))}</span>`;
   }
 
-  function isRegexRule(ruleLike) {
+  function isDirectRule(ruleLike) {
     const sem = ruleLike?.semantic || ruleLike || {};
-    return sem.filter_mode === "regex" || (ruleLike?.filter_mode === "regex");
+    return isDirectFilterMode(sem.filter_mode) || isDirectFilterMode(ruleLike?.filter_mode);
   }
 
   function renderStatusPill(ruleLike, providers, smEnabled, readinessReason) {
-    if (isRegexRule(ruleLike)) {
+    if (isDirectRule(ruleLike)) {
       return ruleLike.enabled === false
         ? `<span class="pill off">${esc(tx("mt.pillPaused", null, "暂停"))}</span>`
         : "";
@@ -242,7 +255,9 @@
 
   function metaTagsHTML(ruleLike) {
     const sem = ruleLike.semantic || ruleLike;
-    const regexTag = isRegexRule(ruleLike) ? `<span class="mt-tag">${esc(tx("mt.filterRegexTag", null, "正则匹配"))}</span>` : "";
+    const filterTag = sem.filter_mode === "exact"
+      ? `<span class="mt-tag">${esc(tx("mt.filterModeExact", null, "完全匹配"))}</span>`
+      : (isDirectRule(ruleLike) ? `<span class="mt-tag">${esc(tx("mt.filterRegexTag", null, "正则匹配"))}</span>` : "");
     const modeTag = `<span class="mt-tag">${esc(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
     const fixedTag = sem.exec_mode === "fixed"
       ? `<span class="mt-tag">${esc(tx("mt.execModeFixed", null, "固定回复"))}</span>`
@@ -250,13 +265,14 @@
     const footerTag = sem.include_ai_footer === false
       ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
       : "";
-    return `${regexTag}${modeTag}${fixedTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
+    return `${filterTag}${modeTag}${fixedTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
   }
 
   function metaTagsText(ruleLike) {
     const sem = ruleLike.semantic || ruleLike;
     const parts = [];
-    if (isRegexRule(ruleLike)) parts.push(tx("mt.filterRegexTag", null, "正则匹配"));
+    if (sem.filter_mode === "exact") parts.push(tx("mt.filterModeExact", null, "完全匹配"));
+    else if (isDirectRule(ruleLike)) parts.push(tx("mt.filterRegexTag", null, "正则匹配"));
     parts.push(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"));
     if (sem.exec_mode === "fixed") parts.push(tx("mt.execModeFixed", null, "固定回复"));
     if (sem.include_ai_footer === false) parts.push(tx("mt.noFooterTag", null, "无 AI 尾标"));
@@ -269,7 +285,7 @@
     const rules = state.rules || [];
     const providers = state.providers || [];
     const banners = [];
-    const llmRules = rules.filter((r) => !isRegexRule(r));
+    const llmRules = rules.filter((r) => !isDirectRule(r));
     if (!state.smEnabled && llmRules.length) {
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。"))}</div>`);
     }
@@ -279,7 +295,7 @@
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Collie 不会静默切换其他网关，请进入编辑重新绑定。`))}</div>`);
     }
     const modelIssue = rules.filter((r) => {
-      if (isRegexRule(r)) return false;
+      if (isDirectRule(r)) return false;
       const ms = ruleModelState(r, providers);
       return !ms.unbound && (ms.noCheckedModels || ms.modelNotChecked);
     });
@@ -437,7 +453,7 @@
     const modelSelectDisabled = !prov || !checkedModels.length;
 
     return `<div class="mt-sheet-config">
-      ${warnText && d.filter_mode !== "regex" ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
+      ${warnText && !isDirectFilterMode(d.filter_mode) ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
 
       <div class="mt-step" data-mt-step="scope">
         <div class="mt-step-title">
@@ -472,29 +488,38 @@
 
       <div class="mt-step" data-mt-step="filter">
         <div class="mt-step-title">
-          <span>${esc(d.filter_mode === "regex"
-            ? tx("mt.step2TitleRegex", null, "正则表达式匹配（不调用小模型）")
-            : tx("mt.step2Title", null, "小模型判别提示词"))}</span>
+          <span>${esc(d.filter_mode === "exact"
+            ? tx("mt.step2TitleExact", null, "完全匹配（不调用小模型）")
+            : d.filter_mode === "regex"
+              ? tx("mt.step2TitleRegex", null, "正则表达式匹配（不调用小模型）")
+              : tx("mt.step2Title", null, "小模型判别提示词"))}</span>
           <div class="seg" role="tablist" aria-label="${esc(tx("mt.filterModeAria", null, "消息判别方式"))}">
-            <button type="button" role="tab" aria-selected="${d.filter_mode !== "regex"}" class="${d.filter_mode !== "regex" ? "on" : ""}" data-mt-filter-mode="llm">${esc(tx("mt.filterModeLlm", null, "小模型判别"))}</button>
+            <button type="button" role="tab" aria-selected="${d.filter_mode === "llm"}" class="${d.filter_mode === "llm" ? "on" : ""}" data-mt-filter-mode="llm">${esc(tx("mt.filterModeLlm", null, "小模型判别"))}</button>
+            <button type="button" role="tab" aria-selected="${d.filter_mode === "exact"}" class="${d.filter_mode === "exact" ? "on" : ""}" data-mt-filter-mode="exact">${esc(tx("mt.filterModeExact", null, "完全匹配"))}</button>
             <button type="button" role="tab" aria-selected="${d.filter_mode === "regex"}" class="${d.filter_mode === "regex" ? "on" : ""}" data-mt-filter-mode="regex">${esc(tx("mt.filterModeRegex", null, "正则匹配"))}</button>
           </div>
         </div>
-        ${d.filter_mode === "regex"
-          ? `<div class="mt-step-hint">${esc(tx("mt.filterRegexHint", null, "0 次模型调用：用 Go/RE2 正则匹配消息正文（自动忽略群聊前置 @提及），命中即触发下方执行。"))}</div>
+        ${d.filter_mode === "exact"
+          ? `<div class="mt-step-hint">${esc(tx("mt.filterExactHint", null, "0 次模型调用：每行填写一条完整消息，正文去首尾空白后逐字匹配（自动忽略群聊前置 @提及）。"))}</div>
              <label class="mt-field">
-               <span>${esc(tx("mt.filterRegexLabel", null, "正则表达式"))}</span>
-               <input data-mt-field="filter_pattern" value="${esc(d.filter_pattern || "")}" placeholder="${esc(tx("mt.filterRegexPh", null, "^/(help|ping)(\\s|$)"))}" autocorrect="off" autocapitalize="off" spellcheck="false">
+               <span>${esc(tx("mt.filterExactLabel", null, "完整消息（每行一条）"))}</span>
+               <textarea data-mt-field="filter_exact" rows="3" placeholder="${esc(tx("mt.filterExactPh", null, "每行一条，例如：查询设备 ID"))}" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(d.filter_exact)}</textarea>
              </label>`
-          : `<div class="mt-grid-2">
-               <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
-               <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
-             </div>
-             ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
-             <label class="mt-field">
-               <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
-               <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
-             </label>`}
+          : d.filter_mode === "regex"
+            ? `<div class="mt-step-hint">${esc(tx("mt.filterRegexHint", null, "0 次模型调用：用 Go/RE2 正则匹配消息正文（自动忽略群聊前置 @提及），命中即触发下方执行。"))}</div>
+               <label class="mt-field">
+                 <span>${esc(tx("mt.filterRegexLabel", null, "正则表达式"))}</span>
+                 <input data-mt-field="filter_pattern" value="${esc(d.filter_pattern || "")}" placeholder="${esc(tx("mt.filterRegexPh", null, "^/(help|ping)(\\s|$)"))}" autocorrect="off" autocapitalize="off" spellcheck="false">
+               </label>`
+            : `<div class="mt-grid-2">
+                 <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
+                 <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
+               </div>
+               ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
+               <label class="mt-field">
+                 <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
+                 <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
+               </label>`}
       </div>
 
       <div class="mt-step" data-mt-step="llm">
@@ -508,13 +533,17 @@
           </div>
         </div>
         ${d.exec_mode === "fixed"
-          ? `<div class="mt-step-hint">${esc(d.filter_mode === "regex"
-              ? tx("mt.fixedReplyHintRegex", null, "正则命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
-              : tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
+          ? `<div class="mt-step-hint">${esc(d.filter_mode === "exact"
+              ? tx("mt.fixedReplyHintExact", null, "完全匹配命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
+              : d.filter_mode === "regex"
+                ? tx("mt.fixedReplyHintRegex", null, "正则命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
+                : tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
              <label class="mt-field">
-               <textarea data-mt-field="fixed_reply" rows="4" placeholder="${esc(d.filter_mode === "regex"
-                 ? tx("mt.fixedReplyPhRegex", null, "输入正则命中后要发送或起草的固定回复内容…")
-                 : tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
+               <textarea data-mt-field="fixed_reply" rows="4" placeholder="${esc(d.filter_mode === "exact"
+                 ? tx("mt.fixedReplyPhExact", null, "输入完全匹配命中后要发送或起草的固定回复内容…")
+                 : d.filter_mode === "regex"
+                   ? tx("mt.fixedReplyPhRegex", null, "输入正则命中后要发送或起草的固定回复内容…")
+                   : tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
              </label>`
           : `<div class="mt-prompt-tip">
                <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
@@ -535,17 +564,21 @@
           <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
             <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"
-              ? (d.filter_mode === "regex"
-                ? tx("mt.modeApprovalDescFixedRegex", null, "正则命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
-                : tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。"))
+              ? (d.filter_mode === "exact"
+                ? tx("mt.modeApprovalDescFixedExact", null, "完全匹配命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
+                : d.filter_mode === "regex"
+                  ? tx("mt.modeApprovalDescFixedRegex", null, "正则命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
+                  : tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。"))
               : tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
           </button>
           <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
             <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"
-              ? (d.filter_mode === "regex"
-                ? tx("mt.modeAutoDescFixedRegex", null, "正则命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
-                : tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。"))
+              ? (d.filter_mode === "exact"
+                ? tx("mt.modeAutoDescFixedExact", null, "完全匹配命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
+                : d.filter_mode === "regex"
+                  ? tx("mt.modeAutoDescFixedRegex", null, "正则命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
+                  : tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。"))
               : tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
           </button>
         </div>
@@ -567,7 +600,8 @@
 
   function renderHitsPane(state) {
     const d = state.draft;
-    const isRegex = d?.filter_mode === "regex";
+    const isDirect = isDirectFilterMode(d?.filter_mode);
+    const isExact = d?.filter_mode === "exact";
     const filter = state.logFilter || "all";
     const hits = state.hits || [];
     const st = state.stats?.[d.id] || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0 };
@@ -579,12 +613,14 @@
         : hits.map((item) => {
           const ms = Number(item.latency_ms || 0);
           const vTag = item.verdict === "hit"
-            ? `<span class="mt-tag info mt-num">${esc(isRegex
-              ? tx("mt.verdictHitRegex", { ms }, `正则命中 · ${ms}ms`)
-              : tx("mt.verdictHit", { ms }, `小模型命中 · ${ms}ms`))}</span>`
+            ? `<span class="mt-tag info mt-num">${esc(isExact
+              ? tx("mt.verdictHitExact", { ms }, `完全匹配命中 · ${ms}ms`)
+              : isDirect
+                ? tx("mt.verdictHitRegex", { ms }, `正则命中 · ${ms}ms`)
+                : tx("mt.verdictHit", { ms }, `小模型命中 · ${ms}ms`))}</span>`
             : item.verdict === "error"
               ? `<span class="mt-tag bad mt-num">${esc(tx("mt.verdictErr", { ms }, `判别异常 · ${ms}ms`))}</span>`
-              : `<span class="mt-tag mt-num">${esc(isRegex
+              : `<span class="mt-tag mt-num">${esc(isDirect
                 ? tx("mt.verdictSkipRegex", { ms }, `未命中跳过 · ${ms}ms`)
                 : tx("mt.verdictSkip", { ms }, `噪音跳过 · ${ms}ms`))}</span>`;
           const rTag = item.reply_kind === "auto"

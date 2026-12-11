@@ -16,6 +16,7 @@ const (
 	watchReplyModeAuto     = "auto"
 
 	watchFilterModeLLM   = "llm"
+	watchFilterModeExact = "exact"
 	watchFilterModeRegex = "regex"
 
 	watchExecModeLLM   = "llm"
@@ -43,8 +44,9 @@ type WatchSemanticConfig struct {
 	ProviderID      string `json:"provider_id"`
 	Model           string `json:"model"`
 	FilterPrompt    string `json:"filter_prompt"`
-	FilterMode      string `json:"filter_mode,omitempty"`    // "llm" (default) | "regex": regex skips the model entirely
-	FilterPattern   string `json:"filter_pattern,omitempty"` // RE2 pattern when FilterMode is "regex"
+	FilterMode      string `json:"filter_mode,omitempty"`    // "llm" (default) | "exact" | "regex": deterministic modes skip the model
+	FilterExact     string `json:"filter_exact,omitempty"`   // newline-delimited literal messages for exact matching
+	FilterPattern   string `json:"filter_pattern,omitempty"` // RE2 pattern for regex
 	ExecMode        string `json:"exec_mode,omitempty"`      // "llm" (default) | "fixed"
 	LLMPrompt       string `json:"llm_prompt"`
 	FixedReply      string `json:"fixed_reply,omitempty"`
@@ -53,16 +55,20 @@ type WatchSemanticConfig struct {
 }
 
 func (c WatchSemanticConfig) filterMode() string {
-	if c.FilterMode == watchFilterModeRegex {
+	switch c.FilterMode {
+	case watchFilterModeExact:
+		return watchFilterModeExact
+	case watchFilterModeRegex:
 		return watchFilterModeRegex
+	default:
+		return watchFilterModeLLM
 	}
-	return watchFilterModeLLM
 }
 
 // isDirectFilter reports whether the rule bypasses the small-model classifier
 // in favor of a deterministic, zero-token message filter.
 func (c WatchSemanticConfig) isDirectFilter() bool {
-	return c.filterMode() == watchFilterModeRegex
+	return c.filterMode() != watchFilterModeLLM
 }
 
 func (c WatchSemanticConfig) includeAIFooter() bool {
@@ -116,12 +122,15 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	}
 	if v, ok := m["filter_mode"].(string); ok {
 		v = strings.ToLower(strings.TrimSpace(v))
-		if v == watchFilterModeLLM || v == watchFilterModeRegex {
+		if v == watchFilterModeLLM || v == watchFilterModeExact || v == watchFilterModeRegex {
 			cfg.FilterMode = v
 		}
 	}
 	if cfg.FilterMode == "" {
 		cfg.FilterMode = watchFilterModeLLM
+	}
+	if v, ok := m["filter_exact"].(string); ok {
+		cfg.FilterExact = strings.TrimSpace(v)
 	}
 	if v, ok := m["filter_pattern"].(string); ok {
 		cfg.FilterPattern = strings.TrimSpace(v)
@@ -172,7 +181,11 @@ func sanitizeWatchSemanticMap(m map[string]any) map[string]any {
 		"reply_mode":        cfg.ReplyMode,
 		"include_ai_footer": cfg.includeAIFooter(),
 	}
-	if cfg.isDirectFilter() {
+	switch cfg.filterMode() {
+	case watchFilterModeExact:
+		out["filter_mode"] = watchFilterModeExact
+		out["filter_exact"] = cfg.FilterExact
+	case watchFilterModeRegex:
 		out["filter_mode"] = watchFilterModeRegex
 		out["filter_pattern"] = cfg.FilterPattern
 	}
@@ -189,7 +202,7 @@ func isV7SemanticPayload(f WatchFilter, m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_pattern", "exec_mode", "llm_prompt", "fixed_reply", "reply_mode", "include_ai_footer"} {
+	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "exec_mode", "llm_prompt", "fixed_reply", "reply_mode", "include_ai_footer"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
@@ -245,15 +258,22 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	if slices.Contains(f.Scopes, watchScopeGroup) && len(f.Chats) == 0 && strings.TrimSpace(f.Thread) == "" {
 		return errors.New("选择「指定群聊」时请至少勾选一个群聊")
 	}
-	if cfg.isDirectFilter() {
-		if strings.TrimSpace(cfg.FilterPattern) == "" {
+	switch cfg.filterMode() {
+	case watchFilterModeExact:
+		if cfg.FilterExact == "" {
+			return errors.New("完全匹配内容不能为空")
+		}
+	case watchFilterModeRegex:
+		if cfg.FilterPattern == "" {
 			return errors.New("正则表达式不能为空")
 		}
 		if _, err := regexp.Compile(cfg.FilterPattern); err != nil {
 			return fmt.Errorf("正则表达式无效：%w", err)
 		}
-	} else if cfg.FilterPrompt == "" {
-		return errors.New("小模型判别提示词不能为空")
+	default:
+		if cfg.FilterPrompt == "" {
+			return errors.New("小模型判别提示词不能为空")
+		}
 	}
 	if cfg.isFixedReply() && cfg.FixedReply == "" {
 		return errors.New("固定回复内容不能为空")
@@ -262,8 +282,13 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 }
 
 func (sp *Super) resolveSemanticHookLocked(r *ExtWatchRule) IngressSemanticHook {
-	if r != nil && isV7SemanticRule(r) && parseWatchSemanticConfig(r.Semantic).isDirectFilter() {
-		return evalDirectWatchFilter
+	if r != nil && isV7SemanticRule(r) {
+		switch parseWatchSemanticConfig(r.Semantic).filterMode() {
+		case watchFilterModeExact:
+			return evalExactWatchFilter
+		case watchFilterModeRegex:
+			return evalDirectWatchFilter
+		}
 	}
 	if sp.semanticHook != nil {
 		return sp.semanticHook
@@ -307,7 +332,10 @@ func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 		return ""
 	}
 	cfg := parseWatchSemanticConfig(r.Semantic)
-	if cfg.isDirectFilter() {
+	switch cfg.filterMode() {
+	case watchFilterModeExact:
+		return directFilterReady(cfg)
+	case watchFilterModeRegex:
 		// Readiness reads the matcher maintained once at load/add/update
 		// (compileDirectFilterRe) instead of recompiling the pattern on every
 		// inbound message's readiness snapshot.

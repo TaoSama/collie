@@ -1849,11 +1849,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		if v7Rule {
 			note := strings.TrimSpace(result.Summary)
 			if note == "" {
-				if parseWatchSemanticConfig(cur.Semantic).isDirectFilter() {
-					note = "未命中正则规则，已跳过（0 模型消耗）"
-				} else {
-					note = "小模型判定为噪音，已跳过（0 大模型消耗）"
-				}
+				note = watchFilterSkipSummary(parseWatchSemanticConfig(cur.Semantic).filterMode())
 			}
 			sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, note, result.LatencyMs, ev, now)
 		}
