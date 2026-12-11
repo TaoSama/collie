@@ -58,6 +58,11 @@ type Trigger struct {
 	WatchMsgKey     string `json:"watch_msg_key,omitempty"`
 	WatchReplyMode  string `json:"watch_reply_mode,omitempty"`
 	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
+	// PendingWorking records an owed extension "working" hint that has not been
+	// sent yet. It is durable so a held wake released after a restart still sends
+	// the hint once the connector is ready; the single flusher clears it only when
+	// the hint is actually dispatched, guaranteeing the hint fires exactly once.
+	PendingWorking bool `json:"pending_working,omitempty"`
 }
 
 func (t *Trigger) effectiveExtSource() string {

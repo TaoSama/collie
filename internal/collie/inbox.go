@@ -216,18 +216,15 @@ func (in incomingMsg) fromYou() bool { return in.Mine || in.Owner }
 // incoming files one message: the conversation's line in the inbox always;
 // the message itself and maybe a trigger when the conversation is open.
 func (h *extHost) incoming(m *ExtManifest, in incomingMsg) error {
-	conv, t, err := h.fileIncoming(m, in)
+	_, t, err := h.fileIncoming(m, in)
 	if err != nil {
 		return err
 	}
-	// A held self @-mention wake is still awaiting a rule verdict, so do not send
-	// a "working" hint until it is released to the queue or revoked. Snapshot the
-	// status under sp.mu: an async verdict flips the same trigger concurrently.
-	h.sp.mu.Lock()
-	showWorking := t != nil && t.Status != "ignored" && t.Status != triggerStatusHeld
-	h.sp.mu.Unlock()
-	if showWorking {
-		go h.markWorking(conv, in.ID) // 来源策略 may ignore it: then nobody works on it
+	// The "working" hint is owned solely by the durable PendingWorking flusher:
+	// ordinary queued triggers flush now, held triggers wait for their release.
+	// Never read t.Status here directly — an async verdict flips it concurrently.
+	if t != nil {
+		h.flushPendingWorking()
 	}
 	return nil
 }
@@ -430,6 +427,62 @@ func (h *extHost) markWorking(conv InboxConv, msg string) {
 	args := extproto.Working{Contribution: r.man.Contributes.Connector.ID, Chat: conv.Chat, MessageID: msg}
 	if err := r.call(context.Background(), extproto.MChannelWorking, args, nil); err != nil {
 		log.Printf("ext %s: working on %s: %v", conv.Ext, msg, err)
+	}
+}
+
+// flushPendingWorking is the single exit for the extension "working" hint. It
+// drains every queued trigger that still owes a hint: the durable PendingWorking
+// flag is cleared and persisted only when the connector is ready, after which
+// markWorking fires exactly once. A connector that is absent/stopped leaves the
+// flag set so the connector-ready transition (or a later flush) retries it,
+// including wakes recovered after a hub restart. It never nests sp.mu with the
+// store/extension locks.
+func (h *extHost) flushPendingWorking() {
+	sp := h.sp
+	if sp == nil {
+		return
+	}
+	type candidate struct{ id, thread, ref string }
+	sp.mu.Lock()
+	cands := make([]candidate, 0)
+	for _, t := range sp.st.Triggers {
+		if t.PendingWorking && t.Status == "queued" && t.Ref != "" {
+			cands = append(cands, candidate{t.ID, t.Thread, t.Ref})
+		}
+	}
+	sp.mu.Unlock()
+
+	for _, c := range cands {
+		_, convID, ok := channelOf(c.thread)
+		if !ok {
+			continue
+		}
+		conv, ok := h.store.conv(convID)
+		if !ok {
+			continue
+		}
+		// Readiness gate without holding sp.mu: when the connector is not running
+		// the owed hint stays durable and is retried once it becomes ready.
+		r := h.run(conv.Ext)
+		if r == nil || !r.man.has(capWorking) || !r.running() {
+			continue
+		}
+		sp.mu.Lock()
+		cur := sp.triggerInMemoryLocked(c.id)
+		if cur == nil || !cur.PendingWorking || cur.Status != "queued" {
+			sp.mu.Unlock()
+			continue
+		}
+		cur.PendingWorking = false
+		if err := sp.persistTriggerOnlyLocked(cur); err != nil {
+			// Keep the hint owed: a later flush or the connector-ready retry sends it.
+			cur.PendingWorking = true
+			sp.mu.Unlock()
+			log.Printf("ext %s: persist working flag for %s: %v", conv.Ext, c.ref, err)
+			continue
+		}
+		sp.mu.Unlock()
+		h.markWorking(conv, c.ref)
 	}
 }
 

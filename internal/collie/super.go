@@ -565,6 +565,34 @@ func (sp *Super) triggerInMemoryByKeyLocked(key string) *Trigger {
 	return nil
 }
 
+// persistTriggerOnlyLocked writes one trigger (and the state seq) in its own
+// transaction. Callers must hold sp.mu. On failure the in-memory seq is restored
+// and the error is returned so the caller can leave any in-memory flag intact.
+func (sp *Super) persistTriggerOnlyLocked(t *Trigger) error {
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return err
+	}
+	prevSeq := sp.st.Seq
+	rollback := func() {
+		_ = tx.Rollback()
+		sp.st.Seq = prevSeq
+	}
+	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+		rollback()
+		return err
+	}
+	if err := writeTrigger(tx, t); err != nil {
+		rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		rollback()
+		return err
+	}
+	return nil
+}
+
 func (sp *Super) publishTriggerLocked(t *Trigger, th *Thread) {
 	if t == nil {
 		return

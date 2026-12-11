@@ -41,9 +41,15 @@ func installWorkingRun(t *testing.T, h *extHost, extID string) chan extproto.Wor
 	t.Helper()
 	man := fakeManifest(extID, "archive")
 	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capWorking)
+	return installWorkingRunOnHost(t, h, extID, man, make(chan extproto.Working, 32))
+}
+
+// installWorkingRunOnHost is the shared harness: it registers the given manifest
+// as a running extension on an arbitrary extHost and returns the working channel.
+func installWorkingRunOnHost(t *testing.T, h *extHost, extID string, man *ExtManifest, working chan extproto.Working) chan extproto.Working {
+	t.Helper()
 	left, right := net.Pipe()
 	t.Cleanup(func() { left.Close(); right.Close() })
-	working := make(chan extproto.Working, 32)
 	local := extproto.NewPeer(left, left, "hub", nil, nil)
 	remote := extproto.NewPeer(right, right, extID, func(_ context.Context, _ string, raw json.RawMessage) (any, error) {
 		var w extproto.Working

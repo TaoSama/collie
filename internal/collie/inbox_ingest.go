@@ -216,6 +216,12 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)
+			// Every routed legacy wake owes one "working" hint. The flag is durable
+			// and cleared only by the single flusher (on release or connector-ready),
+			// so ordinary and held wakes share one exactly-once hint path.
+			if t.Status != "ignored" {
+				t.PendingWorking = true
+			}
 			if holdLegacy && t.Status == "queued" {
 				// Park the complete legacy wake; it is released or revoked once
 				// every matched semantic rule has reported its verdict.
