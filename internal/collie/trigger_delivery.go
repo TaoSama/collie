@@ -32,6 +32,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 		}
 	}
 	for _, t := range list {
+		if !sp.autoPickTriggerCurrentLocked(t) {
+			return false
+		}
 		if t.Status != "queued" || t.Deliveries[target].Pane != "" ||
 			((t.Receipt != nil || len(t.Targets) > 0) && !slices.Contains(t.Targets, target)) {
 			return false
@@ -105,6 +108,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 		if base != nil {
 			cp := *base
 			attempt.Baseline = &cp
+		}
+		if t.FirstDeliveryAttemptAt.IsZero() {
+			t.FirstDeliveryAttemptAt = attempt.At
 		}
 		if t.Deliveries == nil {
 			t.Deliveries = map[string]deliveryAttempt{}
@@ -352,6 +358,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
+		t.FirstDeliveryAttemptAt = updated[i].FirstDeliveryAttemptAt
 		t.RetryCount, t.RetryAt, t.RetryHoldUntil = updated[i].RetryCount, updated[i].RetryAt, updated[i].RetryHoldUntil
 		t.HoldForHuman = updated[i].HoldForHuman
 	}

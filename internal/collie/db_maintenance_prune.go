@@ -63,13 +63,17 @@ func timerLastActivity(t *Timer) time.Time {
 }
 
 // isStaleDisabledTimer reports whether a timer is a completed one-shot
-// ("in"/"at") timer that is disabled, has actually fired, and has had no
-// activity since cutoff. Enabled timers, user-paused recurring timers
-// (daily/weekdays/weekly/every/cron), unfired timers and timers without
-// timestamp evidence are always preserved.
+// ("in"/"at") or internal decision timer that is disabled and has had no
+// activity since cutoff. Internal timers use their scheduled deadline even
+// when cancelled before firing. Enabled timers, user-paused recurring timers,
+// unfired user one-shots and timers without timestamp evidence are preserved.
 func isStaleDisabledTimer(t *Timer, cutoff time.Time) bool {
 	if t == nil || t.Enabled {
 		return false
+	}
+	if t.DecisionID != "" {
+		ref := timerLastActivity(t)
+		return !ref.IsZero() && ref.Before(cutoff)
 	}
 	if !isOneShotTimerSpec(strings.ToLower(strings.TrimSpace(t.Spec))) {
 		return false

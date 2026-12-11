@@ -45,7 +45,7 @@ func (sp *Super) waitsWithDismissedLocked(i int, now time.Time, dismissed map[st
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
 	}
-	if !askEntry(e) || dismissed[e.ID] || askExpired(e, now) {
+	if !askEntry(e) || dismissed[e.ID] || askExpired(e, now) || e.AutoPick != nil && e.AutoPick.State == autoPickFired {
 		return false
 	}
 	task := sp.taskForDecisionLocked(e.ID)
@@ -62,6 +62,7 @@ func (sp *Super) heldWaitsWithDismissedLocked(e *Entry, now time.Time, quoted ma
 		return sp.leaderDecisionPendingLocked(e)
 	}
 	return !dismissed[e.ID] && !askExpired(e, now) && decisionReply(e, quoted[e.ID]) == nil &&
+		!(e.AutoPick != nil && e.AutoPick.State == autoPickFired) &&
 		!sp.taskForDecisionLocked(e.ID).settledDecision(e.ID)
 }
 

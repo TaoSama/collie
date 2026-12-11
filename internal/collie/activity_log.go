@@ -195,6 +195,10 @@ const activityLogInsertSQL = `INSERT INTO activity_logs
 	dedup_key=excluded.dedup_key`
 
 func (sp *Super) insertActivityLogTx(ctx context.Context, tx *sql.Tx, id string, in ActivityLogInput, detail []byte) error {
+	return writeActivityLogTx(ctx, tx, id, in, detail)
+}
+
+func writeActivityLogTx(ctx context.Context, tx *sql.Tx, id string, in ActivityLogInput, detail []byte) error {
 	_, err := tx.ExecContext(ctx, activityLogInsertSQL,
 		id, in.At.Unix(), in.At.Unix(), in.Category, in.Kind, in.Severity, in.Machine,
 		in.Session, in.Summary, string(detail), in.Surfaced, in.DedupKey, in.RefID)

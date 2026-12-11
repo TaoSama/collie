@@ -65,7 +65,9 @@ func (sp *Super) wbAgendaPlan(day wbAgendaDay, now time.Time) []wbAgendaRow {
 	sp.mu.Lock()
 	timers := make([]Timer, 0, len(sp.st.Timers))
 	for _, timer := range sp.st.Timers {
-		timers = append(timers, *timer)
+		if timer.DecisionID == "" {
+			timers = append(timers, *timer)
+		}
 	}
 	type followup struct {
 		path string

@@ -511,6 +511,29 @@ func loadRows[T any](db rowQuerier, q string, into func(*T), args ...any) error 
 	return rows.Err()
 }
 
+func loadTimersStrict(db rowQuerier, into func(*Timer)) error {
+	rows, err := db.Query(`SELECT id, data FROM timers`)
+	if err != nil {
+		return fmt.Errorf("load timers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return fmt.Errorf("scan timer: %w", err)
+		}
+		timer := new(Timer)
+		if err := json.Unmarshal([]byte(data), timer); err != nil {
+			return fmt.Errorf("decode timer %s: %w", id, err)
+		}
+		into(timer)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate timers: %w", err)
+	}
+	return nil
+}
+
 func loadState(db *sql.DB) (*State, error) {
 	st := defaultState()
 	kv := map[string]string{}
@@ -611,14 +634,16 @@ func loadState(db *sql.DB) (*State, error) {
 		return nil, err
 	}
 	loadRows(db, `SELECT data FROM workers`, func(w *Worker) { st.Workers[w.Name] = w })
-	loadRows(db, `SELECT data FROM timers`, func(t *Timer) {
+	if err := loadTimersStrict(db, func(t *Timer) {
 		if t.WakeOn != nil && t.WakeOn.Regex != "" {
 			if re, err := regexp.Compile(t.WakeOn.Regex); err == nil {
 				t.wakeOnRe = re
 			}
 		}
 		st.Timers = append(st.Timers, t)
-	})
+	}); err != nil {
+		return nil, err
+	}
 	st.TaskFollowups = map[string]*TaskFollowup{}
 	if err := loadRows(db, `SELECT data FROM task_followups`, func(task *TaskFollowup) {
 		st.TaskFollowups[task.Path] = task
@@ -641,7 +666,10 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 	return saveStateWithKVAndSearchCache(db, st, deletedTimers, extraKV, nil)
 }
 
-func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string, searchHashes map[string]string) error {
+func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string, searchHashes map[string]string, autoChanges ...*autoPickChanges) error {
+	if len(autoChanges) > 1 {
+		return fmt.Errorf("save state accepts at most one auto-pick change set")
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -823,6 +851,11 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	}
 	if err != nil {
 		return err
+	}
+	if len(autoChanges) == 1 {
+		if err := autoChanges[0].writeTx(tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

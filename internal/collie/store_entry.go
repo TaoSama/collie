@@ -21,6 +21,8 @@ type Entry struct {
 	Answer bool `json:"answer,omitempty"`
 	// Quick-reply choices Collie offered with its question; tapped to answer.
 	Options []string `json:"options,omitempty"`
+	// AutoPick persists the optional Hub-owned countdown and its automatic outcome.
+	AutoPick *AutoPick `json:"auto_pick,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
 	Check         bool           `json:"check,omitempty"`
 	InboxReminder *inboxReminder `json:"inbox_reminder,omitempty"`

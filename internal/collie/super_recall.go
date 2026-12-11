@@ -136,7 +136,7 @@ func (sp *Super) listWithOptions(includeWatchTimers bool) string {
 	}
 	b.WriteString("timers:\n")
 	for _, t := range sp.st.Timers {
-		if t.Enabled {
+		if t.Enabled && t.DecisionID == "" {
 			if !includeWatchTimers && isWatchTimer(t) {
 				continue
 			}

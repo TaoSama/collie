@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -261,6 +262,9 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	draft := fs.String("draft", "", "prefill the linked inbox composer with this draft (requires --inbox)")
 	var opts flagList
 	fs.Var(&opts, "opt", "quick-reply choice button for the human (repeatable)")
+	var autoPickValues flagList
+	fs.Var(&autoPickValues, "auto-pick", "1-based recommended option eligible for Hub auto-pick (requires --auto-pick-rollback)")
+	autoPickRollback := fs.String("auto-pick-rollback", "", "scope and compensation instruction for an automatic choice")
 	check := fs.Bool("check", false, "mark as needing the human's review or action (without --opt)")
 	to := fs.String("to", "", "send to an extension's own chat with the human (e.g. wechat), only when they asked for it")
 	progress := fs.Bool("progress", false, "a short note while still working, in an extension conversation (no footer)")
@@ -292,6 +296,25 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if len(opts) > 0 {
 		body["options"] = []string(opts)
+	}
+	if len(autoPickValues) > 1 {
+		return nil, fmt.Errorf("--auto-pick may be given only once")
+	}
+	if len(autoPickValues) == 1 {
+		n, err := strconv.Atoi(autoPickValues[0])
+		if err != nil {
+			return nil, fmt.Errorf("--auto-pick must be a 1-based option index: %w", err)
+		}
+		body["auto_pick"] = n
+	}
+	rollbackSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "auto-pick-rollback" {
+			rollbackSet = true
+		}
+	})
+	if rollbackSet {
+		body["auto_pick_rollback"] = strings.TrimSpace(*autoPickRollback)
 	}
 	if *check {
 		body["check"] = true
