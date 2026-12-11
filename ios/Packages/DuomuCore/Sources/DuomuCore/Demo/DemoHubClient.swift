@@ -7,6 +7,8 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var resolvedIDs: Set<String> = []
     private var customNotes: [String: String] = [:]
+    private var cancelledAutoPickIDs: Set<String> = []
+    private var autoPickDeadline: Date?
 
     public static let demoOrigin = "https://hub.example.org"
     public static let demoCredentials = HubCredentials(
@@ -23,6 +25,8 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
         defer { lock.unlock() }
         resolvedIDs.removeAll()
         customNotes.removeAll()
+        cancelledAutoPickIDs.removeAll()
+        autoPickDeadline = nil
     }
 
     public func pair(origin: String, code: String, deviceName: String) async throws -> HubCredentials {
@@ -72,6 +76,20 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
         }
     }
 
+    public func cancelAutoPick(_ credentials: HubCredentials, id: String) async throws {
+        lock.withLock {
+            cancelledAutoPickIDs.insert(id)
+        }
+    }
+
+    public func fetchAutoPickReceipts(
+        _ credentials: HubCredentials,
+        after cursor: Int?
+    ) async throws -> AutoPickReceiptPage? {
+        // Demo mode has no Hub-side receipt log; initialize the cursor without replaying.
+        AutoPickReceiptPage(receipts: [], cursor: 0, hasMore: false)
+    }
+
     public func revokeDevice(_ credentials: HubCredentials) async throws {
         reset()
     }
@@ -87,8 +105,14 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
     public func snapshot(now: Date = Date()) -> Dashboard {
         lock.lock()
         let resolved = resolvedIDs
+        let cancelledAutoPicks = cancelledAutoPickIDs
+        if autoPickDeadline == nil {
+            autoPickDeadline = now.addingTimeInterval(28 * 60 + 42)
+        }
+        let deadline = autoPickDeadline ?? now.addingTimeInterval(28 * 60 + 42)
         lock.unlock()
 
+        let demoAutoPick = AutoPickInfo(choice: "先升主库", deadline: deadline)
         let allPending: [PendingDecision] = [
             PendingDecision(
                 id: "e1001",
@@ -101,7 +125,8 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 explicit: true,
                 taskPath: "tasks/release-migration.md",
                 machineId: "node-mac-01",
-                taskTitle: "发布 v1.0.0 前的迁移策略确认"
+                taskTitle: "发布 v1.0.0 前的迁移策略确认",
+                autoPick: cancelledAutoPicks.contains("e1001") ? nil : demoAutoPick
             ),
             PendingDecision(
                 id: "e1002",

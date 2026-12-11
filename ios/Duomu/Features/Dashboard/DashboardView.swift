@@ -382,6 +382,7 @@ struct DashboardView: View {
                             phase: appState.decisionPhases[item.id],
                             now: now,
                             isHighlighted: appState.highlightedDecisionId == item.id,
+                            isCancellingAutoPick: appState.autoPickCancelInFlight.contains(item.id),
                             onOpenDetail: {
                                 if let route = DuomuRoutes.decision(item.id) {
                                     appState.openWebRoute(route)
@@ -399,6 +400,9 @@ struct DashboardView: View {
                                 )
                             },
                             onWriteReply: {
+                                // Opening the composer means the human is taking over: cancel the
+                                // Hub timer immediately; a 409 refresh reveals the settled outcome.
+                                appState.requestCancelAutoPickForDraft(id: item.id)
                                 replyTarget = item
                             },
                             onDelegate: {
@@ -408,6 +412,9 @@ struct DashboardView: View {
                                     option: delegateReplyText,
                                     delegated: true
                                 )
+                            },
+                            onCancelAutoPick: {
+                                Task { await appState.cancelAutoPick(id: item.id) }
                             }
                         )
                     }

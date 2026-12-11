@@ -176,6 +176,7 @@ public struct PendingDecision: Codable, Equatable, Identifiable, Sendable {
     public var taskPath: String
     public var machineId: String
     public var taskTitle: String
+    public var autoPick: AutoPickInfo?
 
     public init(
         id: String,
@@ -188,7 +189,8 @@ public struct PendingDecision: Codable, Equatable, Identifiable, Sendable {
         explicit: Bool = false,
         taskPath: String = "",
         machineId: String = "",
-        taskTitle: String = ""
+        taskTitle: String = "",
+        autoPick: AutoPickInfo? = nil
     ) {
         self.id = id
         self.summary = summary
@@ -201,6 +203,7 @@ public struct PendingDecision: Codable, Equatable, Identifiable, Sendable {
         self.taskPath = taskPath
         self.machineId = machineId
         self.taskTitle = taskTitle
+        self.autoPick = autoPick
     }
 
     public var displayTitle: String {

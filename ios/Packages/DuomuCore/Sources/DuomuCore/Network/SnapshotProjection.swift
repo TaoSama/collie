@@ -280,7 +280,8 @@ public struct SnapshotProjection {
                 at: HubDateParser.parse(string(entry, "at")),
                 options: strings(entry, "options"),
                 requireChoice: bool(entry, "require_choice"),
-                explicit: bool(entry, "explicit")
+                explicit: bool(entry, "explicit"),
+                autoPick: AutoPickInfo.parse(entry["auto_pick"] as? [String: Any])
             )
         }
     }

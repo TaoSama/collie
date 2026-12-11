@@ -7,11 +7,13 @@ struct DecisionCardRow: View {
     let phase: DecisionPhase?
     let now: Date
     let isHighlighted: Bool
+    let isCancellingAutoPick: Bool
     let onOpenDetail: () -> Void
     let onAcknowledge: () -> Void
     let onChoose: (String) -> Void
     let onWriteReply: () -> Void
     let onDelegate: () -> Void
+    let onCancelAutoPick: () -> Void
 
     var body: some View {
         let palette = DuomuPalette.forScheme(colorScheme)
@@ -138,9 +140,80 @@ struct DecisionCardRow: View {
                     }
                 }
             }
+
+            if let autoPick = item.autoPick {
+                AutoPickCountdownRow(
+                    info: autoPick,
+                    cancelling: isCancellingAutoPick,
+                    actionInFlight: phase != nil,
+                    onCancel: onCancelAutoPick
+                )
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(isHighlighted ? palette.attnSoft : Color.clear)
+    }
+}
+
+struct AutoPickCountdownRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let info: AutoPickInfo
+    let cancelling: Bool
+    let actionInFlight: Bool
+    let onCancel: () -> Void
+
+    var body: some View {
+        let palette = DuomuPalette.forScheme(colorScheme)
+        HStack(spacing: 8) {
+            Image(systemName: "clock")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.fg3)
+            TimelineView(.periodic(from: Date(), by: 1)) { context in
+                let remaining = AutoPickCountdown.remainingSeconds(deadline: info.deadline, now: context.date)
+                if remaining > 0 {
+                    Text(String(
+                        format: String(localized: "autopick.countdown.after", defaultValue: "%@ 后按推荐执行"),
+                        AutoPickCountdown.format(seconds: remaining)
+                    ))
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.fg3)
+                } else {
+                    Text(String(
+                        format: String(localized: "autopick.waiting_hub", defaultValue: "%@ · 等待 Hub 结算"),
+                        AutoPickCountdown.format(seconds: 0)
+                    ))
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.attn)
+                }
+            }
+            Spacer(minLength: 4)
+            Button(action: onCancel) {
+                HStack(spacing: 4) {
+                    if cancelling {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(cancelling
+                         ? String(localized: "autopick.cancel.in_progress", defaultValue: "取消中…")
+                         : String(localized: "autopick.cancel", defaultValue: "取消代选"))
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(palette.fg3)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .foregroundStyle(palette.line2)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(cancelling || actionInFlight)
+            .accessibilityLabel(String(localized: "autopick.cancel.a11y", defaultValue: "取消推荐项倒计时代选，卡片继续等待手动选择"))
+        }
+        .padding(.top, 1)
     }
 }
