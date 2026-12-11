@@ -92,6 +92,18 @@ internal fun DashboardScreen(
     var replyError by remember { mutableStateOf<Int?>(null) }
     var autoPickCancelId by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
+    val requestAutoPickCancel = { id: String ->
+        if (autoPickCancelId == null) {
+            autoPickCancelId = id
+            sheetScope.launch {
+                try {
+                    onCancelAutoPick(id).message?.let(onMessage)
+                } finally {
+                    autoPickCancelId = null
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         HomeHeader(state, now, syncing, onSync, { onRoute(Routes.home()) }, onSettings)
         PullToRefreshBox(
@@ -153,14 +165,17 @@ internal fun DashboardScreen(
                                             confirmation = ChoiceConfirmation(item.id, headline, option)
                                         },
                                         onWrite = {
-                                            if (!replySubmitting) {
-                                                replyTarget = ReplySheetTarget(
-                                                    item.id,
-                                                    item.summary.ifBlank { summaryFallback },
-                                                )
-                                                replyDraft = ""
-                                                replyError = null
-                                            }
+                                            openDecisionReply(
+                                                item = item,
+                                                summaryFallback = summaryFallback,
+                                                replySubmitting = replySubmitting,
+                                                onCancelAutoPick = requestAutoPickCancel,
+                                                onOpen = { target ->
+                                                    replyTarget = target
+                                                    replyDraft = ""
+                                                    replyError = null
+                                                },
+                                            )
                                         },
                                         onDelegate = {
                                             confirmation = ChoiceConfirmation(
@@ -171,18 +186,7 @@ internal fun DashboardScreen(
                                             )
                                         },
                                         autoPickCancelling = autoPickCancelId == item.id,
-                                        onCancelAutoPick = {
-                                            if (autoPickCancelId == null) {
-                                                autoPickCancelId = item.id
-                                                sheetScope.launch {
-                                                    try {
-                                                        onCancelAutoPick(item.id).message?.let(onMessage)
-                                                    } finally {
-                                                        autoPickCancelId = null
-                                                    }
-                                                }
-                                            }
-                                        },
+                                        onCancelAutoPick = { requestAutoPickCancel(item.id) },
                                     )
                                 }
                             }

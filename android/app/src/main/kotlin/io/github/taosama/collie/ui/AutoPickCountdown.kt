@@ -68,20 +68,22 @@ internal fun AutoPickCountdownLine(
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
             )
         }
-        Spacer(Modifier.weight(1f))
-        Text(
-            stringResource(R.string.auto_pick_cancel),
-            color = if (cancelling) colors.fg4 else colors.info,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-            modifier = Modifier
-                .defaultMinSize(minHeight = 44.dp)
-                .clickable(
-                    enabled = !cancelling,
-                    role = Role.Button,
-                    onClick = onCancel,
-                )
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-        )
+        if (!waiting) {
+            Spacer(Modifier.weight(1f))
+            Text(
+                stringResource(R.string.auto_pick_cancel),
+                color = if (cancelling) colors.fg4 else colors.info,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clickable(
+                        enabled = !cancelling,
+                        role = Role.Button,
+                        onClick = onCancel,
+                    )
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
