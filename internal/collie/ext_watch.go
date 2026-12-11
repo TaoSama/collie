@@ -753,7 +753,9 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		Text:         in.Text,
 		Quote:        in.Quote,
 		Preview:      in.Preview,
-		AtMe:         in.AtMe,
+		// A self @-mention (gated by the extension's @自己唤起 switch) is an
+		// @me event too, so "仅 @我" rules match the user's own self-mentions.
+		AtMe:         in.AtMe || in.Mention,
 		FromYou:      fromYou,
 		Ours:         ours,
 		Live:         in.Live,
@@ -1030,7 +1032,9 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 		if !r.CreatedAt.IsZero() && ev.At.Before(r.CreatedAt.Add(-watchCreatedSkew)) {
 			continue
 		}
-		if ev.Ours || (ev.FromYou && !r.IncludeSelf) {
+		// Self-sent messages skip rules by default; a self @-mention with the
+		// @自己唤起 switch on arrives as AtMe and must still reach the rules.
+		if ev.Ours || (ev.FromYou && !r.IncludeSelf && !ev.AtMe) {
 			continue
 		}
 		if !watchRuleAllowed(ev, r) {
@@ -1321,7 +1325,12 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 	}
 
 	// Step 4: Layer-1 semantic hook (skipped if a legacy or deterministic Layer-0 rule already handled the message).
-	if !deterministicHit && len(semMatches) > 0 {
+	// A self @-mention already wakes the agent through the legacy path; let the
+	// configured rules take over and suppress the bare legacy trigger so the
+	// message is handled once, by the rule's own prompt and reply policy.
+	selfMentionTakeover := legacyCandidate && ev.FromYou && ev.AtMe
+	semanticClaimed := false
+	if (!deterministicHit || selfMentionTakeover) && len(semMatches) > 0 {
 		for _, r := range semMatches {
 			gate := semanticGates[r.ID]
 			if gate.hook == nil {
@@ -1335,6 +1344,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if !fresh {
 						continue
 					}
+					semanticClaimed = true
 					cp := r.clone()
 					cp.HitCount++
 					cp.LastHitAt = now
@@ -1366,6 +1376,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if !fresh {
 						continue
 					}
+					semanticClaimed = true
 					cp := r.clone()
 					cp.HitCount++
 					cp.LastHitAt = now
@@ -1398,11 +1409,16 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if !fresh {
 				continue
 			}
+			semanticClaimed = true
 			if res.semanticHook == nil {
 				res.semanticHook = gate.hook
 			}
 			res.semantic = append(res.semantic, watchSemanticDispatch{rule: *r.clone(), event: ev})
 		}
+	}
+	if selfMentionTakeover && semanticClaimed {
+		// The rule pipeline owns this self @-mention; drop the duplicate legacy wake.
+		res.suppressLegacy = true
 	}
 
 	return res, nil

@@ -492,7 +492,7 @@ collieApp.register(function* (shared) {
         ? [...phaseOverlay.entries()].map(([pid, job]) => [pid, job?.phase || "", job?.to || ""])
         : null;
       const data = id ? [extViewSig, extMachinesSig, extCleanupSig, extInboxSig, extLoginSig, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && shared.botAgents.get(bot.id)?.data, marketsSig, phaseSig]
-        : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
+        : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr, (ext?.extensions || []).find((v) => v.manifest?.id === "larkx")?.setting?.config?.self_mention]
         : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url, v.setting?.auto_update || ""]), hState.marketChecking ? 1 : 0, hState.marketUpdatingAll ? 1 : 0, phaseSig]
         : sub === "webhooks" ? [r || null, hState.settingsErr]
         : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];

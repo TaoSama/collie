@@ -478,6 +478,10 @@ collieApp.register(function* (shared) {
         }
       } else if (f.id === "ext-settings-form") {
         await (0, shared.api)("/api/ext/settings", { body: { trigger: f.trigger.value, other_trigger_enabled: f.other_trigger_enabled.checked, other_trigger: f.other_trigger.value, footer: f.footer.value } });
+        if (f.self_mention) {
+          const ok = await (0, shared.extConfigure)("larkx", { config: { self_mention: f.self_mention.checked }, merge_config: true });
+          if (!ok) return;
+        }
         (0, shared.toast)("已保存");
         (0, shared.fetchAuto)("ext").catch(() => {});
       } else if (f.classList.contains("mem-edit")) {

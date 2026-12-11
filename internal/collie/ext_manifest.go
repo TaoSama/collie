@@ -198,6 +198,10 @@ type ExtConfigProp struct {
 	// CollieOnly: a switch the hub applies itself; the extension program never
 	// receives it and changing it never restarts the program.
 	CollieOnly bool `json:"x-collie-only,omitempty"`
+	// UIHidden keeps the property stored and delivered to the program while
+	// hiding it from the generic extension settings form, because a dedicated
+	// settings page owns it.
+	UIHidden bool `json:"x-ui-hidden,omitempty"`
 }
 
 // collies: the switch is Collie's own, not the program's.
