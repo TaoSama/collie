@@ -498,13 +498,13 @@ collieApp.register(function* (shared) {
       (0, shared.scheduleDraftPrune)();
     }
     const kindOf = (r) => r.bucket === "term" ? "term" : r.kind;
-    const nOn = {};
-    for (const r of all) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
     const ms = shared.state.machines || [];
     const online = (id) => { const m = ms.find((x) => x.id === id); return m ? (m.local ? shared.state.ok : m.online) : undefined; };
     let on = sideView.startsWith("m:") ? sideView.slice(2) : null;
-    const ids = [...new Set([...ms.filter((m) => !m.hub).map((m) => m.id), ...all.map((r) => r.machine)])]
-      .filter((id) => nOn[id] || id === on);
+    // Every machine the hub knows is a filter, including the hub itself and
+    // machines without a session right now; rows still surface any machine
+    // missing from the list.
+    const ids = [...new Set([...ms.map((m) => m.id), ...all.map((r) => r.machine)])];
     // A computer that is gone (not even offline) leaves the view on all.
     if (on !== null && !ids.includes(on)) { on = null; sideView = "all"; }
     const inView = (r) => on === null || r.machine === on;

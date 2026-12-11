@@ -716,3 +716,66 @@ test("the pane dedupe does not drop an ended external row sharing a key", () => 
   assert.match(html, /data-row="w1:p1"/);
   assert.match(html, /data-row="x-ended-dup"/);
 });
+
+test("machine filter row shows every known machine, including hubs with no sessions of their own", () => {
+  const rt = createRuntime({
+    machines: [
+      { id: "", name: "hub-host", local: true, online: true },
+      { id: "host-a", name: "host-a", online: true },
+      // Remote hub ids carry the "!<key>" tag: a node and the hub itself.
+      { id: "x!h2", name: "h2 · x", hub: "h2", online: true },
+      { id: "!h2", name: "remote-hub", hub: "h2", local: false, online: true },
+    ],
+    agents: [],
+    shells: [],
+  });
+  rt.render();
+  const chips = rt.elements["#side-view"].innerHTML;
+  // The local hub (id "") and both of a remote hub's machines are offered
+  // like any other computer, even though no row currently runs on them.
+  assert.match(chips, /data-view="m:"/);
+  assert.match(chips, /data-view="m:host-a"/);
+  assert.match(chips, /data-view="m:x!h2"/);
+  assert.match(chips, /data-view="m:!h2"/);
+  assert.match(chips, />hub-host</);
+  // The local hub chip carries the online dot from state.ok.
+  assert.match(chips, /data-view="m:"[^>]*>\s*<span class="dot online"><\/span>/);
+});
+
+test("a single-machine deployment with no rows shows no machine filter chips", () => {
+  const rt = createRuntime({
+    machines: [{ id: "", name: "hub-host", local: true, online: true }],
+    agents: [],
+    shells: [],
+  });
+  rt.render();
+  const chips = rt.elements["#side-view"].innerHTML;
+  assert.doesNotMatch(chips, /data-view="m:/);
+  assert.match(chips, /data-view="all"/);
+  assert.match(chips, /data-view="status"/);
+});
+
+test("a machine known only from a session row still appears alongside the hub", () => {
+  const rt = createRuntime({
+    machines: [{ id: "", name: "hub-host", local: true, online: true }],
+    agents: [
+      { pane_id: "w1:p1", workspace_id: "w1", name: "a1", kind: "claude", status: "working", human_at: iso(10), cwd: "/r", is_agent: true, machine: "host-row", session: "s1" },
+    ],
+  });
+  rt.render();
+  const chips = rt.elements["#side-view"].innerHTML;
+  assert.match(chips, /data-view="m:host-row"/);
+  assert.match(chips, /data-view="m:"/);
+});
+
+test("a saved filter on a machine absent from both the list and the rows falls back to all", () => {
+  const rt = createRuntime({
+    sideView: "m:ghost",
+    machines: [{ id: "", name: "hub-host", local: true, online: true }, { id: "host-a", name: "host-a", online: true }],
+    agents: [],
+  });
+  rt.render();
+  const chips = rt.elements["#side-view"].innerHTML;
+  assert.doesNotMatch(chips, /data-view="m:ghost"/);
+  assert.match(chips, /data-view="all" class="on"/);
+});
