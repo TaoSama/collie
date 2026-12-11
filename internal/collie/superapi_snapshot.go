@@ -83,54 +83,133 @@ type superView struct {
 	Topics      []topicView `json:"topics,omitempty"`
 	// Follow: the next time Collie set itself to look at something again.
 	Follow *followView `json:"follow,omitempty"`
+	// ExtLinks reports connection health (healthy|pending|login|error|off)
+	// for the extensions whose task folders the sidebar renders, keyed by ext id.
+	ExtLinks map[string]string `json:"ext_links,omitempty"`
 }
 
 // workerSummary is the worker data needed by the browser for status badges,
 // task and history links, and the session's model and alias.
 // Keep these fields in sync with the browser's sup.workers reads.
 type workerSummary struct {
-	Name         string     `json:"name"`
-	Kind         string     `json:"kind"`
-	Status       string     `json:"status"`
-	QuietAsk     bool       `json:"quiet_ask,omitempty"`
-	AskMuted     bool       `json:"ask_muted,omitempty"`
-	Recovery     string     `json:"recovery,omitempty"`
-	ErrorRetries int        `json:"error_retries,omitempty"`
-	LastError    string     `json:"last_error,omitempty"`
-	Searchable   bool       `json:"searchable,omitempty"`
-	PaneID       string     `json:"pane_id,omitempty"`
-	Machine      string     `json:"machine,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	BusySince    time.Time  `json:"busy_since,omitzero"`
-	Ended        bool       `json:"ended,omitempty"`
-	Session      string     `json:"session,omitempty"`
-	Alias        *string    `json:"alias,omitempty"`
-	Run          *[2]string `json:"run,omitempty"`
-	Topic        string     `json:"topic,omitempty"`
-	Thread       string     `json:"thread,omitempty"`
+	Name         string    `json:"name"`
+	Kind         string    `json:"kind"`
+	Status       string    `json:"status"`
+	QuietAsk     bool      `json:"quiet_ask,omitempty"`
+	AskMuted     bool      `json:"ask_muted,omitempty"`
+	Recovery     string    `json:"recovery,omitempty"`
+	ErrorRetries int       `json:"error_retries,omitempty"`
+	LastError    string    `json:"last_error,omitempty"`
+	Searchable   bool      `json:"searchable,omitempty"`
+	PaneID       string    `json:"pane_id,omitempty"`
+	Machine      string    `json:"machine,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	BusySince    time.Time `json:"busy_since,omitzero"`
+	Ended        bool      `json:"ended,omitempty"`
+	EndedAt      time.Time `json:"ended_at,omitzero"`
+	// Conv anchors a worker that answers an extension conversation; the
+	// sidebar groups Feishu message tasks by its ext prefix.
+	Conv string `json:"conv,omitempty"`
+	// ConvName is the source extension conversation's display name, for the
+	// Feishu task folder subtitle after the worker's pane has been reclaimed.
+	ConvName string `json:"conv_name,omitempty"`
+	// Title is a length-capped, prompt-free task title for Feishu folder rows,
+	// so the browser never needs the full Task body to name an ended row.
+	Title   string     `json:"title,omitempty"`
+	Session string     `json:"session,omitempty"`
+	Alias   *string    `json:"alias,omitempty"`
+	Run     *[2]string `json:"run,omitempty"`
+	Topic   string     `json:"topic,omitempty"`
+	Thread  string     `json:"thread,omitempty"`
 }
 
-func summarizeWorkers(list []*Worker) []workerSummary {
+// larkTaskTitleCap bounds the prompt-free title sent to the browser for a
+// Feishu folder row; the full Task body never leaves the hub in summaries.
+const larkTaskTitleCap = 40
+
+// extIDFromConv returns the extension id prefix of a Worker.Conv ("<ext>:.."),
+// or "" when the value carries no extension namespace.
+func extIDFromConv(conv string) string {
+	id, _, ok := strings.Cut(conv, ":")
+	if !ok {
+		return ""
+	}
+	return id
+}
+
+// larkTaskTitle derives a safe, single-line task title for a Feishu worker.
+// It prefers the title captured from the real user request at dispatch
+// (SummaryTitle); the Task body itself is only the role brief and must not be
+// shown. Falls back to Topic, then the first non-empty Task line, then the name.
+// Returns "" for non-Feishu workers so the field stays empty.
+func larkTaskTitle(w *Worker) string {
+	if !isLarkExtension(extIDFromConv(w.Conv)) {
+		return ""
+	}
+	if t := strings.TrimSpace(w.SummaryTitle); t != "" {
+		return capRunes(t, larkTaskTitleCap)
+	}
+	if t := strings.TrimSpace(w.Topic); t != "" {
+		return capRunes(t, larkTaskTitleCap)
+	}
+	for _, line := range strings.Split(w.Task, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return capRunes(t, larkTaskTitleCap)
+		}
+	}
+	return w.Name
+}
+
+func capRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+func summarizeWorkers(list []*Worker, convNames map[string]string) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		workers = append(workers, workerSummary{
 			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
-			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
+			Searchable: w.searchableTask(), Ended: w.Ended, EndedAt: w.EndedAt, Conv: w.Conv, ConvName: convNames[w.Conv], Title: larkTaskTitle(w), Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}
 	return workers
 }
 
+// workerSummaries builds browser-facing worker summaries outside the super
+// lock, resolving Feishu conversation names from the cached extension store so
+// no store lock is taken while sp.mu is held.
+func (s *Server) workerSummaries(list []*Worker) []workerSummary {
+	ids := make([]string, 0, len(list))
+	seen := map[string]struct{}{}
+	for _, w := range list {
+		if w.Conv == "" {
+			continue
+		}
+		if _, ok := seen[w.Conv]; ok {
+			continue
+		}
+		seen[w.Conv] = struct{}{}
+		ids = append(ids, w.Conv)
+	}
+	return summarizeWorkers(list, s.ext.convNames(ids))
+}
+
 // wireView keeps the existing complete worker records for API clients and
-// omits task prompts and reports from the browser's snapshots and events.
-func (v superView) wireView(summary bool) any {
+// omits task prompts and reports from the browser's snapshots and events. The
+// summarized form is built outside the super lock (see workerSummaries), so
+// callers pass it in when summary is requested.
+func (v superView) wireView(summary bool, summarized []workerSummary) any {
 	if !summary {
 		return v
 	}
 	return struct {
 		superView
 		Workers []workerSummary `json:"workers"`
-	}{superView: v, Workers: summarizeWorkers(v.Workers)}
+	}{superView: v, Workers: summarized}
 }
 
 type dialogActivity struct {
@@ -151,6 +230,7 @@ type superCompactView struct {
 	Leaders        []leaderView        `json:"leaders,omitempty"`
 	Pending        []PendingItem       `json:"pending"`
 	InboxPending   []InboxPendingItem  `json:"inbox_pending,omitempty"`
+	ExtLinks       map[string]string   `json:"ext_links,omitempty"`
 	Workers        any                 `json:"workers"`
 	ResourceAlerts []resourceAlertView `json:"resource_alerts,omitempty"`
 	Workbench      bool                `json:"workbench"`
@@ -182,6 +262,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	cancel()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	inboxPend := s.inboxPending()
+	extLinks := s.ext.larkLinkStates(time.Now())
 	resourceAlerts := sp.resourceAlertViews(time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -283,6 +364,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	}
 	v.Stashed = sp.notifyStashItemsLocked()
 	v.InboxPending = inboxPend
+	v.ExtLinks = extLinks
 	v.TopicsGoals, v.Topics = true, sp.topicViewsLocked(v.Pending)
 	v.Pinned = sp.pinnedLocked()
 	if v.Pinned == nil {
@@ -381,10 +463,11 @@ func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
 	return act
 }
 
-func (s *Server) superCompactState(workerSummary bool) superCompactView {
+func (s *Server) superCompactState() superCompactView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	inboxPend := s.inboxPending()
+	extLinks := s.ext.larkLinkStates(time.Now())
 	resourceAlerts := sp.resourceAlertViews(time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -395,16 +478,13 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 		pending = []PendingItem{}
 	}
 	workers := sp.snapshotWorkersLocked(now)
-	var wireWorkers any = workers
-	if workerSummary {
-		wireWorkers = summarizeWorkers(workers)
-	}
 	kbOn, kbRev, kbStatus := sp.kbViewLocked()
 	return superCompactView{
 		Leaders:        leaders,
 		Pending:        pending,
 		InboxPending:   inboxPend,
-		Workers:        wireWorkers,
+		ExtLinks:       extLinks,
+		Workers:        workers,
 		ResourceAlerts: resourceAlerts,
 		Workbench:      wb,
 		KB:             kbOn,
@@ -412,6 +492,17 @@ func (s *Server) superCompactState(workerSummary bool) superCompactView {
 		KBStatus:       kbStatus,
 		Activity:       buildSuperActivity(sp.st.Entries, leaders),
 	}
+}
+
+// summarizeCompact swaps the compact view's full workers for the browser
+// summary outside the super lock.
+func (s *Server) summarizeCompact(v superCompactView) superCompactView {
+	workers, _ := v.Workers.([]*Worker)
+	if workers == nil {
+		return v
+	}
+	v.Workers = s.workerSummaries(workers)
+	return v
 }
 
 // Start with a recent contiguous window and cap large entry bodies. Keep
@@ -441,11 +532,19 @@ func startupChatStart(entries []*Entry) int {
 
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	workerSummary := query.Get("workers") == "summary"
+	wantSummary := query.Get("workers") == "summary"
 	if query.Get("entries") == "0" {
-		writeJSON(w, 200, s.superCompactState(workerSummary))
+		compact := s.superCompactState()
+		if wantSummary {
+			compact = s.summarizeCompact(compact)
+		}
+		writeJSON(w, 200, compact)
 		return
 	}
 	view := s.superStateWindow(r.Context(), query.Get("startup") == "1")
-	writeJSON(w, 200, view.wireView(workerSummary))
+	var summarized []workerSummary
+	if wantSummary {
+		summarized = s.workerSummaries(view.Workers)
+	}
+	writeJSON(w, 200, view.wireView(wantSummary, summarized))
 }

@@ -82,6 +82,14 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     scheduleDraftPrune: () => {},
     rememberShareTargets: () => {},
     sharePicker: { refresh() {} },
+    // The Feishu task folder lives in its own module; stub an empty partition
+    // so the status-fold tests exercise only the pre-existing grouping logic.
+    partitionLarkTaskRows: () => ({ live: [], ended: [], pinnedOrphans: [], movedIds: new Set() }),
+    larkTaskGroup: () => null,
+    larkMatchesTerms: () => true,
+    queryTerms: () => [],
+    LARK_TASK_FOLD_KEY: "lark:tasks",
+    larkConvExt: () => "",
     view: "collie",
     extCur: "",
     sideByRow: new Map(),

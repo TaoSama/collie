@@ -72,6 +72,10 @@ type Worker struct {
 	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
 	// Topic is the topic it was spawned under (topics.go).
 	Topic string `json:"topic,omitempty"`
+	// SummaryTitle is a prompt-free, length-capped title derived from the real
+	// user request at dispatch time. For a Feishu worker the Task body is a role
+	// brief rather than the request, so the sidebar summary uses this instead.
+	SummaryTitle string `json:"summary_title,omitempty"`
 	// Conv is the extension conversation it answers ("" for other workers):
 	// each turn's last message goes back there instead of to the Router.
 	Conv             string    `json:"conv,omitempty"`

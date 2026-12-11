@@ -130,6 +130,9 @@
     agent({ pane_id: "w8:p1", workspace_id: "w8", name: "codex-2", kind: "codex", status: "done", cwd: "/home/alex/code/shop-api/.claude/worktrees/orders-index", topic: "给订单列表加复合索引", run: ["gpt-6.1-sol", "high"] }),
     agent({ pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", name: "release-notes", kind: "claude", status: "done", cwd: "/Users/alex/code/shop-web", topic: "整理 v1.4 发布说明", run: ["sonnet", "low"] }),
     agent({ pane_id: "w9:p1", workspace_id: "w9", name: "codex-3", kind: "codex", status: "idle", cwd: "/home/alex/code/shop-web", topic: "在 Linux 上跑一遍 e2e 回归", run: ["gpt-6.1-sol", "medium"] }),
+    // Feishu message-task panes, grouped into the virtual sidebar folder.
+    agent({ pane_id: "w10:p1", workspace_id: "w10", name: "larkx-weekly", kind: "claude", status: "working", cwd: "/home/alex/code/shop-web", topic: "整理周报数据并回传群里", run: ["sonnet", "medium"] }),
+    agent({ pane_id: "w11:p1", workspace_id: "w11", name: "larkx-orders", kind: "codex", status: "idle", cwd: "/home/alex/code/shop-api", topic: "核对订单导出字段", run: ["gpt-6.1-sol", "medium"] }),
   ];
   const shells = [
     { pane_id: "w7:p1", workspace_id: "w7", workspace_label: "logs", name: "logs", kind: "", status: "shell", cwd: "/home/alex/code/shop-api", title: "", is_agent: false, machine: "" },
@@ -140,10 +143,45 @@
   const workers = [
     { name: "fix-flaky-test", kind: "codex", cwd: "/home/alex/code/shop-api", task: "找出 TestOrdersPagination 偶发失败的原因并修好", thread: "chat:main", pane_id: "w5:p1", workspace_id: "w5", machine: "", created_by: "collie", created_at: ago(14), busy_since: ago(3.3), status: "working", run: ["gpt-6.1-sol", "medium"], alias: "cx" },
     { name: "release-notes", kind: "claude", cwd: "/Users/alex/code/shop-web", task: "根据 v1.3..main 的提交写 v1.4 发布说明", thread: "chat:main", pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", machine: "macbook", created_by: "collie", created_at: ago(14), status: "done", last_report: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", report_at: ago(6), run: ["sonnet", "low"] },
+    // Feishu message tasks mirror the real workerSummary shape: no `task` body
+    // (the hub sends the role brief only to the worker, never the browser); the
+    // `title` is the prompt-free request title derived server-side.
+    { name: "larkx-weekly", kind: "claude", cwd: "/home/alex/code/shop-web", thread: "ext:larkx:oc_weekly", pane_id: "w10:p1", workspace_id: "w10", machine: "", created_by: "collie", created_at: ago(8), busy_since: ago(2), status: "working", run: ["sonnet", "medium"], conv: "larkx:oc_weekly", conv_name: "运营周报群", title: "整理周报数据并回传群里", session: "0193a1c2-w10-demo" },
+    { name: "larkx-orders", kind: "codex", cwd: "/home/alex/code/shop-api", thread: "ext:larkx:oc_orders", pane_id: "w11:p1", workspace_id: "w11", machine: "", created_by: "collie", created_at: ago(26), status: "idle", run: ["gpt-6.1-sol", "medium"], conv: "larkx:oc_orders", conv_name: "数据对接单聊", title: "核对订单导出字段", session: "0193a1c2-w11-demo" },
+    // Ended inside the fade window, pane reclaimed, no pin: it fades in the folder.
+    { name: "larkx-poster", kind: "claude", cwd: "/home/alex/code/shop-web", thread: "ext:larkx:oc_poster", pane_id: "w12:p1", workspace_id: "w12", machine: "", created_by: "collie", created_at: ago(10), status: "gone", ended: true, ended_at: ago(0.5), conv: "larkx:oc_poster", conv_name: "市场对接群", title: "生成发布会海报文案", session: "0193a1c2-w12-demo" },
   ];
+  // r2 fixtures: ?lark-r2 adds an ended worker whose pane still renders (it
+  // must fade with a done state, not show "working") plus a lark-bot connector.
+  const larkR2 = new URLSearchParams(location.search).has("lark-r2");
+  if (larkR2) {
+    agents.push(agent({ pane_id: "w13:p1", workspace_id: "w13", name: "larkx-invoice", kind: "claude", status: "done", cwd: "/home/alex/code/shop-api", topic: "核对发票抬头", run: ["sonnet", "medium"] }));
+    workers.push({ name: "larkx-invoice", kind: "claude", cwd: "/home/alex/code/shop-api", thread: "ext:larkx:oc_invoice", pane_id: "w13:p1", workspace_id: "w13", machine: "", created_by: "collie", created_at: ago(6), status: "done", ended: true, ended_at: ago(0.4), conv: "larkx:oc_invoice", conv_name: "财务对接单聊", title: "核对发票抬头", session: "0193a1c2-w13-demo" });
+    // Reclaimed AND persistently pinned: no pane row and empty pane id, but the
+    // hub mark keeps the pin. It must render in 置顶, never fade into the folder.
+    workers.push({ name: "larkx-brief", kind: "claude", cwd: "/home/alex/code/shop-web", thread: "ext:larkx:oc_brief", pane_id: "", workspace_id: "", machine: "", created_by: "collie", created_at: ago(9), status: "gone", ended: true, ended_at: ago(0.6), conv: "larkx:oc_brief", conv_name: "品牌对接群", title: "梳理发布会嘉宾名单并群发邀请", session: "0193a1c2-w14-demo" });
+    // Same markKey the sidebar builds: machine "" | shortKind | session.
+    marks["|claude|0193a1c2-w14-demo"] = { pinned: true };
+  }
+  // r4 fixtures (use together with lark-r2): ?lark-r4 ages the pinned brief
+  // beyond the two-minute fade window and adds a pinned+archived worker, so the
+  // pin-before-fade, search scope and archive-wins rules can all be exercised.
+  const larkR4 = new URLSearchParams(location.search).has("lark-r4");
+  if (larkR4) {
+    const brief = workers.find((w) => w.name === "larkx-brief");
+    if (brief) brief.ended_at = ago(3.5); // well past LARK_TASK_FADE_MS (2 min)
+    // Reclaimed, pinned AND archived: archive must win, so the synthetic row
+    // must not resurrect it into 置顶 even though the pin mark is still set.
+    workers.push({ name: "larkx-archived", kind: "claude", cwd: "/home/alex/code/shop-web", thread: "ext:larkx:oc_archived", pane_id: "", workspace_id: "", machine: "", created_by: "collie", created_at: ago(12), status: "gone", ended: true, ended_at: ago(4), conv: "larkx:oc_archived", conv_name: "法务对接群", title: "核对发布会素材授权清单", session: "0193a1c2-w15-demo" });
+    marks["|claude|0193a1c2-w15-demo"] = { pinned: true, collie_archived: true };
+  }
   workers[0].last_report = "已补上稳定排序和边界用例，正在跑 200 轮回归。";
   workers[0].report_at = ago(2);
   const workerPreview = new URLSearchParams(location.search).has("worker-preview");
+  // Drives the sidebar Feishu folder reconnect state: ?lark-offline.
+  const larkOffline = new URLSearchParams(location.search).has("lark-offline");
+  // ?lark-pending models a connector still starting (no fault): no reconnect label.
+  const larkPending = new URLSearchParams(location.search).has("lark-pending");
   const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23) };
   const blockedWorker = { name: "codex-1", kind: "codex", task: "确认订单页码越界时的处理方案", thread: "chat:main", pane_id: "w3:p1", workspace_id: "w3", machine: "", created_at: ago(30), status: "blocked" };
   if (workerPreview) {
@@ -293,6 +331,7 @@
     entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, topics: demoTopics, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
+    ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
   let routerStatus = "idle";

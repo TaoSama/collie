@@ -290,7 +290,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		ch = c
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	workerSummary := r.URL.Query().Get("workers") == "summary"
+	wantSummary := r.URL.Query().Get("workers") == "summary"
 	omitEntries := r.URL.Query().Get("entries") == "0"
 	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
@@ -337,9 +337,18 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		}
 		var payload any
 		if omitEntries {
-			payload = s.superCompactState(workerSummary)
+			compact := s.superCompactState()
+			if wantSummary {
+				compact = s.summarizeCompact(compact)
+			}
+			payload = compact
 		} else {
-			payload = s.superState(ctx).wireView(workerSummary)
+			view := s.superState(ctx)
+			var summarized []workerSummary
+			if wantSummary {
+				summarized = s.workerSummaries(view.Workers)
+			}
+			payload = view.wireView(wantSummary, summarized)
 		}
 		if _, err := sse.sendChangedJSON("super", payload, &lastSuper); err != nil {
 			return err

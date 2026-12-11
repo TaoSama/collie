@@ -23,7 +23,7 @@ func TestWorkerTerminalErrorDiagnosticPersistsAndClears(t *testing.T) {
 	if w.LastError != diagnostic || w.Resumed != 0 || w.ErrorRetries != len(routerRetryWait) || w.recovery() != "error" {
 		t.Fatalf("diagnostic did not survive reload: %+v", w)
 	}
-	views := summarizeWorkers([]*Worker{w})
+	views := summarizeWorkers([]*Worker{w}, nil)
 	if len(views) != 1 || views[0].LastError != diagnostic || views[0].ErrorRetries != len(routerRetryWait) || views[0].Recovery != "error" {
 		t.Fatalf("browser summary omitted the diagnostic: %+v", views)
 	}

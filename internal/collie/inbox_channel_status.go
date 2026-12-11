@@ -108,6 +108,30 @@ func (h *extHost) inboxChannelSync(now time.Time) map[string]inboxChannelSyncVie
 	return sync
 }
 
+// larkLinkStates gives the connection state of every Feishu extension that
+// drives the sidebar task folder, keyed by ext id. It reads cached status only
+// and issues no RPCs, so it is safe on the snapshot path. Unlike
+// inboxChannelSync it is not limited to inbox-status channels: the built-in
+// lark-bot connector reports through the same extRun/rememberStatus path and
+// must surface its reconnect state here too.
+func (h *extHost) larkLinkStates(now time.Time) map[string]string {
+	if h == nil {
+		return nil
+	}
+	out := make(map[string]string)
+	h.mu.Lock()
+	for _, id := range []string{larkxID, larkBotID} {
+		enabled := h.cat[id] != nil && h.settingLocked(id).Enabled
+		state, _, _, _ := h.inboxChannelHealthLocked(id, now)
+		if !enabled {
+			state = channelOff
+		}
+		out[id] = state
+	}
+	h.mu.Unlock()
+	return out
+}
+
 func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

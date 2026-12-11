@@ -164,7 +164,7 @@ func TestWorkerSummaryAndTopicViewBusySince(t *testing.T) {
 
 	// Verify snapshotWorkersLocked & workerSummary JSON.
 	snaps := sp.snapshotWorkersLocked(tLater.Add(time.Minute))
-	summaries := summarizeWorkers(snaps)
+	summaries := summarizeWorkers(snaps, nil)
 	byWorker := map[string]workerSummary{}
 	for _, s := range summaries {
 		byWorker[s.Name] = s
@@ -247,7 +247,7 @@ func TestIdleWorkerCompactingExposesBusySince(t *testing.T) {
 	if w.Status != "idle" {
 		t.Fatalf("persisted Status = %q, want idle", w.Status)
 	}
-	snaps := summarizeWorkers(sp.snapshotWorkersLocked(tCompact.Add(time.Second)))
+	snaps := summarizeWorkers(sp.snapshotWorkersLocked(tCompact.Add(time.Second)), nil)
 	if len(snaps) != 1 || snaps[0].Status != compacting || !snaps[0].BusySince.Equal(tCompact) {
 		t.Fatalf("compacting snapshot = %+v, want status=compacting busy_since=%v", snaps, tCompact)
 	}
@@ -260,7 +260,7 @@ func TestIdleWorkerCompactingExposesBusySince(t *testing.T) {
 	sp.tickWorkersLocked(tDone, false, settled, map[string]liveAgent{
 		w.Name: {Pane: "w1:p1", Kind: "codex", Status: "idle"},
 	}, answered, map[string]bool{}, map[string]bool{})
-	snapsAfter := summarizeWorkers(sp.snapshotWorkersLocked(tDone.Add(time.Second)))
+	snapsAfter := summarizeWorkers(sp.snapshotWorkersLocked(tDone.Add(time.Second)), nil)
 	if len(snapsAfter) != 1 || snapsAfter[0].Status != "idle" || !snapsAfter[0].BusySince.IsZero() {
 		t.Fatalf("after compacting snapshot = %+v, want status=idle zero busy_since", snapsAfter)
 	}

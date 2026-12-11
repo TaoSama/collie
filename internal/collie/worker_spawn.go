@@ -55,6 +55,7 @@ type SpawnSpec struct {
 	Conv               string // extension conversation whose first request is already queued
 	BotAgentLaunch     string
 	Topic              string
+	SummaryTitle       string
 	Worktree           bool
 	WorktreeBranch     string
 }
@@ -354,6 +355,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv = spec.Conv
+	w.SummaryTitle = spec.SummaryTitle
 	w.AskPermissions = sp.st.Settings.AskPermissions
 	where := ""
 	if !m.Local {

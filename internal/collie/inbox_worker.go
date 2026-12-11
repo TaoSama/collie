@@ -254,6 +254,14 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	spec.Task = task
+	// A Feishu worker's Task is only the role brief; the real user request lives
+	// on the trigger. Derive a prompt-free, capped title from that request so the
+	// sidebar summary shows what was actually asked, not the role description.
+	if isLarkExtension(conv.Ext) {
+		if title := strings.TrimSpace(larkThreadText(t)); title != "" {
+			spec.SummaryTitle = capRunes(title, larkTaskTitleCap)
+		}
+	}
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started
