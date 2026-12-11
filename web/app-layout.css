@@ -153,7 +153,9 @@
 .dot { position: relative; width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
 .dot.unknown, .dot.shell, .dot.asleep, .dot.starting, .dot.gone { box-shadow: inset 0 0 0 1.5px var(--fg-3); }
 .dot.done { background: var(--fg); }
-.dot.failed { background: var(--fg-3); }
+/* Startup failure is a static danger ring so it stays distinct from the idle
+   grey dot without hover text; runtime error (.dot.error) keeps the solid red. */
+.dot.failed { background: transparent; box-shadow: inset 0 0 0 1.5px var(--danger); }
 .dot.error { background: var(--danger); }
 .dot.retrying { box-sizing: border-box; border: 1.5px dashed var(--info); }
 .dot.working, .dot.compacting, .dot.starting { box-shadow: inset 0 0 0 1.5px var(--fg); }
