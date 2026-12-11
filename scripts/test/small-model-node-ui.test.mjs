@@ -1,7 +1,6 @@
-// Machine picker for the small-model panel: the choice only scopes fetch-models
-// and connectivity test. It must follow GET providers' machines/default_machine,
-// survive refreshes, never be persisted into the provider save body, and reuse
-// web/machines.js rendering.
+// Small-model panel UI: operation-scoped machine selection and provider-name
+// placeholders. Machine choices follow GET providers' machines/default_machine,
+// survive refreshes, and are never persisted into the provider save body.
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -51,7 +50,7 @@ const provider = {
   has_api_key: true,
 };
 
-function setup({ defaultMachine = "node-a", machineList = machines, lang = "zh" } = {}) {
+function setup({ defaultMachine = "node-a", machineList = machines, lang = "zh", initialProvider = provider } = {}) {
   const env = loadEnv(lang);
   const calls = [];
   const savedBodies = [];
@@ -60,7 +59,7 @@ function setup({ defaultMachine = "node-a", machineList = machines, lang = "zh" 
       if (url === "/api/ext/small-model/providers" && !opts?.body) {
         return Promise.resolve({
           enabled: true,
-          providers: [provider],
+          providers: [initialProvider],
           ref_counts: { sm_1: 0 },
           machines: machineList,
           default_machine: defaultMachine,
@@ -71,7 +70,8 @@ function setup({ defaultMachine = "node-a", machineList = machines, lang = "zh" 
       if (url === "/api/ext/small-model/test") return Promise.resolve({ ok: true, latency_ms: 12, reply: "OK" });
       if (url === "/api/ext/small-model/providers" && opts?.body) {
         savedBodies.push(opts.body);
-        const saved = { ...provider, ...opts.body };
+        if (!String(opts.body.name || "").trim()) return Promise.reject(new Error("提供方名称不能为空"));
+        const saved = { ...initialProvider, ...opts.body };
         return Promise.resolve({ provider: saved, providers: [saved], ref_counts: { sm_1: 0 } });
       }
       return Promise.resolve({});
@@ -252,4 +252,49 @@ test("renderPanel without machines still renders a hub-only picker and requests 
   const sel = machineSelectHTML(html);
   assert.match(sel, /<option value=""[^>]*selected/);
   assert.ok(sel.includes("hub"));
+});
+
+test("a new provider uses the generic label only as a placeholder and submits an empty name", async () => {
+  const t = setup();
+  await t.ctrl.refresh(true);
+  await click(t.listeners, "data-sm-new");
+
+  const nameInput = t.host.innerHTML.match(/<input data-sm-field="name"[^>]*>/)?.[0] || "";
+  assert.equal(t.ctrl.state.draft.name, "");
+  assert.ok(nameInput.includes('value=""'), nameInput);
+  assert.ok(nameInput.includes('placeholder="自定义提供方"'), nameInput);
+
+  await click(t.listeners, "data-sm-save");
+  assert.equal(t.savedBodies.length, 1);
+  assert.equal(t.savedBodies[0].name, "", "the placeholder must never become a submitted name");
+  assert.equal(t.ctrl.state.draft.isNew, true, "the required-name API error must not be mocked as a success");
+});
+
+test("saved placeholder labels load as empty names in either language and submit empty names", async () => {
+  for (const lang of ["zh", "en"]) {
+    const { collieSmallModel } = loadEnv(lang);
+    const placeholder = lang === "en" ? "Custom provider" : "自定义提供方";
+    for (const storedName of ["自定义提供方", "Custom provider", " 自定义提供方 "]) {
+      const legacy = { ...provider, name: storedName };
+      const draft = collieSmallModel.makeDraftProvider(legacy);
+      const html = collieSmallModel.renderPanel({ providers: [legacy], draft });
+      const nameInput = html.match(/<input data-sm-field="name"[^>]*>/)?.[0] || "";
+      assert.equal(draft.name, "", `${lang}: ${storedName}`);
+      assert.ok(nameInput.includes('value=""'), nameInput);
+      assert.ok(nameInput.includes(`placeholder="${placeholder}"`), nameInput);
+      assert.ok(html.includes('<span class="mt-si-title">sm_1</span>'), "an empty display name falls back to the provider id");
+    }
+  }
+
+  const { collieSmallModel } = loadEnv("zh");
+  for (const realName of ["网关 A", "自定义提供方 A", "Custom provider 2"]) {
+    assert.equal(collieSmallModel.makeDraftProvider({ ...provider, name: realName }).name, realName);
+    assert.equal(collieSmallModel.providerDisplayName({ ...provider, name: realName }), realName);
+  }
+
+  const t = setup({ initialProvider: { ...provider, name: "自定义提供方" } });
+  await t.ctrl.refresh(true);
+  await click(t.listeners, "data-sm-save");
+  assert.equal(t.savedBodies.length, 1);
+  assert.equal(t.savedBodies[0].name, "", "a legacy placeholder must stay empty on submit");
 });

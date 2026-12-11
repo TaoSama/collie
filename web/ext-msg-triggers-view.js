@@ -16,6 +16,12 @@
     return window.collieSmallModel?.protoShort ? window.collieSmallModel.protoShort(proto) : (proto || "");
   }
 
+  function providerDisplayName(provider) {
+    return window.collieSmallModel?.providerDisplayName
+      ? window.collieSmallModel.providerDisplayName(provider)
+      : (provider.name || provider.id || "");
+  }
+
   function formatHitTime(ms) {
     const n = Number(ms || 0);
     if (!n) return "—";
@@ -371,7 +377,7 @@
     } else {
       if (!prov) provOpts.push(`<option value="" selected>${esc(tx("mt.providerUnboundOpt", null, "未绑定提供方"))}</option>`);
       for (const p of providers) {
-        provOpts.push(`<option value="${esc(p.id)}" ${p.id === d.provider_id ? "selected" : ""}>${esc(p.name)}（${esc(protoShort(p.protocol))}）</option>`);
+        provOpts.push(`<option value="${esc(p.id)}" ${p.id === d.provider_id ? "selected" : ""}>${esc(providerDisplayName(p))}（${esc(protoShort(p.protocol))}）</option>`);
       }
     }
     const checkedModels = prov ? [...(prov.models || [])] : [];
