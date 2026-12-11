@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS kb_merges (
   merge_id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   primary_id TEXT NOT NULL,
+  merged_id TEXT NOT NULL DEFAULT '',
   manifest_path TEXT NOT NULL,
   split INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
@@ -104,7 +105,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
 CREATE INDEX IF NOT EXISTS kb_jobs_due ON kb_jobs(status, next_run_at);
 `
 
-const kbSchemaVersion = 2
+const kbSchemaVersion = 3
 
 // ensureKBSchema creates the KB tables once, applies append-only migrations
 // and records the schema revision. It is safe to call repeatedly; the
@@ -114,6 +115,9 @@ func ensureKBSchema(db *sql.DB) error {
 		return err
 	}
 	if err := migrateKBObjectsColumns(db); err != nil {
+		return err
+	}
+	if err := migrateKBMergesMergedID(db); err != nil {
 		return err
 	}
 	if err := migrateKBJobsDedupe(db); err != nil {
@@ -162,6 +166,22 @@ func migrateKBObjectsColumns(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// migrateKBMergesMergedID adds the queryable forward edge used by ingest.
+// The manifest remains the authoritative record for reversing a merge.
+func migrateKBMergesMergedID(db *sql.DB) error {
+	found, err := tableHasColumn(db, "kb_merges", "merged_id")
+	if err != nil {
+		return err
+	}
+	if !found {
+		if _, err := db.Exec(`ALTER TABLE kb_merges ADD COLUMN merged_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS kb_merges_merged ON kb_merges(merged_id, split)`)
+	return err
 }
 
 // migrateKBJobsDedupe replaces the permanent lane:object unique constraint with

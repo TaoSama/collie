@@ -449,7 +449,8 @@ collieApp.register(function* (shared) {
     const sc = ev.target.closest(".share-card-btn[data-share-card]");
     if (sc) {
       ev.preventDefault();
-      await openShareCard(sc, (api) => api.open(sc.dataset.shareCard, sc.closest(".msg")));
+      const msgEl = sc.closest(".msg") || sc.closest(".ext-msg-wrap")?.querySelector(".msg");
+      await openShareCard(sc, (api) => api.open(sc.dataset.shareCard, msgEl));
       return;
     }
     const pb = ev.target.closest(".pin-btn[data-pin]");

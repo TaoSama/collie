@@ -1,7 +1,9 @@
 package collie
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -11,28 +13,31 @@ import (
 // Settings field so its writes never fight settings saves and its size stays
 // out of the settings blob.
 const (
-	promptHistoryKVKey     = "prompt_history"
+	promptHistoryKVKey      = "prompt_history"
 	maxPromptHistoryEntries = 100
 	// maxPromptHistoryRunes bounds a single entry: the row is read back on
 	// every hub start, so pasted megabytes must not accumulate indefinitely.
 	maxPromptHistoryRunes = 4000
 )
 
-// loadPromptHistory returns the stored prompts, newest first. A missing or
-// unreadable row means an empty history.
-func (sp *Super) loadPromptHistory() []string {
+// loadPromptHistory returns the stored prompts, newest first. A missing row
+// is an empty history; database and decoding failures are returned unchanged.
+func (sp *Super) loadPromptHistory() ([]string, error) {
 	if sp.db == nil {
-		return nil
+		return nil, nil
 	}
 	var raw string
 	if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, promptHistoryKVKey).Scan(&raw); err != nil {
-		return nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	var items []string
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
-		return nil
+		return nil, err
 	}
-	return items
+	return items, nil
 }
 
 // appendPromptHistory prepends text to the history, dropping consecutive
@@ -41,7 +46,10 @@ func (sp *Super) loadPromptHistory() []string {
 func (sp *Super) appendPromptHistory(text string) ([]string, error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	items := sp.loadPromptHistory()
+	items, err := sp.loadPromptHistory()
+	if err != nil {
+		return nil, err
+	}
 	if len(items) == 0 || items[0] != text {
 		items = append([]string{text}, items...)
 		if len(items) > maxPromptHistoryEntries {
@@ -63,7 +71,11 @@ func (sp *Super) appendPromptHistory(text string) ([]string, error) {
 }
 
 func (s *Server) superPromptHistoryGet(w http.ResponseWriter, r *http.Request) {
-	items := s.sup.loadPromptHistory()
+	items, err := s.sup.loadPromptHistory()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	if items == nil {
 		items = []string{}
 	}

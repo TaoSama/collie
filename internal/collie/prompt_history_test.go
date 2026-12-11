@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -109,7 +110,11 @@ func TestPromptHistoryCapsAtHundred(t *testing.T) {
 		t.Fatalf("eviction order wrong: first=%q last=%q", items[0], items[99])
 	}
 	// The cap is enforced on disk too, not just on the HTTP response.
-	if raw := sp.loadPromptHistory(); len(raw) != maxPromptHistoryEntries {
+	raw, err := sp.loadPromptHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != maxPromptHistoryEntries {
 		t.Fatalf("stored len = %d, want %d", len(raw), maxPromptHistoryEntries)
 	}
 }
@@ -141,7 +146,10 @@ func TestPromptHistoryPersistsAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp2 := &Super{s: sp.s, db: db, st: restarted, subs: map[chan struct{}]bool{}}
-	items := sp2.loadPromptHistory()
+	items, err := sp2.loadPromptHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(items) != 2 || items[0] != "restart" || items[1] != "survives" {
 		t.Fatalf("reloaded history = %v", items)
 	}
@@ -153,8 +161,34 @@ func TestPromptHistoryPersistsAcrossRestart(t *testing.T) {
 	}
 	defer reopened.Close()
 	sp3 := &Super{db: reopened}
-	if items := sp3.loadPromptHistory(); len(items) != 2 || items[0] != "restart" {
+	items, err = sp3.loadPromptHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0] != "restart" {
 		t.Fatalf("history through second connection = %v", items)
+	}
+}
+
+func TestPromptHistoryReadFailureDoesNotOverwrite(t *testing.T) {
+	_, db, call := newPendingTestEnv(t)
+	postPrompt(t, call, "keep-me")
+	corrupt := "{not-json"
+	if _, err := db.Exec(`UPDATE kv SET v=? WHERE k=?`, corrupt, promptHistoryKVKey); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call("GET", "/api/super/prompt-history", nil); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("GET with an unreadable row returned %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	if rec := call("POST", "/api/super/prompt-history", map[string]any{"text": "replacement"}); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("POST with an unreadable row returned %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	var raw string
+	if err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, promptHistoryKVKey).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw != corrupt {
+		t.Fatalf("a failed read was overwritten with %q, want the original %q", raw, corrupt)
 	}
 }
 

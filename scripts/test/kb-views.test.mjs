@@ -146,6 +146,28 @@ test("a derived entry exposes the visibility switch but no promotion", async () 
   assert.doesNotMatch(col, /data-kb-promote/);
 });
 
+test("a stale detail response cannot overwrite the newest selected entry", async () => {
+  const { shared, hosts, routes } = harness();
+  const stale = { object_id: "stale-a", kind: "topic", title: "Stale A", status: "active", private: false, updated_at: 1 };
+  const latest = { object_id: "latest-b", kind: "topic", title: "Latest B", status: "active", private: false, updated_at: 2 };
+  let resolveStale;
+  routes["/api/kb/entries/stale-a"] = () => new Promise((resolve) => { resolveStale = resolve; });
+  routes["/api/kb/entries/stale-a/summary"] = () => ({ summary: "" });
+  routes["/api/kb/entries/latest-b"] = () => ({ entry: latest, provenance: [], links: [] });
+  routes["/api/kb/entries/latest-b/summary"] = () => ({ summary: "" });
+
+  const first = shared.renderKBDetail(stale.object_id);
+  await Promise.resolve();
+  assert.equal(typeof resolveStale, "function");
+  await shared.renderKBDetail(latest.object_id);
+  assert.match(hosts.get("kb-detail-col").innerHTML, /Latest B/);
+  resolveStale({ entry: stale, provenance: [], links: [] });
+  await first;
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /Latest B/);
+  assert.doesNotMatch(html, /Stale A/);
+});
+
 test("moving to trash posts the new soft-delete route and restore reverses it", async () => {
   const { shared, calls } = harness();
   await shared.kbAPI.moveToTrash("proj-1");
