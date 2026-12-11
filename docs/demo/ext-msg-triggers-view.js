@@ -130,9 +130,11 @@
       return tx("mt.errGroupsRequired", null, "选择「指定群聊」时请至少勾选一个群聊");
     }
     if (payload.semantic?.filter_mode === "regex") {
+      // Only the empty check runs in the browser: JS RegExp uses a different
+      // dialect than Go/RE2 (e.g. (?P<name>...) groups), so syntax validation
+      // is authoritative on the hub and its save error is shown inline.
       const pat = String(payload.semantic?.filter_pattern || "").trim();
       if (!pat) return tx("mt.errRegexRequired", null, "请填写正则表达式");
-      try { new RegExp(pat); } catch { return tx("mt.errRegexInvalid", null, "正则表达式语法无效"); }
     } else if (!payload.semantic?.filter_prompt) {
       return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
     }
@@ -472,9 +474,13 @@
           </div>
         </div>
         ${d.exec_mode === "fixed"
-          ? `<div class="mt-step-hint">${esc(tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
+          ? `<div class="mt-step-hint">${esc(d.filter_mode === "regex"
+              ? tx("mt.fixedReplyHintRegex", null, "正则命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
+              : tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
              <label class="mt-field">
-               <textarea data-mt-field="fixed_reply" rows="4" placeholder="${esc(tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
+               <textarea data-mt-field="fixed_reply" rows="4" placeholder="${esc(d.filter_mode === "regex"
+                 ? tx("mt.fixedReplyPhRegex", null, "输入正则命中后要发送或起草的固定回复内容…")
+                 : tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
              </label>`
           : `<div class="mt-prompt-tip">
                <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
@@ -495,13 +501,17 @@
           <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
             <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"
-              ? tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。")
+              ? (d.filter_mode === "regex"
+                ? tx("mt.modeApprovalDescFixedRegex", null, "正则命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
+                : tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。"))
               : tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
           </button>
           <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
             <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"
-              ? tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。")
+              ? (d.filter_mode === "regex"
+                ? tx("mt.modeAutoDescFixedRegex", null, "正则命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
+                : tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。"))
               : tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
           </button>
         </div>
@@ -523,6 +533,7 @@
 
   function renderHitsPane(state) {
     const d = state.draft;
+    const isRegex = d?.filter_mode === "regex";
     const filter = state.logFilter || "all";
     const hits = state.hits || [];
     const st = state.stats?.[d.id] || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0 };
@@ -534,10 +545,14 @@
         : hits.map((item) => {
           const ms = Number(item.latency_ms || 0);
           const vTag = item.verdict === "hit"
-            ? `<span class="mt-tag info mt-num">${esc(tx("mt.verdictHit", { ms }, `小模型命中 · ${ms}ms`))}</span>`
+            ? `<span class="mt-tag info mt-num">${esc(isRegex
+              ? tx("mt.verdictHitRegex", { ms }, `正则命中 · ${ms}ms`)
+              : tx("mt.verdictHit", { ms }, `小模型命中 · ${ms}ms`))}</span>`
             : item.verdict === "error"
               ? `<span class="mt-tag bad mt-num">${esc(tx("mt.verdictErr", { ms }, `判别异常 · ${ms}ms`))}</span>`
-              : `<span class="mt-tag mt-num">${esc(tx("mt.verdictSkip", { ms }, `噪音跳过 · ${ms}ms`))}</span>`;
+              : `<span class="mt-tag mt-num">${esc(isRegex
+                ? tx("mt.verdictSkipRegex", { ms }, `未命中跳过 · ${ms}ms`)
+                : tx("mt.verdictSkip", { ms }, `噪音跳过 · ${ms}ms`))}</span>`;
           const rTag = item.reply_kind === "auto"
             ? `<span class="mt-tag ok">${esc(tx("mt.replyAuto", null, "自动回复已发"))}</span>`
             : item.reply_kind === "approved"

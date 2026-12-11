@@ -2,6 +2,8 @@ package collie
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,6 +95,245 @@ func TestExtWatchSelfMentionReachesAtMeRulesBySwitch(t *testing.T) {
 	}
 	if perRule[rule.ID].Matched != 3 {
 		t.Fatalf("matched=%d, want 3; stats=%+v", perRule[rule.ID].Matched, perRule[rule.ID])
+	}
+}
+
+func TestExtWatchSelfMentionLegacyReplayAfterRuleVerdict(t *testing.T) {
+	cases := []struct {
+		name        string
+		verdict     string
+		hookErr     error
+		wantLegacy  bool
+		wantWakeTrg bool
+	}{
+		{name: "llm ignore replays legacy", verdict: watchActionIgnore, wantLegacy: true},
+		{name: "regex miss replays legacy", verdict: watchActionIgnore, wantLegacy: true},
+		{name: "hook error replays legacy", hookErr: errors.New("gateway down"), wantLegacy: true},
+		{name: "wake takes over without duplicate legacy", verdict: watchActionWake, wantWakeTrg: true},
+		{name: "notify takes over without duplicate legacy", verdict: watchActionNotify},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			pid := addTestSmallModelProvider(t, h)
+			larkM := fakeManifest("larkx", "archive")
+			authorizeLarkGroupForTest(t, h, "oc_g", "Duty Group")
+			sp.mu.Lock()
+			sp.semanticHook = func(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+				if tc.hookErr != nil {
+					return IngressSemanticResult{}, tc.hookErr
+				}
+				return IngressSemanticResult{Verdict: tc.verdict, Summary: tc.name}, nil
+			}
+			sp.mu.Unlock()
+
+			if _, _, err := sp.addWatch(watchCreateSpec{
+				Kind: "rule", Name: "AtMe Rule", Enabled: boolPtr(true), Action: "semantic",
+				Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_g"}, AtMe: true},
+				Semantic: map[string]any{
+					"provider_id": pid, "model": "gpt-luna-mini",
+					"filter_prompt": "at me", "llm_prompt": "handle", "reply_mode": "approval",
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			msgID := "self_" + tc.name
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_g", ChatName: "Duty Group", ChatKind: "group",
+				ID: msgID, Sender: "u_me", SenderName: "Me", Mine: true,
+				AtMe: false, Mention: true, Text: "/help look at this", At: time.Now(), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sp.semanticWg.Wait()
+
+			sp.mu.Lock()
+			legacyKey := "ext:larkx:oc_g:" + msgID
+			hasLegacy := false
+			legacyText := ""
+			watchCount := 0
+			for _, tr := range sp.st.Triggers {
+				if tr.Key == legacyKey {
+					hasLegacy = true
+					legacyText = tr.Text
+				}
+				if strings.HasPrefix(tr.Key, "watch:") {
+					watchCount++
+				}
+			}
+			_, pending := sp.selfMentionTakeovers[msgID]
+			sp.mu.Unlock()
+
+			if hasLegacy != tc.wantLegacy {
+				t.Fatalf("legacy trigger present=%v want %v", hasLegacy, tc.wantLegacy)
+			}
+			if tc.wantLegacy {
+				// The replay must use the assembled legacy prompt with the
+				// extension/conversation header, not the bare message body.
+				if !strings.HasPrefix(legacyText, "[larkx ·") || !strings.Contains(legacyText, "/help look at this") {
+					t.Fatalf("replayed legacy text lost context assembly: %q", legacyText)
+				}
+			}
+			if (watchCount > 0) != tc.wantWakeTrg {
+				t.Fatalf("watch trigger count=%d, want wake=%v", watchCount, tc.wantWakeTrg)
+			}
+			if pending {
+				t.Fatal("self-mention takeover state must be cleaned up after all verdicts")
+			}
+		})
+	}
+}
+
+func TestExtWatchSelfMentionOneWakeAmongIgnoresSuppressesLegacy(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	pid := addTestSmallModelProvider(t, h)
+	larkM := fakeManifest("larkx", "archive")
+	authorizeLarkGroupForTest(t, h, "oc_g", "Duty Group")
+	var ruleCounter atomic.Int32
+	sp.mu.Lock()
+	sp.semanticHook = func(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+		// The second rule wakes; the first one ignores.
+		if ruleCounter.Add(1)%2 == 0 {
+			return IngressSemanticResult{Verdict: watchActionWake}, nil
+		}
+		return IngressSemanticResult{Verdict: watchActionIgnore}, nil
+	}
+	sp.mu.Unlock()
+
+	spec := func(name string) watchCreateSpec {
+		return watchCreateSpec{
+			Kind: "rule", Name: name, Enabled: boolPtr(true), Action: "semantic",
+			Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_g"}, AtMe: true},
+			Semantic: map[string]any{
+				"provider_id": pid, "model": "gpt-luna-mini",
+				"filter_prompt": "at me", "llm_prompt": "handle", "reply_mode": "approval",
+			},
+		}
+	}
+	if _, _, err := sp.addWatch(spec("Rule A")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.addWatch(spec("Rule B")); err != nil {
+		t.Fatal(err)
+	}
+
+	msgID := "self_multi"
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_g", ChatName: "Duty Group", ChatKind: "group",
+		ID: msgID, Sender: "u_me", SenderName: "Me", Mine: true,
+		AtMe: true, Mention: true, Text: "/help", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+
+	sp.mu.Lock()
+	legacyKey := "ext:larkx:oc_g:" + msgID
+	hasLegacy, watchCount := false, 0
+	for _, tr := range sp.st.Triggers {
+		if tr.Key == legacyKey {
+			hasLegacy = true
+		}
+		if strings.HasPrefix(tr.Key, "watch:") {
+			watchCount++
+		}
+	}
+	_, pending := sp.selfMentionTakeovers[msgID]
+	sp.mu.Unlock()
+
+	if hasLegacy {
+		t.Fatal("one waking rule must take over; the legacy wake stays suppressed")
+	}
+	if watchCount == 0 {
+		t.Fatal("the waking rule must produce a watch trigger")
+	}
+	if pending {
+		t.Fatal("takeover state must be cleaned up")
+	}
+}
+
+// TestExtWatchSelfMentionRegexMissReplaysLegacyWithoutModel reproduces the P1
+// review scenario through the real zero-token regex hook (no model provider):
+// a self @-mention that the regex does not match must still wake the agent.
+func TestExtWatchSelfMentionRegexMissReplaysLegacyWithoutModel(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest("larkx", "archive")
+	authorizeLarkGroupForTest(t, h, "oc_g", "Duty Group")
+
+	// No small-model extension/provider is configured: the regex hook is local.
+	if _, _, err := sp.addWatch(watchCreateSpec{
+		Kind: "rule", Name: "Deploy Regex", Enabled: boolPtr(true), Action: "semantic",
+		Filter: WatchFilter{Channel: "larkx", Scopes: []string{"group"}, Chats: []string{"oc_g"}, AtMe: true},
+		Semantic: map[string]any{
+			"filter_mode": "regex", "filter_pattern": `^/deploy\b`,
+			"llm_prompt": "run the deploy", "reply_mode": "approval",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgID := "self_regex_miss"
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_g", ChatName: "Duty Group", ChatKind: "group",
+		ID: msgID, Sender: "u_me", SenderName: "Me", Mine: true,
+		AtMe: false, Mention: true, Text: "帮我看下这个 bug", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+
+	sp.mu.Lock()
+	legacyKey := "ext:larkx:oc_g:" + msgID
+	hasLegacy, watchCount := false, 0
+	for _, tr := range sp.st.Triggers {
+		if tr.Key == legacyKey {
+			hasLegacy = true
+		}
+		if strings.HasPrefix(tr.Key, "watch:") {
+			watchCount++
+		}
+	}
+	_, pending := sp.selfMentionTakeovers[msgID]
+	sp.mu.Unlock()
+
+	if !hasLegacy {
+		t.Fatal("a regex miss must replay the explicit self @-mention legacy wake")
+	}
+	if watchCount != 0 {
+		t.Fatal("the non-matching regex rule must not produce a watch trigger")
+	}
+	if pending {
+		t.Fatal("takeover state must be cleaned up")
+	}
+
+	// And when the regex matches, the rule takes over with no duplicate legacy.
+	hitID := "self_regex_hit"
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_g", ChatName: "Duty Group", ChatKind: "group",
+		ID: hitID, Sender: "u_me", SenderName: "Me", Mine: true,
+		AtMe: false, Mention: true, Text: "/deploy now", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	sp.mu.Lock()
+	hasLegacyHit := false
+	watchHits := 0
+	for _, tr := range sp.st.Triggers {
+		if tr.Key == "ext:larkx:oc_g:"+hitID {
+			hasLegacyHit = true
+		}
+		if strings.HasPrefix(tr.Key, "watch:") {
+			watchHits++
+		}
+	}
+	sp.mu.Unlock()
+	if hasLegacyHit {
+		t.Fatal("a regex match must take over and suppress the duplicate legacy wake")
+	}
+	if watchHits != 1 {
+		t.Fatalf("want exactly one regex watch trigger, got %d", watchHits)
 	}
 }
 

@@ -180,13 +180,19 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	stagedThreads := map[string]*Thread{}
 	legacyCandidate := text != ""
 	ev := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
+	// Carry the assembled legacy prompt so a deferred self @-mention replay
+	// wakes the agent with the same context the ordinary trigger would have.
+	ev.legacyWakeText = text
 	watchRes, err := sp.evalIngressInTxLocked(tx, ev, now, legacyCandidate, stagedThreads, semanticGates)
 	if err != nil {
 		return InboxConv{}, nil, fmt.Errorf("evaluate ingress watches: %w", err)
 	}
 
 	var t *Trigger
-	if legacyCandidate && !watchRes.suppressLegacy {
+	// A self @-mention matched by semantic rules holds its legacy wake until the
+	// verdicts land; it is replayed by finishSelfMentionTakeoverLocked when the
+	// rules do not take over.
+	if legacyCandidate && !watchRes.suppressLegacy && watchRes.selfMention == nil {
 		c.setAsk(topic, func(a *ConvAsk) { a.AskMsg, a.AskAt, a.AskBy = in.ID, time.Now(), in.SenderName })
 		c.Handed = in.At
 		c.markRead()

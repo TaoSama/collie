@@ -84,7 +84,7 @@ test("draftToPayload carries regex fields and drops model fields in regex mode",
   assert.equal(llmPayload.semantic.provider_id, "sm_1");
 });
 
-test("validatePayload rejects empty and invalid regex before save, accepts valid RE2-like patterns", () => {
+test("validatePayload only checks emptiness in the browser, leaving RE2 syntax to the hub", () => {
   const { collieMsgTriggers } = loadEnv("zh");
   const base = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(regexRule, providers), "larkx");
 
@@ -92,15 +92,16 @@ test("validatePayload rejects empty and invalid regex before save, accepts valid
   empty.semantic.filter_pattern = "  ";
   assert.match(collieMsgTriggers.validatePayload(empty, providers), /正则表达式/);
 
-  const invalid = structuredClone(base);
-  invalid.semantic.filter_pattern = "^a(b";
-  assert.match(collieMsgTriggers.validatePayload(invalid, providers), /正则/);
+  // JS-dialect failures must not block RE2-valid input such as named groups;
+  // the hub's regexp.Compile is the authoritative syntax check.
+  const namedGroup = structuredClone(base);
+  namedGroup.semantic.filter_pattern = "(?P<id>\\d+)";
+  assert.equal(collieMsgTriggers.validatePayload(namedGroup, providers), "");
 
-  assert.equal(collieMsgTriggers.validatePayload(base, providers), "");
-  // Unmatched bracket and bad quantifier are JS-syntax failures too.
-  const badQuant = structuredClone(base);
-  badQuant.semantic.filter_pattern = "a{2,1}";
-  assert.ok(collieMsgTriggers.validatePayload(badQuant, providers));
+  // A pattern JS rejects is still sent so the hub returns the real RE2 error.
+  const unbalanced = structuredClone(base);
+  unbalanced.semantic.filter_pattern = "^a(b";
+  assert.equal(collieMsgTriggers.validatePayload(unbalanced, providers), "");
 
   // LLM rules still require the natural-language prompt.
   const llmPayload = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(llmRule, providers), "larkx");

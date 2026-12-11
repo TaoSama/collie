@@ -110,7 +110,8 @@ type ExtWatchRule struct {
 	LinkedTimerID string         `json:"linked_timer_id,omitempty"`
 	Semantic      map[string]any `json:"semantic,omitempty"`
 
-	compiledRe *regexp.Regexp
+	compiledRe       *regexp.Regexp
+	compiledDirectRe *regexp.Regexp
 }
 
 // IngressEvent is the normalized view of an incoming extension message or
@@ -142,6 +143,11 @@ type IngressEvent struct {
 	BotAllowed   bool
 	BotDedicated bool
 	LarkReq      *larkRequest
+	// legacyWakeText is the fully assembled prompt the ordinary trigger path
+	// would wake the agent with (context headers, quote, attachments). It is
+	// carried in-memory only so a deferred self @-mention replay is identical
+	// to the wake that was held back.
+	legacyWakeText string
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -178,6 +184,25 @@ type ingressEvalResult struct {
 	// timer-wake removed inside the transaction; applyIngressEvalLocked mirrors
 	// the committed KV deletion into memory after Commit.
 	manualReopenTopics []string
+	// selfMention tracks a self @-mention whose legacy wake is held back while
+	// matched semantic rules decide; the legacy wake is replayed only when every
+	// matched rule ends without taking over.
+	selfMention *selfMentionPlan
+}
+
+// selfMentionPlan coordinates the deferred legacy wake of one self @-mention.
+type selfMentionPlan struct {
+	ev            IngressEvent
+	asyncPending  int
+	syncTakenOver bool
+}
+
+// selfMentionTakeover is the in-memory coordination state for a self @-mention
+// waiting for its asynchronous semantic rule verdicts.
+type selfMentionTakeover struct {
+	ev        IngressEvent
+	pending   int
+	takenOver bool
 }
 
 func (f WatchFilter) isEmpty() bool {
@@ -655,6 +680,9 @@ func (sp *Super) loadWatchRules() error {
 				log.Printf("watch %s: compile regex: %v", r.ID, err)
 			}
 		}
+		if re := compileDirectFilterRe(r.Semantic); re != nil {
+			r.compiledDirectRe = re
+		}
 		rules = append(rules, r)
 	})
 	if err != nil {
@@ -736,23 +764,23 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		fromYou = in.Mine
 	}
 	ev := IngressEvent{
-		Channel:      c.Ext,
-		ConvID:       c.ID,
-		Chat:         c.Chat,
-		ChatName:     c.Name,
-		ChatKind:     c.Kind,
-		ChatMuted:    c.Muted,
-		ChatFolded:   c.Folded,
-		ChatTags:     slices.Clone(c.Tags),
-		Topic:        topic,
-		Thread:       c.threadOf(topic),
-		MsgID:        in.ID,
-		MsgKey:       c.ID + ":" + in.ID,
-		Sender:       in.Sender,
-		SenderName:   in.SenderName,
-		Text:         in.Text,
-		Quote:        in.Quote,
-		Preview:      in.Preview,
+		Channel:    c.Ext,
+		ConvID:     c.ID,
+		Chat:       c.Chat,
+		ChatName:   c.Name,
+		ChatKind:   c.Kind,
+		ChatMuted:  c.Muted,
+		ChatFolded: c.Folded,
+		ChatTags:   slices.Clone(c.Tags),
+		Topic:      topic,
+		Thread:     c.threadOf(topic),
+		MsgID:      in.ID,
+		MsgKey:     c.ID + ":" + in.ID,
+		Sender:     in.Sender,
+		SenderName: in.SenderName,
+		Text:       in.Text,
+		Quote:      in.Quote,
+		Preview:    in.Preview,
 		// A self @-mention (gated by the extension's @自己唤起 switch) is an
 		// @me event too, so "仅 @我" rules match the user's own self-mentions.
 		AtMe:         in.AtMe || in.Mention,
@@ -1325,11 +1353,20 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 	}
 
 	// Step 4: Layer-1 semantic hook (skipped if a legacy or deterministic Layer-0 rule already handled the message).
-	// A self @-mention already wakes the agent through the legacy path; let the
-	// configured rules take over and suppress the bare legacy trigger so the
-	// message is handled once, by the rule's own prompt and reply policy.
+	// A self @-mention already wakes the agent through the legacy path. Rules
+	// still get to take it over, but the legacy wake is held back (not dropped)
+	// and replayed if every matched rule ends in ignore/error — see
+	// selfMentionPlan and finishSelfMentionTakeoverLocked.
 	selfMentionTakeover := legacyCandidate && ev.FromYou && ev.AtMe
-	semanticClaimed := false
+	plan := func() *selfMentionPlan {
+		if !selfMentionTakeover {
+			return nil
+		}
+		if res.selfMention == nil {
+			res.selfMention = &selfMentionPlan{ev: ev}
+		}
+		return res.selfMention
+	}
 	if (!deterministicHit || selfMentionTakeover) && len(semMatches) > 0 {
 		for _, r := range semMatches {
 			gate := semanticGates[r.ID]
@@ -1344,7 +1381,9 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if !fresh {
 						continue
 					}
-					semanticClaimed = true
+					if p := plan(); p != nil {
+						p.syncTakenOver = true
+					}
 					cp := r.clone()
 					cp.HitCount++
 					cp.LastHitAt = now
@@ -1376,7 +1415,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if !fresh {
 						continue
 					}
-					semanticClaimed = true
+					plan() // register the takeover even when the first verdict is a synchronous ignore
 					cp := r.clone()
 					cp.HitCount++
 					cp.LastHitAt = now
@@ -1409,16 +1448,18 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if !fresh {
 				continue
 			}
-			semanticClaimed = true
+			if p := plan(); p != nil {
+				p.asyncPending++
+			}
 			if res.semanticHook == nil {
 				res.semanticHook = gate.hook
 			}
 			res.semantic = append(res.semantic, watchSemanticDispatch{rule: *r.clone(), event: ev})
 		}
 	}
-	if selfMentionTakeover && semanticClaimed {
-		// The rule pipeline owns this self @-mention; drop the duplicate legacy wake.
-		res.suppressLegacy = true
+	if res.selfMention != nil && res.selfMention.asyncPending == 0 && !res.selfMention.syncTakenOver {
+		// Only synchronous ignore verdicts matched: the legacy wake must survive.
+		res.selfMention = nil
 	}
 
 	return res, nil
@@ -1470,6 +1511,18 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 		hook = res.semanticHook
 		sem = res.semantic
 	}
+	if p := res.selfMention; p != nil && p.asyncPending > 0 {
+		// Hold the legacy wake until every asynchronous verdict lands; a
+		// synchronous fallback-notify has already taken over instead.
+		if sp.selfMentionTakeovers == nil {
+			sp.selfMentionTakeovers = map[string]*selfMentionTakeover{}
+		}
+		sp.selfMentionTakeovers[p.ev.MsgKey] = &selfMentionTakeover{
+			ev:        p.ev,
+			pending:   p.asyncPending,
+			takenOver: p.syncTakenOver,
+		}
+	}
 	return wake, notify, hook, sem
 }
 
@@ -1502,6 +1555,95 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, hook IngressSemant
 	}
 }
 
+// finishSelfMentionTakeover records one asynchronous verdict for a held-back
+// self @-mention. Once every matched rule has decided without taking over, the
+// equivalent legacy wake is replayed so an explicit @自己唤起 is never silently
+// dropped by a regex miss, a small-model ignore or a classifier error.
+func (sp *Super) finishSelfMentionTakeover(msgKey string, takenOver bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	t := sp.selfMentionTakeovers[msgKey]
+	if t == nil {
+		return
+	}
+	if takenOver {
+		t.takenOver = true
+	}
+	t.pending--
+	if t.pending > 0 {
+		return
+	}
+	ev := t.ev
+	delete(sp.selfMentionTakeovers, msgKey)
+	if t.takenOver {
+		return
+	}
+	sp.replaySelfMentionLegacyLocked(ev)
+}
+
+// replaySelfMentionLegacyLocked rebuilds the ordinary extension trigger for a
+// self @-mention whose rules all declined it. The trigger key matches the one
+// fileIncoming would have used, so prepareTriggerLocked dedupes any wake that
+// already exists. Callers must hold sp.mu.
+func (sp *Super) replaySelfMentionLegacyLocked(ev IngressEvent) {
+	from := ev.SenderName
+	if ev.FromYou {
+		from = "you"
+	} else if isLarkExtension(ev.Channel) && from == "you" {
+		from = "" // "you" in source policies means the authenticated account
+	}
+	// Prefer the assembled legacy prompt (context/quote/attachments); fall back
+	// to the bare body for events synthesized outside the fileIncoming path.
+	wakeText := ev.legacyWakeText
+	if strings.TrimSpace(wakeText) == "" {
+		wakeText = ev.Text
+	}
+	trig, th := sp.prepareTriggerLocked("ext:"+ev.Channel, ev.Thread, from, wakeText,
+		"ext:"+ev.ConvID+":"+ev.MsgID, "", ev.MsgID)
+	if trig == nil {
+		return
+	}
+	if ev.LarkReq != nil {
+		reqCopy := *ev.LarkReq
+		trig.LarkRequest = &reqCopy
+	}
+	staged := map[string]*Thread{}
+	sp.stageTriggerThreadLocked(staged, trig, th)
+	prevSeq := sp.st.Seq
+	tx, err := sp.db.Begin()
+	if err != nil {
+		log.Printf("self-mention legacy replay begin for %s: %v", ev.MsgKey, err)
+		return
+	}
+	rollback := func() {
+		_ = tx.Rollback()
+		sp.st.Seq = prevSeq
+	}
+	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+		log.Printf("self-mention legacy replay seq for %s: %v", ev.MsgKey, err)
+		rollback()
+		return
+	}
+	if err := writeTrigger(tx, trig); err != nil {
+		log.Printf("self-mention legacy replay trigger for %s: %v", ev.MsgKey, err)
+		rollback()
+		return
+	}
+	if err := persistStagedThreads(tx, staged); err != nil {
+		log.Printf("self-mention legacy replay threads for %s: %v", ev.MsgKey, err)
+		rollback()
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("self-mention legacy replay commit for %s: %v", ev.MsgKey, err)
+		rollback()
+		return
+	}
+	sp.st.Triggers = append(sp.st.Triggers, trig)
+	sp.changed()
+	sp.wakeRouterLoop()
+}
+
 func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {
 	// Read extension settings and conversation existence before taking sp.mu:
 	// configure paths hold h.mu while writing SQLite and conversation writes
@@ -1521,6 +1663,10 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	}
 	sp.mu.Lock()
 	now := sp.now()
+	// Every exit path releases sp.mu (explicit unlock or rollback) before this
+	// deferred coordination runs, so finishSelfMentionTakeover can take the lock.
+	takenOver := false
+	defer func() { sp.finishSelfMentionTakeover(ev.MsgKey, takenOver) }()
 	idx, cur := sp.watchByIDLocked(ruleID)
 	if idx < 0 || !cur.Enabled {
 		sp.mu.Unlock()
@@ -1549,7 +1695,11 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		if v7Rule {
 			note := strings.TrimSpace(result.Summary)
 			if note == "" {
-				note = "小模型判定为噪音，已跳过（0 大模型消耗）"
+				if parseWatchSemanticConfig(cur.Semantic).isDirectFilter() {
+					note = "未命中正则规则，已跳过（0 模型消耗）"
+				} else {
+					note = "小模型判定为噪音，已跳过（0 大模型消耗）"
+				}
 			}
 			sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, note, result.LatencyMs, ev, now)
 		}
@@ -1804,6 +1954,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		rollback()
 		return
 	}
+	takenOver = true
 	wake, notify, _, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
 	if fixedAutoSend != nil && sp.s != nil && sp.s.ext != nil {
