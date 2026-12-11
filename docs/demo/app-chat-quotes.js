@@ -26,7 +26,9 @@ collieApp.register(function* (shared) {
     bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}`;
   };
   syncQuoteBarText();
-  globalThis.CollieI18n?.onChange?.(syncQuoteBarText);
+  // onChange emits a {pref, lang} detail; wrap it so the detail object is
+  // never mistaken for a surface kind.
+  globalThis.CollieI18n?.onChange?.(() => syncQuoteBarText());
   document.body.append(bar);
   let pending = null;
   let timer;
@@ -35,6 +37,13 @@ collieApp.register(function* (shared) {
   let gestureTimer;
   let dismissClick = false;
   let skippedRender;
+  // Touch browsers send a compatibility click after pointerup. A bar action
+  // can switch views (quote to Collie) and tear the bar down, so that click
+  // would hit whatever occupies the same point in the new view and navigate
+  // somewhere unintended. Remember the release point and swallow that click.
+  const GHOST_CLICK_MS = 500;
+  const GHOST_CLICK_SLOP = 25;
+  let ghostClick = null;
   const element = (node) => node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
 
   // One bar for every readable conversation surface. The main chat keeps its
@@ -380,12 +389,33 @@ collieApp.register(function* (shared) {
       resetGesture();
       if (button.contains(document.elementFromPoint(event.clientX, event.clientY))) {
         event.preventDefault();
+        // Arm the swallow only for touch: mouse/pen compatibility clicks keep
+        // the bar mounted at the same point, while a touch tap that navigates
+        // leaves the next click targeting a different view.
+        if (event.pointerType === "touch") {
+          ghostClick = { x: event.clientX, y: event.clientY, until: performance.now() + GHOST_CLICK_MS };
+        }
         void apply(button, quote, msgEl);
       } else expireGesture();
     }
     if (touch === event.pointerId) {
       resetGesture();
       requestAnimationFrame(flushRender);
+    }
+  }, true);
+  // Document capture reaches this before the target control's own handlers.
+  // The window capture guard above it either returns early when the target
+  // sits outside a thread, or stops propagation itself; either way a
+  // post-navigation click at the release point cannot trigger a navigation.
+  document.addEventListener("click", (event) => {
+    if (!ghostClick) return;
+    const armed = ghostClick;
+    ghostClick = null;
+    const samePoint = Math.abs(event.clientX - armed.x) <= GHOST_CLICK_SLOP
+      && Math.abs(event.clientY - armed.y) <= GHOST_CLICK_SLOP;
+    if (performance.now() <= armed.until && samePoint) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
     }
   }, true);
   document.addEventListener("pointercancel", (event) => {

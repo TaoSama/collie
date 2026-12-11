@@ -43,7 +43,10 @@ collieApp.register(function* (shared) {
   function paneQuoteWho() {
     const v = shared.find?.(shared.current);
     const name = v ? (shared.title?.(v) || v.name || shared.KIND_LABEL?.[v.kind] || v.kind || "") : "";
-    return cleanWho(tx("ext.quoteSourcePane", { name }, name ? `终端会话 · ${name}` : "终端会话"));
+    // A separate template without the {name} slot avoids a dangling separator
+    // ("终端会话 ·") when no title can be resolved.
+    if (!name) return tx("ext.quoteSourcePaneGeneric", null, "终端会话");
+    return cleanWho(tx("ext.quoteSourcePane", { name }, `终端会话 · ${name}`));
   }
 
   function completedExternalSessions(previous, next) {

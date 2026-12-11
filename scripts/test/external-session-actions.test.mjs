@@ -3,9 +3,38 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const source = readFileSync(new URL("../../web/app-external-session-actions.js", import.meta.url), "utf8");
+const webRoot = new URL("../../web/", import.meta.url);
+const source = readFileSync(new URL("app-external-session-actions.js", webRoot), "utf8");
 
-function fixture() {
+// Load the real i18n runtime plus the sessions dictionary so quoteSourcePane*
+// keys resolve exactly as they do in the browser (the module uses CollieI18n.t
+// before falling back to inline text).
+function installRealI18n(context, lang = "zh-CN") {
+  const sandbox = {
+    window: null,
+    globalThis: null,
+    document: {
+      documentElement: { lang, dataset: {} },
+      body: {},
+      title: "Collie",
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    navigator: { language: lang, languages: [lang] },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    addEventListener() {},
+    Intl, console, Date, Map, Set, Array, Object, String, Number, Boolean, JSON, Math, RegExp, setTimeout,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  Object.assign(context, sandbox);
+  for (const file of ["i18n.js", "i18n-sessions.js"]) {
+    vm.runInContext(readFileSync(new URL(file, webRoot), "utf8"), context, { filename: file });
+  }
+}
+
+function fixture({ realI18n = false, lang = "zh-CN" } = {}) {
   const listeners = new Map(), toasts = [], timers = new Map();
   let reply = null, timerID = 0;
   const item = { id: "x1", kind: "codex", title: "Redis 排查", session: "s1", machine: "devbox", status: "working", live: true, source_updated: "2026-12-10T10:00:02Z" };
@@ -43,6 +72,7 @@ function fixture() {
       module.next();
     } },
   });
+  if (realI18n) installRealI18n(context, lang);
   vm.runInContext(source, context);
   return {
     shared, item, pane, location, toasts, listeners,
@@ -95,6 +125,40 @@ test("a pane without a resolvable title falls back to the generic terminal label
   f.shared.quoteSelectionToCollie("片段");
   assert.equal(f.reply().who, "终端会话");
   assert.doesNotMatch(f.reply().who, /undefined|null/);
+});
+
+test("the empty-name fallback uses the generic i18n template with no dangling separator", () => {
+  // Runs through the real CollieI18n.t path: the named template would render
+  // "终端会话 · " with a trailing separator, so the code must pick the
+  // generic key instead.
+  const f = fixture({ realI18n: true });
+  assert.equal(typeof f.shared.quoteSelectionToCollie, "function");
+  f.shared.view = "pane";
+  f.shared.find = () => null;
+  f.shared.quoteSelectionToCollie("片段");
+  assert.equal(f.reply().who, "终端会话");
+  assert.doesNotMatch(f.reply().who, /·\s*$/);
+});
+
+test("a named pane uses the real i18n named template under Chinese locale", () => {
+  const f = fixture({ realI18n: true });
+  f.shared.view = "pane";
+  f.shared.quoteSelectionToCollie("片段");
+  assert.equal(f.reply().who, "终端会话 · 订单履约重构");
+});
+
+test("the pane fallback and named template resolve in English without separators", () => {
+  const empty = fixture({ realI18n: true, lang: "en-US" });
+  empty.shared.view = "pane";
+  empty.shared.find = () => null;
+  empty.shared.quoteSelectionToCollie("snippet");
+  assert.equal(empty.reply().who, "Terminal session");
+  assert.doesNotMatch(empty.reply().who, /·|:\s*$/);
+
+  const named = fixture({ realI18n: true, lang: "en-US" });
+  named.shared.view = "pane";
+  named.shared.quoteSelectionToCollie("snippet");
+  assert.equal(named.reply().who, "Terminal session · 订单履约重构");
 });
 
 test("completion detection requires a live working or waiting to idle transition and survives id changes", () => {

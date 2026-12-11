@@ -274,6 +274,7 @@
     "ext.noMessages": ["这个会话还没有消息。", "No messages in this session yet."],
     "ext.quoteSource": ["外部会话 · {name}", "External session · {name}"],
     "ext.quoteSourcePane": ["终端会话 · {name}", "Terminal session · {name}"],
+    "ext.quoteSourcePaneGeneric": ["终端会话", "Terminal session"],
     "ext.completed": ["外部会话「{name}」已完成本轮", "External session \"{name}\" finished this round"],
     "ext.viewResult": ["查看结果 →", "View result →"],
     "ext.noResult": ["外部会话「{name}」没有找到结论消息", "No conclusion message found in external session \"{name}\""],
