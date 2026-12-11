@@ -89,6 +89,34 @@ func parseAutoPickDeclaration(index *int, rollback *string, options []string, in
 	return &autoPickDeclaration{Choice: cleaned[*index-1], Rollback: instruction}, nil
 }
 
+// containsAutoPickTerm gives ASCII keywords word boundaries so "rent" does
+// not reject "current". CJK terms retain substring matching.
+func containsAutoPickTerm(text, term string) bool {
+	if term == "" {
+		return false
+	}
+	isWordByte := func(b byte) bool {
+		return isASCIIAlpha(b) || b >= '0' && b <= '9' || b == '_'
+	}
+	boundLeft := isWordByte(term[0])
+	boundRight := isWordByte(term[len(term)-1])
+	for offset := 0; offset < len(text); {
+		index := strings.Index(text[offset:], term)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		end := index + len(term)
+		leftOK := !boundLeft || index == 0 || !isWordByte(text[index-1])
+		rightOK := !boundRight || end == len(text) || !isWordByte(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = index + 1
+	}
+	return false
+}
+
 // autoPickBlockedReason is deliberately conservative. It is a fail-closed
 // backstop, not a natural-language safety classifier; Router must not declare
 // these actions in the first place.
@@ -105,7 +133,7 @@ func autoPickBlockedReason(text string, options []string, rollback string) strin
 	}
 	for _, group := range groups {
 		for _, term := range group.terms {
-			if strings.Contains(combined, term) {
+			if containsAutoPickTerm(combined, term) {
 				return group.reason
 			}
 		}
