@@ -178,6 +178,7 @@ collieApp.register(function* (shared) {
       ev.preventDefault();
       if (optWrite?.sending) return;
       const id = writeBtn.dataset.optWrite;
+      if (typeof shared.cancelAutoPickOnDraft === "function") void (0, shared.cancelAutoPickOnDraft)(id);
       if (typeof shared.optCompose !== "undefined" && shared.optCompose?.link) { shared.optCompose.link(id, scope); return; }
       optWrite = optWrite?.entry === id && optWrite?.scope === scope ? null : { entry: id, scope, sending: false };
       (0, shared.renderSuper)({ force: true, preserve: true });

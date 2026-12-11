@@ -1,0 +1,234 @@
+/* Auto-pick countdown under decision options and the settled auto/correction record. */
+
+/* Settings row: a labelled select with an explanatory small line. */
+.auto-pick-setting {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 2px 0;
+  color: var(--t-secondary);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-strong);
+}
+.auto-pick-setting .pick,
+.auto-pick-setting select {
+  max-width: 240px;
+}
+.auto-pick-setting small {
+  color: var(--t-desc, var(--t-meta));
+  font-size: var(--fs-small);
+  font-weight: var(--fw-normal);
+  line-height: var(--lh-ui);
+}
+
+/* Countdown line under the open options. */
+.auto-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  margin-top: 9px;
+  color: var(--attn);
+  font-size: var(--fs-small);
+  line-height: 1.6;
+  min-width: 0;
+}
+.auto-line .auto-clock-ico {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.auto-line .countdown {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-strong);
+  letter-spacing: .01em;
+}
+.auto-time-phrase {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.auto-line.is-waiting {
+  color: var(--t-secondary);
+}
+.auto-note {
+  margin: 7px 0 0;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+
+/* Text link actions: desktop keeps the 32px control height system. */
+.auto-link-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  margin-inline-start: 2px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: calc(7px * var(--round));
+  background: transparent;
+  color: var(--t-secondary);
+  font-size: var(--fs-small);
+  line-height: 20px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: background .14s, color .14s;
+}
+.auto-link-btn:hover {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.auto-link-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.auto-link-btn:disabled {
+  opacity: .45;
+  pointer-events: none;
+}
+
+/* Settled auto choice reuses the solid ink pill; the check glyph carries the meaning. */
+.auto-by {
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.auto-correction-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 7px;
+  min-width: 0;
+}
+.settled-pill.is-correction {
+  border-color: color-mix(in srgb, var(--attn) 55%, var(--accent));
+  background: color-mix(in srgb, var(--attn) 12%, var(--accent));
+  color: var(--on-accent);
+}
+.settled-pill.is-correction .settled-pill-txt {
+  font-weight: var(--fw-medium);
+}
+
+/* Correction chooser: same expand/collapse motion as the read-only tray. */
+.auto-correct-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition: grid-template-rows .22s cubic-bezier(.22, 1, .36, 1), opacity .18s ease;
+}
+.settled-block.is-correct-open .auto-correct-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.auto-correct-tray {
+  overflow: hidden;
+  min-height: 0;
+}
+.auto-correct-title {
+  margin-top: 8px;
+  color: var(--t-meta);
+  font-size: var(--fs-tiny);
+  line-height: 1.5;
+}
+.auto-correct-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.auto-correct-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  max-inline-size: 100%;
+  padding: 5px 13px;
+  border: var(--bw) solid var(--line-2);
+  border-radius: calc(16px * var(--round));
+  background: var(--bg);
+  color: var(--t-secondary);
+  font-size: var(--fs-meta);
+  line-height: calc(var(--lh-ui) - 0.1);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background .14s, border-color .14s, color .14s;
+}
+.auto-correct-opt:hover {
+  background: var(--bg-2);
+  border-color: var(--fg-4);
+  color: var(--fg);
+}
+.auto-correct-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.auto-correct-opt:disabled {
+  opacity: .45;
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .auto-link-btn,
+  .auto-correct-opt {
+    border-color: ButtonText;
+    color: ButtonText;
+  }
+  .settled-pill.is-correction {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .auto-link-btn:focus-visible,
+  .auto-correct-opt:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* Mobile / coarse pointers: the visual link stays small, its transparent
+   pseudo-element expands the hit area to at least 44px without changing layout. */
+@media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .auto-pick-setting .pick {
+    min-block-size: 44px;
+  }
+  .auto-link-btn {
+    min-block-size: 32px;
+  }
+  .auto-link-btn::before {
+    content: "";
+    position: absolute;
+    inset: -6px -5px;
+  }
+  .auto-correct-opt {
+    min-block-size: 44px;
+    padding: 8px 15px;
+    border-radius: calc(22px * var(--round));
+    font-size: var(--fs-body);
+  }
+  .auto-line {
+    padding: 4px 2px;
+    line-height: 1.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auto-link-btn,
+  .auto-correct-opt,
+  .auto-correct-wrap {
+    transition: none;
+  }
+}

@@ -128,6 +128,7 @@ collieApp.register(function* (shared) {
       notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
       ask_permissions: !f.bypass.checked, auto_approve_command: !!f.auto_approve_command?.checked, worker_title: f.worker_title.value,
       auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
+      auto_pick_seconds: +f.auto_pick_seconds.value,
     };
   }
   function routerSettingsChanged(s, cur) {
@@ -350,6 +351,10 @@ collieApp.register(function* (shared) {
           <label>${globalThis.CollieI18n?.t("set.autoArchiveHours") ?? "自动归档时长"}<select name="auto_archive_hours" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.autoArchiveHours") ?? "自动归档时长")}" ${s.auto_archive ? "" : "disabled"}>${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours === 168 ? (globalThis.CollieI18n?.t("set.days7") ?? "7 天") : (globalThis.CollieI18n?.t("set.hoursN", { n: hours }) ?? (hours + " 小时"))}</option>`).join("")}</select></label>
         </div>
         <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.autoArchive") ?? "自动归档已停止的会话"}</label>
+        <label class="auto-pick-setting">${globalThis.CollieI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选"}
+          <select name="auto_pick_seconds" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选")}">${typeof shared.autoPickSettingsOptions === "function" ? shared.autoPickSettingsOptions(s.auto_pick_seconds) : ""}</select>
+          <small>${globalThis.CollieI18n?.t("set.autoPickSecondsHint") ?? "只用于 Collie 明确标为可代选、可撤回的推荐项；手动回答或开始自己写会取消。修改时长只影响新卡片，关闭会取消所有待代选。"}</small>
+        </label>
         <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}><span>${setT("set.bypass", "跳过权限确认：Collie 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Collie、新派的 agent 生效）")}</span></label>
         <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过 CLI 升级弹窗并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
         <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>

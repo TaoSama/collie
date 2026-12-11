@@ -139,6 +139,12 @@ collieApp.register(function* (shared) {
     const replyOpts = (e, idx, scope = "main") => {
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
       if (opts.length) {
+        const autoPick = typeof shared.autoPickModel === "function"
+          ? (0, shared.autoPickModel)(e, pendById.get(e.id), Date.now())
+          : null;
+        if (autoPick?.state === "fired" && typeof shared.renderAutoPickSettled === "function") {
+          return (0, shared.renderAutoPickSettled)({ e, model: autoPick, opts, scope, trayOpen: settledState?.trayOpen, fmtTime });
+        }
         if (!entryPending(idx, e.id, opts)) {
           const ans = findSettledReply(idx, e.id, opts);
           if (ans) return renderSettledOpt(e, opts, ans, scope);
@@ -156,8 +162,12 @@ collieApp.register(function* (shared) {
         const delegateBtn = requireChoice || !canDelegate(opts) ? ""
           : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1">${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
         const dismissBtn = requireChoice ? "" : dismissButtonHTML(e.id);
-        return `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
+        const optsHTML = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
           `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${dismissBtn}</div>`;
+        const autoPickLine = autoPick && (autoPick.state === "scheduled" || autoPick.state === "waiting") && typeof shared.autoPickCountdownHTML === "function"
+          ? (0, shared.autoPickCountdownHTML)(autoPick)
+          : "";
+        return optsHTML + autoPickLine;
       }
       if (e.check && e.id) {
         if (entryPending(idx, e.id, opts)) {
