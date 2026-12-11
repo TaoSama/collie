@@ -1,6 +1,5 @@
-/* Sidebar project search, pin/archive actions, derived branch fold and the
-   archived-projects section. Tokens only; touch sizes live in real pointer
-   and width media queries at the bottom. */
+/* Sidebar project search, pin/archive actions and derived branch fold. Tokens
+   only; touch sizes live in real pointer and width media queries at the bottom. */
 
 .side-search-row { display: flex; align-items: center; gap: 6px; }
 .side-search-row .side-search-field { flex: 1; min-width: 0; }
@@ -171,74 +170,11 @@
 .derived-group[open] > summary .dg-chev { transform: rotate(90deg); }
 .derived-group > .list { margin-top: 2px; }
 
-/* Archived projects collect at the bottom, separate from live groups. */
-.group.proj.proj-archived {
-  position: relative;
-  margin-top: 16px;
-  padding-top: 10px;
-  /* Reserve toast clearance as real trailing scroll space: this section is the
-     last child and otherwise can't scroll above the fixed bottom snackbar. */
-  padding-bottom: 96px;
-  border-top: var(--bw) solid var(--line);
-}
-.proj-archived-clear {
-  position: absolute;
-  top: 6px;
-  right: 10px;
-  height: 24px;
-  padding: 2px 8px;
-  border: 0;
-  border-radius: calc(6px * var(--round));
-  background: transparent;
-  color: var(--danger);
-  font-size: var(--fs-tiny);
-  font-weight: var(--fw-medium);
-  cursor: pointer;
-}
-.proj-archived-clear:hover { background: color-mix(in srgb, var(--danger) 9%, transparent); }
-.arch-proj-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: calc(8px * var(--round));
-  font-size: var(--fs-small);
-  color: var(--t-meta);
-}
-.arch-proj-row:hover { background: var(--bg-3); color: var(--fg); }
-.arch-proj-row > svg { flex: none; width: 14px; height: 14px; color: var(--t-icon); }
-.arch-proj-row .arch-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.arch-proj-row .muted { color: var(--t-meta); }
-.arch-restore {
-  flex: none;
-  height: 24px;
-  padding: 0 8px;
-  border: var(--bw) solid var(--line-2);
-  border-radius: calc(6px * var(--round));
-  background: var(--bg);
-  color: var(--t-secondary);
-  font-size: var(--fs-tiny);
-  cursor: pointer;
-}
-.arch-restore:hover { color: var(--fg); border-color: var(--fg-4); }
-
 /* Touch pointers have no hover: project actions stay reachable on every width,
    including wide touch layouts that miss the narrow-width media query. */
 @media (pointer: coarse) {
   .proj-acts { opacity: 1; pointer-events: auto; }
   .proj-act-btn { width: 44px; height: 44px; }
-  /* The absolutely-positioned Clear grows to 44px; reserve that height in the
-     summary so the expanded list (and its Restore buttons) start below it. */
-  .proj-archived > summary { min-height: 44px; }
-  .proj-archived-clear { min-height: 44px; }
-  .arch-restore { min-height: 44px; }
-  .arch-proj-row { min-height: 44px; }
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
