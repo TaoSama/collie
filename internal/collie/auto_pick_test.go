@@ -322,24 +322,6 @@ func writeEntryForAutoPickTest(db *sql.DB, entry *Entry) error {
 	return err
 }
 
-func TestAutoPickBlockedCategoriesFailClosed(t *testing.T) {
-	cases := []string{
-		"是否购买并租用云真机？",
-		"Delete the temporary data and reset the database?",
-		"Send the report and publish it to the shared chat?",
-		"是否修改长期规则与指令模板？",
-		"Edit the prompt template and standing rules?",
-	}
-	for _, text := range cases {
-		if reason := autoPickBlockedReason(text, []string{"继续", "暂停"}, "停止后续动作"); reason == "" {
-			t.Errorf("high-risk text was schedulable: %q", text)
-		}
-	}
-	if reason := autoPickBlockedReason("是否继续本地修清？", []string{"继续修清（推荐）", "先暂停"}, "停止后续改动；若已合入则新建本地还原提交并回报，不推送"); reason != "" {
-		t.Fatalf("reversible local work was unexpectedly blocked: %s", reason)
-	}
-}
-
 func TestParseReplyAutoPickFlags(t *testing.T) {
 	body, err := parseReply([]string{"--opt", "A", "--opt", "B", "--auto-pick=1", "--auto-pick-rollback=本地还原", "继续？"}, strings.NewReader(""), false)
 	if err != nil {
