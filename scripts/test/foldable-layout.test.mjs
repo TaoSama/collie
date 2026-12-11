@@ -420,13 +420,12 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const app = document.querySelector("#app");
       const side = box(".side"), search = box(".side-search-field"), batch = box("#side-batch-read");
-      const nav = box("#nav-collie"), searchIcon = box(".side-search-field > svg"), navIcon = box("#nav-collie .nav-ico");
+      const nav = box("#nav-collie"), navIcon = box("#nav-collie .nav-ico");
       return {
         width: innerWidth, height: innerHeight, sideWidth: side.width, appScrollWidth: app.scrollWidth,
         searchRight: search.right, batchRight: batch.right, searchHeight: search.height,
         radius: parseFloat(getComputedStyle(document.querySelector(".side-search-field")).borderTopLeftRadius),
-        outerLeftDelta: search.x - nav.x, outerRightDelta: batch.right - nav.right,
-        iconLeftDelta: searchIcon.x - navIcon.x,
+        fieldIconLeftDelta: search.x - navIcon.x, outerRightDelta: batch.right - nav.right,
         batchCenterDelta: batch.y + batch.height / 2 - search.y - search.height / 2,
       };
     });
@@ -435,13 +434,13 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
     if (sample.appScrollWidth > width + 1) issues.push("app-content-clipped");
     if (sample.searchRight > width + 1 || sample.batchRight > width + 1) issues.push("search-row-outside-viewport");
     if (sample.radius + 1 < sample.searchHeight / 2) issues.push("search-not-capsule");
-    for (const key of ["outerLeftDelta", "outerRightDelta", "iconLeftDelta", "batchCenterDelta"]) {
+    for (const key of ["fieldIconLeftDelta", "outerRightDelta", "batchCenterDelta"]) {
       if (Math.abs(sample[key]) > alignmentTolerancePx) issues.push(key + "-misaligned");
     }
     samples.push({ label, ...sample, issues });
     await saveScreenshot(page, "search-fold-" + label);
   };
-  for (const width of [344, 360, 384, 412]) {
+  for (const width of [344, 360, 384, 412, 640]) {
     await page.setViewportSize({ width, height: 800 });
     await check(String(width), width, 800);
   }

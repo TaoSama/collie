@@ -1,7 +1,7 @@
 /* Sidebar project search, pin/archive actions and derived branch fold. Tokens
    only; touch sizes live in real pointer and width media queries at the bottom. */
 
-.side-search-row { display: flex; align-items: center; gap: 6px; }
+.side-search-row { display: flex; align-items: center; gap: 6px; padding-inline-start: var(--row-px); }
 .side-search-row .side-search-field { flex: 1; min-width: 0; }
 .side-batch-read { position: relative; flex: none; }
 .side-batch-read .unread-dot {
@@ -22,7 +22,7 @@
   align-items: center;
   gap: 6px;
   height: var(--input-h);
-  /* Subtract the field border to align its icon with navigation rows. */
+  /* Keep the icon --row-px from the field's outer edge despite the border. */
   padding: 0 calc(var(--row-px) - var(--bw));
   border: var(--bw) solid var(--line-2);
   border-radius: var(--btn-radius);

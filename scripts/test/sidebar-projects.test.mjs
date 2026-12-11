@@ -258,6 +258,13 @@ test("P1-4: a folded project is forced open during a search when it still has ma
   assert.match(searched, /\bopen\b/);
 });
 
+test("sidebar search outer field starts at the navigation icon column", () => {
+  const css = readFileSync(new URL("../../web/app-sidebar-projects.css", import.meta.url), "utf8");
+  const rule = css.match(/\.side-search-row\s*\{([^}]*)\}/);
+  assert.ok(rule, ".side-search-row rule must exist");
+  assert.match(rule[1], /padding-inline-start:\s*var\(--row-px\)/);
+});
+
 test("sidebar search input keeps no border, outline or focus shadow so only the field shows one bubble", () => {
   const css = readFileSync(new URL("../../web/app-sidebar-projects.css", import.meta.url), "utf8");
   const rule = css.match(/\.side-search-field input\s*\{([^}]*)\}/);
