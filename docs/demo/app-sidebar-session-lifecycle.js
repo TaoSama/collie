@@ -499,13 +499,26 @@ collieApp.register(function* (shared) {
       (0, shared.scheduleDraftPrune)();
     }
     const kindOf = (r) => r.bucket === "term" ? "term" : r.kind;
+    const nOn = {};
+    for (const r of all) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
     const ms = shared.state.machines || [];
+    // A hub computer is the hub's own machine: this hub's local one, or a
+    // remote hub whose tagged id is only its "!<key>" suffix (bare id empty).
+    const isHubMachine = (m) => m.local === true || (!!m.hub && String(m.id).split("!")[0] === "");
+    const hubIds = new Set(ms.filter(isHubMachine).map((m) => m.id));
     const online = (id) => { const m = ms.find((x) => x.id === id); return m ? (m.local ? shared.state.ok : m.online) : undefined; };
     let on = sideView.startsWith("m:") ? sideView.slice(2) : null;
-    // Every machine the hub knows is a filter, including the hub itself and
-    // machines without a session right now; rows still surface any machine
-    // missing from the list.
-    const ids = [...new Set([...ms.map((m) => m.id), ...all.map((r) => r.machine)])];
+    // A chip needs a session of its own (or an active saved filter). Hub
+    // computers keep the fixed "hub" name and sink to the end of the row;
+    // rows still surface any machine missing from the hub's own list.
+    const seenIds = new Set();
+    const chipIds = [];
+    for (const id of [...ms.map((m) => m.id), ...all.map((r) => r.machine)]) {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      if (nOn[id] || id === on) chipIds.push(id);
+    }
+    const ids = [...chipIds.filter((id) => !hubIds.has(id)), ...chipIds.filter((id) => hubIds.has(id))];
     // A computer that is gone (not even offline) leaves the view on all.
     if (on !== null && !ids.includes(on)) { on = null; sideView = "all"; }
     const inView = (r) => on === null || r.machine === on;
@@ -552,7 +565,7 @@ collieApp.register(function* (shared) {
     visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedRows];
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
-    const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, (0, shared.machineName)(id), online(id)]) : [])];
+    const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, hubIds.has(id) ? "hub" : (0, shared.machineName)(id), online(id)]) : [])];
     const viewHTML = viewList.map(([v, label, up]) =>
       `<button type="button" data-view="${(0, shared.esc)(v)}" class="${v === sideView ? "on" : ""}">${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
     const kinds = shared.SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
