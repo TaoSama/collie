@@ -297,6 +297,16 @@ test("small-model panel supports 3 explicit protocols, proxy option, and never e
   assert.doesNotMatch(html, /sparkles|0600|GET \/v1\/models/, "must follow DESIGN_SYSTEM restraint (no sparkles/ops jargon)");
 });
 
+test("rule provider options fall back to id for saved generic labels", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  for (const storedName of ["自定义提供方", "Custom provider"]) {
+    const providers = [{ ...providers1[0], name: storedName }];
+    const draft = collieMsgTriggers.ruleToDraft(rule1, providers);
+    const html = collieMsgTriggers.renderRuleSheet(sheetState({ draft, providers }));
+    assert.ok(html.includes(">sm_1（OpenAI Chat Completions）</option>"), storedName);
+  }
+});
+
 test("small-model /v1/models multi-select dropdown checks multiple models on save and surfaces fetch errors", async () => {
   const { collieSmallModel } = loadEnv("zh");
   const savedBodies = [];

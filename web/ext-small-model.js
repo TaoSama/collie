@@ -12,6 +12,19 @@
     { value: "anthropic_messages", labelKey: "sm.protoAnthropicMessages", labelZh: "Anthropic Messages (/messages)", shortKey: "sm.protoShortAnthropicMessages", shortZh: "Anthropic Messages" },
   ];
 
+  // Older drafts persisted these labels as real names. Keep recognizing both
+  // historical translations when reading them, without migrating stored data.
+  const LEGACY_PROVIDER_NAME_VALUES = new Set(["自定义提供方", "Custom provider"]);
+
+  function providerNameValue(value) {
+    const name = String(value ?? "");
+    return LEGACY_PROVIDER_NAME_VALUES.has(name.trim()) ? "" : name;
+  }
+
+  function providerDisplayName(provider) {
+    return providerNameValue(provider?.name) || provider?.id || "";
+  }
+
   function protoShort(proto) {
     const p = PROTOCOLS.find((x) => x.value === proto) || PROTOCOLS[0];
     return tx(p.shortKey, null, p.shortZh);
@@ -58,7 +71,7 @@
     if (base) {
       return {
         id: base.id || "",
-        name: base.name || "",
+        name: providerNameValue(base.name),
         protocol: base.protocol || "openai_chat",
         base_url: base.base_url || "",
         proxy_url: base.proxy_url || "",
@@ -72,7 +85,7 @@
     }
     return {
       id: "",
-      name: tx("sm.newProviderDefault", null, "自定义提供方"),
+      name: "",
       protocol: "openai_chat",
       base_url: "",
       proxy_url: "",
@@ -113,11 +126,11 @@
         ? `<span class="pill ok">${esc(tx("sm.statusReady", null, "可用"))}</span>`
         : `<span class="pill off">${esc(tx("sm.statusNoKey", null, "未设密钥"))}</span>`;
       return `<button type="button" class="mt-split-item${sel ? " sel" : ""}" data-sm-pick="${esc(p.id)}">
-        <span class="mt-si-top"><span class="mt-si-title">${esc(p.name || p.id)}</span>${pill}</span>
+        <span class="mt-si-top"><span class="mt-si-title">${esc(providerDisplayName(p))}</span>${pill}</span>
         <span class="mt-si-sub"><span>${esc(protoShort(p.protocol))}</span> · <span class="mt-num">${esc(tx("sm.refCount", { n: refs }, `${refs} 条规则引用`))}</span></span>
       </button>`;
     }).join("") + (draft?.isNew ? `<button type="button" class="mt-split-item sel" data-sm-pick="__new">
-        <span class="mt-si-top"><span class="mt-si-title">${esc(draft.name || tx("sm.newProviderDefault", null, "自定义提供方"))}</span><span class="pill info">${esc(tx("mt.badgeNew", null, "新建"))}</span></span>
+        <span class="mt-si-top"><span class="mt-si-title">${esc(draft.name || tx("sm.customProviderLabel", null, "自定义提供方"))}</span><span class="pill info">${esc(tx("mt.badgeNew", null, "新建"))}</span></span>
         <span class="mt-si-sub"><span>${esc(protoShort(draft.protocol))}</span></span>
       </button>` : "");
 
@@ -181,13 +194,13 @@
         <div class="mt-split-list">${listHTML}</div>
         <div class="mt-split-editor">
           <div class="mt-ed-head">
-            <div class="mt-ed-title">${esc(d.name || tx("sm.newProviderDefault", null, "自定义提供方"))}</div>
+            <div class="mt-ed-title">${esc(d.name || tx("sm.customProviderLabel", null, "自定义提供方"))}</div>
             <span class="mt-tag">${esc(protoShort(d.protocol))}</span>
           </div>
           <div class="mt-grid-2">
             <label class="mt-field">
               <span>${esc(tx("sm.nameLabel", null, "提供方名称"))}</span>
-              <input data-sm-field="name" value="${esc(d.name)}" placeholder="${esc(tx("sm.namePh", null, "例如：轻量模型网关"))}">
+              <input data-sm-field="name" value="${esc(d.name)}" placeholder="${esc(tx("sm.customProviderLabel", null, "自定义提供方"))}">
             </label>
             <label class="mt-field">
               <span>${esc(tx("sm.protoLabel", null, "协议类型"))}</span>
@@ -625,5 +638,5 @@
     return { bind, refresh, draw, syncDraft: syncDraftFromDOM, state };
   }
 
-  window.collieSmallModel = { PROTOCOLS, protoShort, makeDraftProvider, renderPanel, createController, machineOptionsHTML, resolveMachineOnLoad };
+  window.collieSmallModel = { PROTOCOLS, protoShort, makeDraftProvider, providerDisplayName, renderPanel, createController, machineOptionsHTML, resolveMachineOnLoad };
 })();
