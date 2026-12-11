@@ -196,7 +196,7 @@ func TestExtWatchScopeIsolationAndIdempotency(t *testing.T) {
 	})
 	_, _, _ = h.fileIncoming(larkM, incomingMsg{
 		Chat: "oc_selected", ChatName: "Selected Group", ChatKind: "group",
-		ID: "m3", Sender: "self", SenderName: "Me", Mine: true, Text: "my own msg", AtMe: true, At: time.Now(), Live: true,
+		ID: "m3", Sender: "self", SenderName: "Me", Mine: true, Text: "my own msg", At: time.Now(), Live: true,
 	})
 	msg := incomingMsg{
 		Chat: "oc_selected", ChatName: "Selected Group", ChatKind: "group",

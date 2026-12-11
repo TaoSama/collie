@@ -249,7 +249,8 @@
   function configFields(v, entry) {
     const m = locManifest(v.manifest);
     const props = m.configuration?.properties || {};
-    return Object.entries(props).map(([k, p]) => {
+    // x-ui-hidden properties are owned by a dedicated settings page, not this generic form.
+    return Object.entries(props).filter(([, p]) => !p["x-ui-hidden"]).map(([k, p]) => {
       const val = v.setting.config?.[k] ?? p.default;
       if (k === "signup_avatar" && m.contributes?.connector?.capabilities?.includes("signup_avatar")) {
         return signupAvatarField(val, entry);
@@ -287,7 +288,7 @@
     </details></div>`;
   }
   function configGrid(v, entry) {
-    const props = Object.entries(v.manifest.configuration?.properties || {});
+    const props = Object.entries(v.manifest.configuration?.properties || {}).filter(([, p]) => !p["x-ui-hidden"]);
     const fields = configFields(v, entry), hides = props.map(([, p]) => p.type === "boolean" && !!p["x-hide"]);
     const pick = (f) => fields.filter((_, i) => f(props[i][1], hides[i])).join("");
     const choices = pick((p) => p.type !== "boolean") + wechatAvatarField(v), switches = pick((p, h) => p.type === "boolean" && !h), hidden = pick((_, h) => h);
@@ -474,14 +475,18 @@
     const h = esc(tx("ext.replyNav", null, "唤起与回复"));
     if (!r && state.extErr) return pageHead(h) + `<div class="card">${errBox(tx("ext.replyLoadFail", { err: state.extErr }, "读取设置失败：" + state.extErr), "ext")}</div>`;
     if (!r && state.extLoading) return pageHead(h) + `<div class="card" aria-busy="true"><div class="rows">${skelRow()}</div>${loadStatus(tx("ext.replyLoading", null, "正在读取设置…"))}</div>`;
-    const hasLarkx = (r?.extensions || []).some((v) => v?.manifest?.id === "larkx");
-    const emoji = hasLarkx && globalThis.collieFeishuEmoji ? globalThis.collieFeishuEmoji.field({
+    const larkx = (r?.extensions || []).find((v) => v?.manifest?.id === "larkx");
+    const emoji = larkx && globalThis.collieFeishuEmoji ? globalThis.collieFeishuEmoji.field({
       value: r?.working_reaction || r?.default_working_reaction,
       esc, chevron: ico("chevron-down"),
       label: tx("ext.workingReactionLabel", null, "回应表情"),
       hint: tx("ext.workingReactionHint", null, "Collie 开始处理时加到飞书消息上；默认 OnIt（在做了）"),
       gridLabel: tx("ext.workingReactionGrid", null, "飞书回应表情"),
     }) : "";
+    // The manifest default is on; a stored explicit false is the only off state.
+    const selfMentionOn = larkx ? larkx.setting?.config?.self_mention !== false : true;
+    const selfMentionRow = larkx ? `
+          <label class="check span2"><input type="checkbox" class="switch" role="switch" name="self_mention" ${selfMentionOn ? "checked" : ""}><span>${esc(tx("ext.selfMentionLabel", null, "@自己唤起"))}<small>${esc(tx("ext.selfMentionHint", null, "你在消息里 @ 自己，也算唤起 agent。"))}</small></span></label>` : "";
     return `${pageHead(h)}
       <div class="card reply-settings-card"><form class="form" id="ext-settings-form">
         <div class="set-grid">
@@ -489,6 +494,7 @@
           <label>${esc(tx("ext.otherTriggerLabel", null, "他人唤起词"))}<input name="other_trigger" value="${esc(r?.other_trigger || "")}" placeholder="${esc(r?.default_other_trigger || "/aiq")}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${esc(tx("ext.otherTriggerHint", { def: r?.default_other_trigger || "/aiq" }, `留空用 ${r?.default_other_trigger || "/aiq"}。不能含空白，最长 16 字；不能与触发词相同，或以触发词加冒号开头`))}</small></label>
           <label class="check span2"><input type="checkbox" class="switch" role="switch" name="other_trigger_enabled" ${r?.other_trigger_enabled ? "checked" : ""}><span>${esc(tx("ext.otherTriggerEnabled", null, "他人定向唤起"))}<small>${esc(tx("ext.otherTriggerEnabledHint", null, "开启后，他人的裸触发词不再唤起你：使用他人唤起词（群聊/文档 @我 + /aiq 或 /aiq + @我、私聊 /aiq）无需先开单会话权限，仍按非本人受限规则执行；普通 /ai（群聊/文档需真 @你）仍需先开会话处理与任何人；自己的触发方式不变"))}</small></span></label>
           ${emoji}
+          ${selfMentionRow}
           <label class="span2">${esc(tx("ext.footerLabel", null, "回复尾标"))}<input name="footer" value="${esc(r?.footer || "")}" placeholder="${esc(r?.default_footer)}" autocorrect="off" autocapitalize="off" spellcheck="false">
             <small>${esc(tx("ext.footerHint", null, "留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Collie 自己发的消息"))}</small></label>
         </div>

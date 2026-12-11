@@ -88,20 +88,29 @@ class Mentions(unittest.TestCase):
         self.assertEqual(richtext.at_users(U.L, at_rich("u_me", "我", " 总结一下")), {"u_me"})
         m = f.normalize(self.msg("1", "u_me", at_rich("u_me", "我", " 总结一下")))
         self.assertEqual((m.get("mention"), m["text"]), (True, "总结一下"), "the @ taken out")
+        self.assertTrue(m.get("at_me"), "self @-mention also counts as @me so @me-only rules match")
         m = f.normalize(self.msg("2", "u_a", at_rich("u_me", "我", " 看看")))
         self.assertFalse(m.get("mention"), "someone else @-ing you is no request")
+        self.assertTrue(m.get("at_me"), "someone else @-ing you stays at_me")
         self.assertEqual(m["text"], "@我 看看")
         m = f.normalize(self.msg("3", "u_me", at_rich("u_b", "乙", " 你看")))
         self.assertFalse(m.get("mention"), "@-ing someone else")
+        self.assertNotIn("at_me", m)
         f.self_mention = False
-        self.assertFalse(f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x"))).get("mention"))
+        off = f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x")))
+        self.assertFalse(off.get("mention"))
+        self.assertNotIn("at_me", off, "switch off: self @-mention is neither a request nor @me")
 
     def test_at_me(self):
         f = self.feishu()
         self.assertTrue(f.normalize(self.msg("1", "u_a", at_rich("u_me", "我", " 看看")))["at_me"])
         self.assertTrue(f.normalize(self.msg("2", "u_a", at_rich("all", "所有人", " 开会")))["at_me"], "@所有人 too")
         self.assertNotIn("at_me", f.normalize(self.msg("3", "u_a", at_rich("u_b", "乙", " 你看"))))
-        self.assertNotIn("at_me", f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x"))), "your own @ is a request, not news")
+        self.assertTrue(f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x")))["at_me"],
+                        "your own @ is a request and counts as @me while the switch is on")
+        f.self_mention = False
+        self.assertNotIn("at_me", f.normalize(self.msg("5", "u_me", at_rich("u_me", "我", " x"))),
+                         "switch off: your own @ is not @me")
 
     def test_group_addressing_metadata(self):
         f = self.feishu()

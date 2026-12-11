@@ -53,14 +53,16 @@
     function syncDraftFromDOM() {
       const root = sheetEl || hostEl;
       if (!root || !state.draft) return;
-      const nameEl = root.querySelector('[data-mt-field="name"]');
-      const filterEl = root.querySelector('[data-mt-field="filter_prompt"]');
-      const llmEl = root.querySelector('[data-mt-field="llm_prompt"]');
-      const fixedEl = root.querySelector('[data-mt-field="fixed_reply"]');
-      const incBotEl = root.querySelector('[data-mt-opt="include_bot"]');
-      const incMutedEl = root.querySelector('[data-mt-opt="include_muted"]');
+      const nameEl = sheetEl?.querySelector('[data-mt-field="name"]');
+      const filterEl = sheetEl?.querySelector('[data-mt-field="filter_prompt"]');
+      const patternEl = sheetEl?.querySelector('[data-mt-field="filter_pattern"]');
+      const llmEl = sheetEl?.querySelector('[data-mt-field="llm_prompt"]');
+      const fixedEl = sheetEl?.querySelector('[data-mt-field="fixed_reply"]');
+      const incBotEl = sheetEl?.querySelector('[data-mt-opt="include_bot"]');
+      const incMutedEl = sheetEl?.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (filterEl) state.draft.filter_prompt = filterEl.value;
+      if (patternEl) state.draft.filter_pattern = patternEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
       if (fixedEl) state.draft.fixed_reply = fixedEl.value;
       if (incBotEl) state.draft.include_bot = !!incBotEl.checked;
@@ -447,6 +449,17 @@
             state.draftDirty = true;
             clearNotice();
             draw(["sheet"]);
+            return;
+          }
+          if (btn.dataset.mtFilterMode && state.draft) {
+            syncDraftFromDOM();
+            const next = btn.dataset.mtFilterMode === "regex" ? "regex" : "llm";
+            if (state.draft.filter_mode !== next) {
+              state.draft.filter_mode = next;
+              state.draftDirty = true;
+              clearNotice();
+              draw(["sheet"]);
+            }
             return;
           }
           if (btn.dataset.mtExecMode && state.draft) {

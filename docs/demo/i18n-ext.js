@@ -169,6 +169,8 @@
     "ext.workingReactionLabel": ["回应表情", "Working reaction"],
     "ext.workingReactionHint": ["Collie 开始处理时加到飞书消息上；默认 OnIt（在做了）", "Added to the Feishu message when Collie starts working; defaults to OnIt"],
     "ext.workingReactionGrid": ["飞书回应表情", "Feishu reaction emoji"],
+    "ext.selfMentionLabel": ["@自己唤起", "Trigger on @self"],
+    "ext.selfMentionHint": ["你在消息里 @ 自己，也算唤起 agent。", "Mentioning yourself in a message also triggers the agent."],
     "ext.footerLabel": ["回复尾标", "Reply footer"],
     "ext.footerHint": ["留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Collie 自己发的消息", "Leave blank for default. Tokens: {agent} {model} {effort} {elapsed} {machine} {worker} {ctx} {time} {by}. Also used to identify Collie's own replies."],
     "ext.marketUpdatePill": ["可更新 · 已装 {ver}", "Update · v{ver} installed"],

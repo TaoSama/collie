@@ -49,6 +49,8 @@
         include_muted: false,
         provider_id: first ? first.id : "",
         model: first ? (first.default_model || first.models?.[0] || "") : "",
+        filter_mode: "llm",
+        filter_pattern: "",
         filter_prompt: "",
         exec_mode: "llm",
         llm_prompt: "",
@@ -62,6 +64,7 @@
       ? f.scopes
       : (f.scope === "dm" ? ["dm"] : f.scope === "group" ? ["group"] : []);
     const sem = rule.semantic || {};
+    const filterMode = sem.filter_mode === "regex" ? "regex" : "llm";
     return {
       id: rule.id || "",
       isNew: false,
@@ -75,9 +78,11 @@
       chats: [...(f.chats || [])],
       include_bot: !!f.include_bot,
       include_muted: !!f.include_muted,
-      provider_id: sem.provider_id || "",
-      model: sem.model || "",
-      filter_prompt: sem.filter_prompt || "",
+      provider_id: filterMode === "regex" ? "" : (sem.provider_id || ""),
+      model: filterMode === "regex" ? "" : (sem.model || ""),
+      filter_mode: filterMode,
+      filter_pattern: sem.filter_pattern || "",
+      filter_prompt: filterMode === "regex" ? "" : (sem.filter_prompt || ""),
       exec_mode: sem.exec_mode === "fixed" ? "fixed" : "llm",
       llm_prompt: sem.llm_prompt || "",
       fixed_reply: sem.fixed_reply || "",
@@ -90,6 +95,22 @@
     const scopes = [];
     if (draft.scopes?.dm) scopes.push("dm");
     if (draft.scopes?.group) scopes.push("group");
+    const isRegex = draft.filter_mode === "regex";
+    const semantic = {
+      exec_mode: draft.exec_mode === "fixed" ? "fixed" : "llm",
+      llm_prompt: String(draft.llm_prompt || "").trim(),
+      fixed_reply: String(draft.fixed_reply || "").trim(),
+      reply_mode: draft.reply_mode === "auto" ? "auto" : "approval",
+      include_ai_footer: draft.include_ai_footer !== false,
+    };
+    if (isRegex) {
+      semantic.filter_mode = "regex";
+      semantic.filter_pattern = String(draft.filter_pattern || "").trim();
+    } else {
+      semantic.provider_id = String(draft.provider_id || "").trim();
+      semantic.model = String(draft.model || "").trim();
+      semantic.filter_prompt = String(draft.filter_prompt || "").trim();
+    }
     return {
       kind: "rule",
       name: String(draft.name || "").trim(),
@@ -103,16 +124,7 @@
         ...(draft.include_bot ? { include_bot: true } : {}),
         ...(draft.include_muted ? { include_muted: true } : {}),
       },
-      semantic: {
-        provider_id: String(draft.provider_id || "").trim(),
-        model: String(draft.model || "").trim(),
-        filter_prompt: String(draft.filter_prompt || "").trim(),
-        exec_mode: draft.exec_mode === "fixed" ? "fixed" : "llm",
-        llm_prompt: String(draft.llm_prompt || "").trim(),
-        fixed_reply: String(draft.fixed_reply || "").trim(),
-        reply_mode: draft.reply_mode === "auto" ? "auto" : "approval",
-        include_ai_footer: draft.include_ai_footer !== false,
-      },
+      semantic,
     };
   }
 
@@ -123,10 +135,17 @@
     if (scopes.includes("group") && !(payload.filter?.chats || []).length) {
       return tx("mt.errGroupsRequired", null, "选择「指定群聊」时请至少勾选一个群聊");
     }
-    if (!payload.semantic?.filter_prompt) return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
+    if (payload.semantic?.filter_mode === "regex") {
+      const pat = String(payload.semantic?.filter_pattern || "").trim();
+      if (!pat) return tx("mt.errRegexRequired", null, "请填写正则表达式");
+      try { new RegExp(pat); } catch { return tx("mt.errRegexInvalid", null, "正则表达式语法无效"); }
+    } else if (!payload.semantic?.filter_prompt) {
+      return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
+    }
     if (payload.semantic?.exec_mode === "fixed" && !payload.semantic?.fixed_reply) {
       return tx("mt.errFixedReplyRequired", null, "请填写固定回复内容");
     }
+    if (payload.semantic?.filter_mode === "regex") return "";
     if (Array.isArray(providers) && payload.semantic?.provider_id) {
       const prov = providers.find((p) => p.id === payload.semantic.provider_id);
       if (prov) {
@@ -196,7 +215,17 @@
     return `<span class="pill attn">${esc(tx(key, null, fallback))}</span>`;
   }
 
+  function isRegexRule(ruleLike) {
+    const sem = ruleLike?.semantic || ruleLike || {};
+    return sem.filter_mode === "regex" || (ruleLike?.filter_mode === "regex");
+  }
+
   function renderStatusPill(ruleLike, providers, smEnabled, readinessReason) {
+    if (isRegexRule(ruleLike)) {
+      return ruleLike.enabled === false
+        ? `<span class="pill off">${esc(tx("mt.pillPaused", null, "暂停"))}</span>`
+        : "";
+    }
     if (readinessReason) return readinessPill(readinessReason);
     const ms = ruleModelState(ruleLike, providers);
     if (ms.unbound) return `<span class="pill bad">${esc(tx("mt.pillUnbound", null, "未绑定"))}</span>`;
@@ -211,6 +240,7 @@
 
   function metaTagsHTML(ruleLike) {
     const sem = ruleLike.semantic || ruleLike;
+    const regexTag = isRegexRule(ruleLike) ? `<span class="mt-tag">${esc(tx("mt.filterRegexTag", null, "正则匹配"))}</span>` : "";
     const modeTag = `<span class="mt-tag">${esc(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"))}</span>`;
     const fixedTag = sem.exec_mode === "fixed"
       ? `<span class="mt-tag">${esc(tx("mt.execModeFixed", null, "固定回复"))}</span>`
@@ -218,12 +248,14 @@
     const footerTag = sem.include_ai_footer === false
       ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
       : "";
-    return `${modeTag}${fixedTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
+    return `${regexTag}${modeTag}${fixedTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
   }
 
   function metaTagsText(ruleLike) {
     const sem = ruleLike.semantic || ruleLike;
-    const parts = [sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批")];
+    const parts = [];
+    if (isRegexRule(ruleLike)) parts.push(tx("mt.filterRegexTag", null, "正则匹配"));
+    parts.push(sem.reply_mode === "auto" ? tx("mt.modeAutoShort", null, "自动回复") : tx("mt.modeApprovalShort", null, "人工审批"));
     if (sem.exec_mode === "fixed") parts.push(tx("mt.execModeFixed", null, "固定回复"));
     if (sem.include_ai_footer === false) parts.push(tx("mt.noFooterTag", null, "无 AI 尾标"));
     const scope = draftScopeText(ruleLike);
@@ -235,15 +267,17 @@
     const rules = state.rules || [];
     const providers = state.providers || [];
     const banners = [];
-    if (!state.smEnabled) {
+    const llmRules = rules.filter((r) => !isRegexRule(r));
+    if (!state.smEnabled && llmRules.length) {
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。"))}</div>`);
     }
     const nameOf = (r) => r.name || tx("mt.unnamedRule", null, "未命名规则");
-    const unbound = rules.filter((r) => ruleModelState(r, providers).unbound);
+    const unbound = llmRules.filter((r) => ruleModelState(r, providers).unbound);
     if (unbound.length) {
       banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Collie 不会静默切换其他网关，请进入编辑重新绑定。`))}</div>`);
     }
     const modelIssue = rules.filter((r) => {
+      if (isRegexRule(r)) return false;
       const ms = ruleModelState(r, providers);
       return !ms.unbound && (ms.noCheckedModels || ms.modelNotChecked);
     });
@@ -401,7 +435,7 @@
     const modelSelectDisabled = !prov || !checkedModels.length;
 
     return `<div class="mt-sheet-config">
-      ${warnText ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
+      ${warnText && d.filter_mode !== "regex" ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
 
       <div class="mt-step" data-mt-step="scope">
         <div class="mt-step-title">
@@ -436,18 +470,29 @@
 
       <div class="mt-step" data-mt-step="filter">
         <div class="mt-step-title">
-          <span>${esc(tx("mt.step2Title", null, "小模型判别提示词"))}</span>
-          <span class="mt-step-hint">${esc(tx("mt.step2Hint", null, "只做轻量过滤，未命中直接跳过，省去大模型调用"))}</span>
+          <span>${esc(d.filter_mode === "regex"
+            ? tx("mt.step2TitleRegex", null, "正则表达式匹配（不调用小模型）")
+            : tx("mt.step2Title", null, "小模型判别提示词"))}</span>
+          <div class="seg" role="tablist" aria-label="${esc(tx("mt.filterModeAria", null, "消息判别方式"))}">
+            <button type="button" role="tab" aria-selected="${d.filter_mode !== "regex"}" class="${d.filter_mode !== "regex" ? "on" : ""}" data-mt-filter-mode="llm">${esc(tx("mt.filterModeLlm", null, "小模型判别"))}</button>
+            <button type="button" role="tab" aria-selected="${d.filter_mode === "regex"}" class="${d.filter_mode === "regex" ? "on" : ""}" data-mt-filter-mode="regex">${esc(tx("mt.filterModeRegex", null, "正则匹配"))}</button>
+          </div>
         </div>
-        <div class="mt-grid-2">
-          <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
-          <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
-        </div>
-        ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
-        <label class="mt-field">
-          <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
-          <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
-        </label>
+        ${d.filter_mode === "regex"
+          ? `<div class="mt-step-hint">${esc(tx("mt.filterRegexHint", null, "0 次模型调用：用 Go/RE2 正则匹配消息正文（自动忽略群聊前置 @提及），命中即触发下方执行。"))}</div>
+             <label class="mt-field">
+               <span>${esc(tx("mt.filterRegexLabel", null, "正则表达式"))}</span>
+               <input data-mt-field="filter_pattern" value="${esc(d.filter_pattern || "")}" placeholder="${esc(tx("mt.filterRegexPh", null, "^/(help|ping)(\\s|$)"))}" autocorrect="off" autocapitalize="off" spellcheck="false">
+             </label>`
+          : `<div class="mt-grid-2">
+               <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
+               <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
+             </div>
+             ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
+             <label class="mt-field">
+               <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
+               <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
+             </label>`}
       </div>
 
       <div class="mt-step" data-mt-step="llm">

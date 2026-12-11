@@ -329,6 +329,9 @@ class Feishu(FeishuConversations, FeishuSending):
                         out["human_sender"] = sender_type == CHATTER_USER
             if mention:
                 out["mention"] = True
+                # A self @-mention is also an @me event, so Collie-side
+                # "only @me" rules match it when the switch is on.
+                out["at_me"] = True
             elif sender != self.me and self._at_me(data):
                 out["at_me"] = True
         elif mtype in (MSG_IMAGE, MSG_FILE):

@@ -1,10 +1,12 @@
 package collie
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +15,9 @@ import (
 const (
 	watchReplyModeApproval = "approval"
 	watchReplyModeAuto     = "auto"
+
+	watchFilterModeLLM   = "llm"
+	watchFilterModeRegex = "regex"
 
 	watchExecModeLLM   = "llm"
 	watchExecModeFixed = "fixed"
@@ -39,11 +44,26 @@ type WatchSemanticConfig struct {
 	ProviderID      string `json:"provider_id"`
 	Model           string `json:"model"`
 	FilterPrompt    string `json:"filter_prompt"`
-	ExecMode        string `json:"exec_mode,omitempty"` // "llm" (default) | "fixed"
+	FilterMode      string `json:"filter_mode,omitempty"`    // "llm" (default) | "regex": regex skips the model entirely
+	FilterPattern   string `json:"filter_pattern,omitempty"` // RE2 pattern when FilterMode is "regex"
+	ExecMode        string `json:"exec_mode,omitempty"`      // "llm" (default) | "fixed"
 	LLMPrompt       string `json:"llm_prompt"`
 	FixedReply      string `json:"fixed_reply,omitempty"`
 	ReplyMode       string `json:"reply_mode"`                  // "approval" | "auto"
 	IncludeAIFooter *bool  `json:"include_ai_footer,omitempty"` // default true
+}
+
+func (c WatchSemanticConfig) filterMode() string {
+	if c.FilterMode == watchFilterModeRegex {
+		return watchFilterModeRegex
+	}
+	return watchFilterModeLLM
+}
+
+// isDirectFilter reports whether the rule bypasses the small-model classifier
+// in favor of a deterministic, zero-token message filter.
+func (c WatchSemanticConfig) isDirectFilter() bool {
+	return c.filterMode() == watchFilterModeRegex
 }
 
 func (c WatchSemanticConfig) includeAIFooter() bool {
@@ -95,6 +115,18 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	if v, ok := m["filter_prompt"].(string); ok {
 		cfg.FilterPrompt = strings.TrimSpace(v)
 	}
+	if v, ok := m["filter_mode"].(string); ok {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == watchFilterModeLLM || v == watchFilterModeRegex {
+			cfg.FilterMode = v
+		}
+	}
+	if cfg.FilterMode == "" {
+		cfg.FilterMode = watchFilterModeLLM
+	}
+	if v, ok := m["filter_pattern"].(string); ok {
+		cfg.FilterPattern = strings.TrimSpace(v)
+	}
 	if v, ok := m["exec_mode"].(string); ok {
 		v = strings.ToLower(strings.TrimSpace(v))
 		if v == watchExecModeFixed || v == watchExecModeLLM {
@@ -141,6 +173,10 @@ func sanitizeWatchSemanticMap(m map[string]any) map[string]any {
 		"reply_mode":        cfg.ReplyMode,
 		"include_ai_footer": cfg.includeAIFooter(),
 	}
+	if cfg.isDirectFilter() {
+		out["filter_mode"] = watchFilterModeRegex
+		out["filter_pattern"] = cfg.FilterPattern
+	}
 	if fb, ok := m["fallback"].(string); ok && strings.TrimSpace(fb) != "" {
 		out["fallback"] = strings.TrimSpace(fb)
 	}
@@ -154,7 +190,7 @@ func isV7SemanticPayload(f WatchFilter, m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	for _, k := range []string{"provider_id", "filter_prompt", "exec_mode", "llm_prompt", "fixed_reply", "reply_mode", "include_ai_footer"} {
+	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_pattern", "exec_mode", "llm_prompt", "fixed_reply", "reply_mode", "include_ai_footer"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
@@ -210,7 +246,14 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	if slices.Contains(f.Scopes, watchScopeGroup) && len(f.Chats) == 0 && strings.TrimSpace(f.Thread) == "" {
 		return errors.New("选择「指定群聊」时请至少勾选一个群聊")
 	}
-	if cfg.FilterPrompt == "" {
+	if cfg.isDirectFilter() {
+		if strings.TrimSpace(cfg.FilterPattern) == "" {
+			return errors.New("正则表达式不能为空")
+		}
+		if _, err := regexp.Compile(cfg.FilterPattern); err != nil {
+			return fmt.Errorf("正则表达式无效：%w", err)
+		}
+	} else if cfg.FilterPrompt == "" {
 		return errors.New("小模型判别提示词不能为空")
 	}
 	if cfg.isFixedReply() && cfg.FixedReply == "" {
@@ -219,7 +262,51 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	return nil
 }
 
+var leadingAtMentionRe = regexp.MustCompile(`^(?:@\S+\s*)+`)
+
+// directFilterReady reports whether a deterministic filter rule carries a
+// compilable pattern, so it can run without any model provider.
+func directFilterReady(cfg WatchSemanticConfig) bool {
+	if !cfg.isDirectFilter() {
+		return false
+	}
+	if strings.TrimSpace(cfg.FilterPattern) == "" {
+		return false
+	}
+	_, err := regexp.Compile(cfg.FilterPattern)
+	return err == nil
+}
+
+// evalDirectWatchFilter is the zero-token IngressSemanticHook used in place of
+// the small-model classifier: the RE2 pattern is tested against the message
+// body (and the same body with leading @-mentions stripped), and a match is an
+// immediate wake while anything else is ignored.
+func evalDirectWatchFilter(_ context.Context, r ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+	cfg := parseWatchSemanticConfig(r.Semantic)
+	re, err := regexp.Compile(cfg.FilterPattern)
+	if err != nil {
+		return IngressSemanticResult{}, fmt.Errorf("正则表达式无效：%w", err)
+	}
+	body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
+	candidates := make([]string, 0, 2)
+	if body != "" {
+		candidates = append(candidates, body)
+		if stripped := strings.TrimSpace(leadingAtMentionRe.ReplaceAllString(body, "")); stripped != "" && stripped != body {
+			candidates = append(candidates, stripped)
+		}
+	}
+	for _, cand := range candidates {
+		if re.MatchString(cand) {
+			return IngressSemanticResult{Verdict: watchActionWake, Summary: "正则规则命中"}, nil
+		}
+	}
+	return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "未命中正则规则，已跳过（0 模型消耗）"}, nil
+}
+
 func (sp *Super) resolveSemanticHookLocked(r *ExtWatchRule) IngressSemanticHook {
+	if r != nil && isV7SemanticRule(r) && parseWatchSemanticConfig(r.Semantic).isDirectFilter() {
+		return evalDirectWatchFilter
+	}
 	if sp.semanticHook != nil {
 		return sp.semanticHook
 	}
@@ -262,6 +349,12 @@ func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 		return ""
 	}
 	cfg := parseWatchSemanticConfig(r.Semantic)
+	if cfg.isDirectFilter() {
+		if directFilterReady(cfg) {
+			return ""
+		}
+		return watchSemanticReasonNoFilter
+	}
 	if strings.TrimSpace(cfg.FilterPrompt) == "" {
 		return watchSemanticReasonNoFilter
 	}
