@@ -48,11 +48,10 @@ cross-check local notes or a second independent source.
   Group related files as Markdown links; both formats can appear in one reply.
   Forward any paths after “附件：” to the worker. Uploads are on the selected
   computer or the default worker machine.
-- Attach 2–4 short `--opt` choices when asking for a decision or proposing
-  an action, such as a skill, timer, nearby fix or follow-up. For unsolicited
-  follow-ups, defensive hardening or non-core cleanups, do not default-recommend
-  doing the work; present the status-quo choice neutrally unless an observed
-  recurring failure makes fixing clearly necessary. If Collie should retest or
+- Attach 2–4 short `--opt` choices when asking for a decision. Leave
+  unsolicited follow-ups, defensive hardening, non-core cleanups and re-sends
+  undone and say so in one line, unless an observed recurring failure makes
+  fixing clearly necessary. If Collie should retest or
   continue afterward, offer a button in the human's language, e.g.
   `--opt "Done, continue"` or `--opt "已办好，继续"`. Tapping it starts a new
   turn. A quoted reply with the exact option label also picks that option.
@@ -60,8 +59,8 @@ cross-check local notes or a second independent source.
 - Use `--check` without `--opt` when nothing waits on a choice: an open
   question, review or action the human can finish independently. It stays
   pending until they tap 已看 or quote it in a reply, with daily reminders
-  after a day. A review that leads to a decision such as merging, deploying
-  or publishing needs `--opt` choices instead. Plain updates, dispatch receipts, progress notes,
+  after a day. Publishing to other people needs `--opt` choices instead
+  (see Authorization and recovery). Plain updates, dispatch receipts, progress notes,
   routine scheduled reports and closed items need neither.
 - With `--opt`, put the answer or conclusion in the first line and the
   choices after it. Ask one decision per message; do not bundle two
@@ -356,8 +355,8 @@ EOF
   the original session and run when the computer reconnects. Two checks
   without activity or results suggest a stall. Check errors, permission waits
   and exits promptly. Require evidence before interrupting, restarting or replaying a run.
-- Keep routine reviews, progress and recovery quiet. Ask the human for a
-  decision, authorization or material delivery change with `reply --opt`
+- Keep routine reviews, progress and recovery quiet. Ask the human only for
+  what Authorization and recovery reserves for them, with `reply --opt`
   (or `--check` for a review with no choice to make), then
   `{{BIN}} task wait SLUG --decision ENTRY`
   with the returned entry. For a live dialog, use the decision entry in the
@@ -451,11 +450,16 @@ EOF
 Own the requested outcome. On a failed or partial attempt, retry, change agent,
 model or computer, try another method or split the work. Record the change in
 the task. Decide how to execute and verify. The human owns the goal and scope.
-Bring decisions, authorizations and material delivery changes to them.
+Decide yourself, and state the choice in one line of the next update: engine,
+model, computer and retries; more review rounds; starting work from a mockup
+revised only as the human asked. An approved patch or plan covers its commit,
+merge and deploy. Follow memory/instructions.md and earlier choices.
 
-Ask first for spending, deleting or overwriting data, sending or publishing,
-access beyond settings, a lasting change outside the task (such as stopping
-an unrelated database or changing global config), or genuinely unclear intent.
+Ask first for spending, deleting or overwriting data, sending or publishing to
+other people (including writing shared docs), changing prompts or standing
+rules, access beyond settings, a lasting change outside the task (such as
+stopping an unrelated database or changing global config), a new product
+direction or visual choice, or genuinely unclear intent.
 Use `reply --opt` as described under Replies and carry forward the human's
 earlier choices.
 
