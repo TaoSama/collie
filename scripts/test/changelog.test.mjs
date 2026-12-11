@@ -29,13 +29,15 @@ const release = (tag, overrides = {}) => ({
   ...overrides,
 });
 
+const previewTitle = (html) => html.match(/class="day-preview" title="([^"]*)"/)?.[1] || "";
+
 const enMessages = {
   "changelog.current": "Current version {version}",
   "changelog.recent": "Latest release day",
   "changelog.versionCount": "{count} releases",
   "changelog.loadedCount": "{count} loaded",
   "changelog.loadMore": "Load older releases",
-  "changelog.moreTopics": "and more",
+  "changelog.moreTopics": "and more ({count} total)",
   "changelog.end": "All releases loaded",
   "changelog.dateAdded": "{count} added to {date}",
   "changelog.dateGroup": "Added the {date} group",
@@ -155,20 +157,48 @@ test("missing selected language falls back to the other marked language", async 
   assert.match(app.body.innerHTML, /English only/);
 });
 
-test("English day preview separates the additional-topics suffix", async () => {
-  const app = fixture(async (path) => path === "/api/version" ? { version: "v3" } : {
+test("day preview lists three deduplicated titles and the total count in both languages", async () => {
+  const old = dayAgo(1);
+  const app = fixture(async (path) => path === "/api/version" ? { version: "v4" } : {
     items: [
-      release("v3", { published_at: dayAgo(1) }),
-      release("v2", { published_at: dayAgo(1) }),
-      release("v1", { published_at: dayAgo(1) }),
+      release("v4", { published_at: old }),
+      release("v3", { published_at: old }),
+      release("v2", { published_at: old }),
+      release("v1", { published_at: old }),
+      release("v4-duplicate", { published_at: old, body: release("v4").body }),
     ],
     has_more: false,
   });
-  app.setLang("en");
   app.renderChangelog();
   await flush();
-  assert.match(app.body.innerHTML, /English v3; English v2 and more/);
-  assert.doesNotMatch(app.body.innerHTML, /English v2and more/);
+  assert.equal(previewTitle(app.body.innerHTML), "中文 v4；中文 v3；中文 v2 等 4 项");
+  assert.match(app.body.innerHTML, /<span class="day-preview-more">等 4 项<\/span>/);
+  app.setLang("en");
+  app.renderChangelog();
+  assert.equal(previewTitle(app.body.innerHTML), "English v4; English v3; English v2 and more (4 total)");
+  assert.match(app.body.innerHTML, /English v2<\/span> <span class="day-preview-more">and more \(4 total\)<\/span>/);
+});
+
+test("day preview omits the suffix when exactly three topics remain", async () => {
+  const old = dayAgo(1);
+  const app = fixture(async (path) => path === "/api/version" ? { version: "v3" } : {
+    items: [release("v3", { published_at: old }), release("v2", { published_at: old }), release("v1", { published_at: old })],
+    has_more: false,
+  });
+  app.renderChangelog();
+  await flush();
+  assert.equal(previewTitle(app.body.innerHTML), "中文 v3；中文 v2；中文 v1");
+  assert.doesNotMatch(app.body.innerHTML, /day-preview-more/);
+});
+
+test("day preview keeps its expansion hint when no topic titles are available", async () => {
+  const app = fixture(async (path) => path === "/api/version" ? { version: "v1" } : {
+    items: [release("v1", { published_at: dayAgo(1), body: "本次仅重新打包。" })],
+    has_more: false,
+  });
+  app.renderChangelog();
+  await flush();
+  assert.equal(previewTitle(app.body.innerHTML), "展开查看这一天的发布记录");
 });
 
 test("version failure does not block or hide readable releases", async () => {

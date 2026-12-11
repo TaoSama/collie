@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
     en: /<!--\s*duomu-release:en\s*-->([\s\S]*?)<!--\s*duomu-release:end\s*-->/,
   };
   const DATE_FORMATTERS = new Map();
+  const PREVIEW_TOPIC_LIMIT = 3;
   let items = [], page = 0, currentVersion = "";
   let loaded = false, hasMore = false, loading = false, failed = false;
   let requestSeq = 0, controller = null, versionController = null, pendingRestore = null;
@@ -82,7 +83,7 @@ collieApp.register(function* (shared) {
     return relative ? `${relative} · ${formatted}` : formatted;
   }
 
-  function previewText(releases) {
+  function previewParts(releases) {
     const topics = [];
     for (const release of releases) {
       const source = localizedBody(release.body);
@@ -91,10 +92,14 @@ collieApp.register(function* (shared) {
         if (topic && !topics.includes(topic)) topics.push(topic);
       }
     }
-    if (!topics.length) return (0, shared.tx)("changelog.expandDay", "展开查看这一天的发布记录");
+    if (!topics.length) {
+      return { topics: (0, shared.tx)("changelog.expandDay", "展开查看这一天的发布记录"), more: "" };
+    }
     const english = currentLang() === "en";
-    const more = topics.length > 2 ? `${english ? " " : ""}${(0, shared.tx)("changelog.moreTopics", "等")}` : "";
-    return `${topics.slice(0, 2).join(english ? "; " : "；")}${more}`;
+    const shown = topics.slice(0, PREVIEW_TOPIC_LIMIT).join(english ? "; " : "；");
+    const more = topics.length > PREVIEW_TOPIC_LIMIT
+      ? (0, shared.tx)("changelog.moreTopics", "等 {count} 项", { count: topics.length }) : "";
+    return { topics: shown, more };
   }
 
   function releaseHTML(release) {
@@ -121,8 +126,10 @@ collieApp.register(function* (shared) {
       return `<section class="changelog-day" data-date="${date}"><div class="day-heading"><h2>${title}</h2><span class="day-count">${(0, shared.esc)(count)}</span></div>${articles}</section>`;
     }
     const open = openDays.has(date) ? openDays.get(date) : date === latestDate;
-    const preview = (0, shared.esc)(previewText(releases));
-    return `<details class="changelog-day" data-date="${date}"${open ? " open" : ""}><summary class="day-summary"><span class="day-chevron">${(0, shared.ico)("chevron-right")}</span><span class="day-title">${title}</span><span class="day-count">${(0, shared.esc)(count)}</span><span class="day-preview" title="${preview}">${preview}</span></summary>${articles}</details>`;
+    const preview = previewParts(releases);
+    const previewTitle = (0, shared.esc)([preview.topics, preview.more].filter(Boolean).join(" "));
+    const previewHTML = `<span class="day-preview" title="${previewTitle}"><span class="day-preview-topics">${(0, shared.esc)(preview.topics)}</span>${preview.more ? ` <span class="day-preview-more">${(0, shared.esc)(preview.more)}</span>` : ""}</span>`;
+    return `<details class="changelog-day" data-date="${date}"${open ? " open" : ""}><summary class="day-summary"><span class="day-chevron">${(0, shared.ico)("chevron-right")}</span><span class="day-title">${title}</span><span class="day-count">${(0, shared.esc)(count)}</span>${previewHTML}</summary>${articles}</details>`;
   }
 
   function stateHTML(title, text, retry = false) {

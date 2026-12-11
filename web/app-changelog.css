@@ -14,7 +14,9 @@
 #v-changelog details[open] > .day-summary .day-chevron svg { transform: rotate(90deg); }
 #v-changelog .day-title { font-size: var(--fs-body); font-weight: var(--fw-strong); }
 #v-changelog .day-count { color: var(--t-meta); font-size: var(--fs-meta); white-space: nowrap; }
-#v-changelog .day-preview { grid-column: 2 / 4; color: var(--t-meta); font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-bottom: 2px; }
+#v-changelog .day-preview { grid-column: 2 / 4; display: flex; gap: 4px; min-width: 0; color: var(--t-meta); font-size: var(--fs-meta); padding-bottom: 2px; }
+#v-changelog .day-preview-topics { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#v-changelog .day-preview-more { flex: none; white-space: nowrap; }
 #v-changelog .day-releases { padding-bottom: 4px; }
 #v-changelog .changelog-release { padding: 17px 0 19px; border-top: var(--bw) solid var(--line); }
 #v-changelog .day-heading + .day-releases .changelog-release:first-child { border-top: 0; }
