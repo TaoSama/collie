@@ -424,6 +424,31 @@ class Inbox:
             history.invalidate(chat, recalled_id=mid if confirmed else "")
             self.invalidate(chat)
 
+    def recall_just_sent(self, client, mid):
+        """Recall a message this adapter posted in the same send and read it
+        back as deleted.
+
+        Rollback cannot use the interactive recall() gate: file messages are
+        neither TEXT nor POST. It still needs the gateway's business status
+        though -- an HTTP 200 frame carrying a non-zero Packet.status is a
+        refusal, not a success. Anything not confirmed deleted raises, so the
+        caller settles the ref as uncertain instead of clearing its claim.
+        """
+        adapter = self.adapter
+        _request(adapter, "messages.DeleteMessageRequest", {"id": mid},
+                 uncertain_message=UNCERTAIN_RECALL, client=client)
+        deleted = adapter.U.L.entities.Message.DELETED
+        mid = str(mid)
+        for delay in RECALL_READBACK_WAITS:
+            if delay:
+                time.sleep(delay)
+            reply = _request(adapter, "messages.PullMessagesByIdsRequest",
+                             {"messageIds": [mid]}, client=client)
+            raw = (reply.get("messages") or {}).get(mid)
+            if raw and raw.get("status") == deleted:
+                return
+        raise peer.Error("uncertain", UNCERTAIN_RECALL)
+
     def prepare_reply(self, req, chat, mid, mode):
         adapter = self.adapter
         if not raw_id(chat):

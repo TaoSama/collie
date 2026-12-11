@@ -167,6 +167,13 @@ func (h *extHost) stagedPath(id string) (string, bool) {
 	return filepath.Join(h.stagedDir(), id), true
 }
 
+// bigFileLinkText renders hub download links inside a message body.
+// KindResult delivers links through Send.Link; every other kind inlines them
+// with this block so an overflowing attachment is never dropped silently.
+func bigFileLinkText(links []string) string {
+	return "文件太大，发下载链接（24 小时内有效）：\n" + strings.Join(links, "\n")
+}
+
 // trimStaged drops uploads no reply took.
 func (h *extHost) trimStaged(now time.Time) {
 	ents, err := os.ReadDir(h.stagedDir())

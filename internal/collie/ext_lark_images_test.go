@@ -328,6 +328,90 @@ func TestLarkxBatchInlineBudgetConvertsOverflowToLinks(t *testing.T) {
 	_ = dir
 }
 
+// R2 P1-1: an attachment that overflows the per-frame budget on a plain
+// answer (not a result) must still reach the chat. The hub download link is
+// inlined into Send.Text; Send.Link stays reserved for result delivery.
+func TestR2AnswerOverflowLinkMustBeDelivered(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	h.s.token, h.s.publicURLs = "tok", []string{"https://hub.example"}
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities,
+		capSend, capSendImages, capSendFiles, capLarkInbox)
+	left, right := net.Pipe()
+	t.Cleanup(func() { left.Close(); right.Close() })
+	requests := make(chan extproto.Send, 4)
+	host := extproto.NewPeer(left, left, "h", nil, nil)
+	adapter := extproto.NewPeer(right, right, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MChannelSend {
+			var send extproto.Send
+			if err := json.Unmarshal(raw, &send); err != nil {
+				return nil, err
+			}
+			requests <- send
+			return extproto.SendResult{MessageID: "909"}, nil
+		}
+		return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+	}, nil)
+	go host.Serve(t.Context())
+	go adapter.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: host, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	one := extInlineBatchMost/2 + (1 << 20)
+	stage := func(n int) string {
+		id := strings.Repeat("b", 31) + fmt.Sprint(n)
+		p, ok := h.stagedPath(id)
+		if !ok {
+			t.Fatal("bad id")
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, one), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	c, _, err := h.fileIncoming(m, incomingMsg{Chat: "248", ID: "97", At: time.Now(), Live: true,
+		Text: "测试", SenderName: "示例"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := h.sendOutFiles(c.thread(), "正文", extproto.KindAnswer, runInfo{}, "", []sendFile{
+		{Name: "first.bin", Mime: "application/octet-stream", ID: stage(1)},
+		{Name: "second.bin", Mime: "application/octet-stream", ID: stage(2)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var send extproto.Send
+	select {
+	case send = <-requests:
+	case <-time.After(30 * time.Second): // large base64 blobs over net.Pipe under the race build
+		t.Fatal("no channel.send")
+	}
+	if send.Kind != extproto.KindAnswer {
+		t.Fatalf("kind = %q", send.Kind)
+	}
+	if send.Link != "" {
+		t.Fatalf("answer kind delivers links in text, got Link=%q", send.Link)
+	}
+	if inline := len(send.Files) + len(send.Images); inline != 1 {
+		t.Fatalf("one inline blob, got %d", inline)
+	}
+	if !strings.Contains(send.Text, "正文") || !strings.Contains(send.Text, "文件太大，发下载链接") ||
+		!strings.Contains(send.Text, "second.bin") || !strings.Contains(send.Text, "https://hub.example/dl/") {
+		t.Fatalf("overflow link missing from answer text: %q", send.Text)
+	}
+	// The suffix lives on the wire copy only: the stored ref stays clean, so
+	// a retried ref renders the download block once instead of stacking it.
+	if stored := h.store.out(o.Ref); strings.Contains(stored.Text, "文件太大") {
+		t.Fatalf("o.Text mutated by delivery: %q", stored.Text)
+	}
+}
+
 // Feishu-specific media validation never binds another extension: the same
 // non-image attachment gets a Feishu 400 on larkx but passes validation on a
 // non-larkx manifest (failing later for the unrelated "extension not running").

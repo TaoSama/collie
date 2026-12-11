@@ -132,11 +132,15 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		if o.Decision != nil {
 			send.Decision = &o.Decision.Card
 		}
-		var links []string
+		var resultLinks, inlineLinks []string
 		var inlineBytes int
 		for i, f := range o.Files {
-			if f.Link != "" { // too big: its link is in the text, or the result's
-				links = append(links, f.Link)
+			if f.Link != "" {
+				// Measured too big at enqueue time. Non-result kinds already
+				// inlined the link in o.Text; results deliver it via Send.Link.
+				if o.Kind == extproto.KindResult {
+					resultLinks = append(resultLinks, f.Link)
+				}
 				continue
 			}
 			b, rerr := os.ReadFile(f.Path)
@@ -155,7 +159,11 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 					h.store.putOutIf(o, outPending)
 					return true
 				}
-				links = append(links, link)
+				if o.Kind == extproto.KindResult {
+					resultLinks = append(resultLinks, link)
+				} else {
+					inlineLinks = append(inlineLinks, f.Name+"："+link)
+				}
 				continue
 			}
 			inlineBytes += encodedLen
@@ -166,8 +174,17 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 				send.Files = append(send.Files, blob)
 			}
 		}
-		if len(links) > 0 && o.Kind == extproto.KindResult {
-			send.Link = strings.Join(links, "\n")
+		if len(resultLinks) > 0 {
+			send.Link = strings.Join(resultLinks, "\n")
+		}
+		if len(inlineLinks) > 0 {
+			// Mutate the local copy only: o.Text stays clean so a retried ref
+			// renders this block once, not once per attempt.
+			if suffix := bigFileLinkText(inlineLinks); send.Text != "" {
+				send.Text += "\n\n" + suffix
+			} else {
+				send.Text = suffix
+			}
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, extSendWait(r.man.ID, send))
 		err = r.call(sendCtx, extproto.MChannelSend, send, &res)

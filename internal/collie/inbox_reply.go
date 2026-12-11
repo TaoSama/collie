@@ -184,7 +184,7 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 			if text != "" {
 				text += "\n\n"
 			}
-			text += "文件太大，发下载链接（24 小时内有效）：\n" + strings.Join(links, "\n")
+			text += bigFileLinkText(links)
 		}
 	}
 	full := text
