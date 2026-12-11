@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,11 +70,33 @@ func TestAgentStopLine(t *testing.T) {
 		{"● Edited 4 files\n⚠ Verification Required\nError ID: test-error-121\n> ", "", "Verification Required"},
 		{"⏺ 加了 rate limit 中间件，测试通过\n> ", "加了 rate limit 中间件，测试通过", ""}, // the work talking
 		{"  ⎿  Error: ENOENT no such file\n⏺ 改好了\n> ", "改好了", ""},      // a tool's error, not the agent's
+		// An indented stop marker inside a tool block stays tool output even
+		// when it carries an HTTP status, so report bodies are never misfired.
+		{"⏺ Bash(go test ./...)\n  ⎿  pkg/collie/worker.go:12\n  ■ unexpected status 403 Forbidden\n> ", "", ""},
+		// Indented prose mentioning a status code without a stop marker stays tool body.
+		{"⏺ Bash(curl -i api)\n  the gateway answered 403 Forbidden in yesterday's run\n> ", "", ""},
+		// Top-level assistant prose discussing a 403 is the work talking: its
+		// text is the worker's last message and gets filtered via the summary.
+		{"⏺ 昨天排查过 403 Forbidden 告警，结论是权限配置问题\n> ", "昨天排查过 403 Forbidden 告警，结论是权限配置问题", ""},
 	}
 	for _, c := range cases {
 		if got := agentStopLine(c.screen, c.summary); got != c.want {
 			t.Errorf("%q: got %q, want %q", c.screen, got, c.want)
 		}
+	}
+}
+
+func TestAgentStopLineKeepsHTTPDiagnosticOutsideTailWindow(t *testing.T) {
+	// The explicit 403 sits above more than twelve non-empty footer lines; the
+	// tail window must not drop a provider diagnostic carrying an HTTP status.
+	var b strings.Builder
+	b.WriteString("■ unexpected status 403 Forbidden\n")
+	for i := 0; i < 14; i++ {
+		fmt.Fprintf(&b, "footer trace line %02d with some routine CLI output\n", i)
+	}
+	b.WriteString("> \n")
+	if got := agentStopLine(b.String(), ""); !strings.Contains(got, "403 Forbidden") {
+		t.Fatalf("explicit HTTP diagnostic lost outside the 12-line tail window: %q", got)
 	}
 }
 

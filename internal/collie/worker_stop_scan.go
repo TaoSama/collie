@@ -25,8 +25,9 @@ func agentStopLine(screen, summary string) string {
 		}
 	}
 	type candidate struct {
-		idx int
-		msg string
+		idx          int
+		msg          string
+		explicitHTTP bool
 	}
 	var cands []candidate
 	inTool, sawToolBody, afterBlank, nonEmpty := false, false, false, 0
@@ -114,11 +115,14 @@ func agentStopLine(screen, summary string) string {
 			}
 			continue
 		}
-		cands = append(cands, candidate{idx: nonEmpty, msg: trimmed})
+		_, hasHTTP := extractExplicitHTTPStatus(trimmed)
+		cands = append(cands, candidate{idx: nonEmpty, msg: trimmed, explicitHTTP: hasHTTP})
 	}
 	cutoff := nonEmpty - 12
 	for _, c := range cands {
-		if c.idx > cutoff {
+		// Explicit HTTP diagnostics can sit above a long CLI footer; the tail
+		// window only trims ambiguous prose candidates.
+		if c.explicitHTTP || c.idx > cutoff {
 			return c.msg
 		}
 	}
