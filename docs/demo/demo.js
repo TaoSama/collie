@@ -237,6 +237,39 @@
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
     entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
   ];
+  // ?auto-pick adds stable scheduled + fired examples for screenshots and the
+  // auto-pick UI. The countdown is anchored at load time (29:42) and every
+  // state transition is answered locally; no real Hub is involved.
+  const autoPickQuery = new URLSearchParams(location.search);
+  const autoPickDemo = autoPickQuery.has("auto-pick");
+  const autoPickWaiting = autoPickQuery.has("auto-pick-waiting");
+  const autoPickDeadlines = new Map();
+  if (autoPickDemo) {
+    const autoPickOptions = ["补一轮修清再合（推荐）", "先合入，边角另开", "这次不合"];
+    const fired = entry("collie", "第 3 轮评审的主链路已通过，剩 1 处极端并发边界。可以补一轮修清再合入，也可以先合入再单独跟进；这张是到点后由 Collie 自动选择的示例。", {
+      at: ago(26),
+      options: autoPickOptions,
+      auto_pick: {
+        choice: "补一轮修清再合（推荐）",
+        rollback: "未合入则停止；已合入则新建本地 revert 提交并回报，不改写历史、不推送",
+        timer_id: "ap-demo-fired-1",
+        state: "fired",
+        settled_at: ago(20),
+      },
+    });
+    const scheduled = entry("collie", "配置项改名的迁移说明还缺一步：推荐先补全再合入，避免老用户升级后踩坑。", {
+      at: ago(4),
+      options: ["补全迁移说明后合入（推荐）", "先合入，说明随后补", "暂停合入等确认"],
+      auto_pick: {
+        choice: "补全迁移说明后合入（推荐）",
+        rollback: "未合入则停止；已合入则新建本地还原提交并回报，不改写历史、不推送",
+        timer_id: "ap-demo-scheduled-1",
+        state: "scheduled",
+      },
+    });
+    autoPickDeadlines.set(scheduled.id, new Date(Date.now() + (autoPickWaiting ? -1000 : 29 * 60000 + 42000)).toISOString());
+    entries.push(fired, scheduled);
+  }
   const topicMeta = {
     "订单分页与发布": { color: 1, state: "pending", ids: ["e101", "e102", "e103", "e104", "e107", "e108", "e109", "e110", "e111"] },
     "首页性能优化": { color: 2, state: "doing", ids: ["e74", "e75", "e105", "e106"] },
@@ -284,6 +317,8 @@
     for (let i = 0; i < all.length; i++) {
       const e = all[i];
       if (e.role !== "collie" || (!e.options?.length && !e.check) || dismissed.has(e.id)) continue;
+      // A fired auto-pick is settled in place and must leave the pending list.
+      if (e.auto_pick?.state === "fired") continue;
       let resolved = false, otherCollie = false;
       for (let j = i + 1; j < all.length; j++) {
         const next = all[j];
@@ -295,7 +330,10 @@
           otherCollie = true;
         }
       }
-      if (!resolved) out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}) });
+      if (!resolved) out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}),
+        ...(e.auto_pick?.state === "scheduled" && autoPickDeadlines.has(e.id)
+          ? { auto_pick: { choice: e.auto_pick.choice, deadline: autoPickDeadlines.get(e.id) } }
+          : {}) });
     }
     return out;
   }
@@ -641,7 +679,7 @@
   const settings = {
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
-    settings: { router_kind: "claude", router_model: "sonnet", worker_model: "gpt-6.1-sol", worker_effort: "high", worker_alias: "cx", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false },
+    settings: { router_kind: "claude", router_model: "sonnet", worker_model: "gpt-6.1-sol", worker_effort: "high", worker_alias: "cx", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false, auto_pick_seconds: 1800 },
   };
   // Launcher aliases from each computer's shell rc file.
   const al = (name, kind, model, effort, base_url, command) => ({ name, kind, model, effort, base_url, command });
@@ -1392,6 +1430,23 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
+    if (p === "/api/super/auto-pick/cancel" && method === "POST") {
+      const target = entries.find((e) => e.id === body.id && e.auto_pick);
+      if (!target) return json({ error: "没有这条代选记录" }, 404);
+      if (target.auto_pick.state === "fired") return json({ error: "已经自动选择，无法取消" }, 409);
+      target.auto_pick.state = "cancelled";
+      pushAll();
+      return json({ ok: true });
+    }
+    if (p === "/api/super/auto-pick/correct" && method === "POST") {
+      const target = entries.find((e) => e.id === body.id && e.auto_pick);
+      if (!target) return json({ error: "没有这条代选记录" }, 404);
+      if (target.auto_pick.state !== "fired") return json({ error: "代选尚未结算，不能改选" }, 409);
+      if (!target.options?.includes(body.choice)) return json({ error: "请选择卡片上的原选项" }, 400);
+      target.auto_pick.correction = { choice: body.choice, at: new Date().toISOString() };
+      pushAll();
+      return json({ ok: true, correction: target.auto_pick.correction });
+    }
     if (p === "/api/super/clear-pending") {
       const pendingById = new Map(computePending().map((x) => [x.id, x]));
       const dismissedIds = [], mutedPanes = [], inboxRestorable = [], inboxClearedIds = [];

@@ -56,7 +56,7 @@ function bindFixture(initial = {}) {
     ...saved, router_machine: "", router_alias: "", router_args: "", router_model: "", router_effort: "",
     worker_alias: "", worker_model: "", worker_effort: "", reply_chars: 200, stall_minutes: 20,
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
-    auto_archive_hours: 24,
+    auto_archive_hours: 24, auto_pick_seconds: 1800,
   })) form[field] = { value: String(value) };
   for (const field of ["notify_lark", "bypass", "auto_approve_command", "paused", "auto_archive", "quiet_chat", "notify_stash"]) {
     form[field] = {
