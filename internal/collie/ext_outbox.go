@@ -290,7 +290,7 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 			if !m.has(capSendImages) {
 				return nil, nil, fmt.Errorf("当前飞书扩展版本只支持文字，请更新后发送图片")
 			}
-			if err := h.validateLarkImages(files); err != nil {
+			if err := h.validateLarkMedia(files, m.has(capSendFiles)); err != nil {
 				return nil, nil, err
 			}
 		}

@@ -177,13 +177,15 @@ class ImageDelivery(unittest.TestCase):
             self.assertEqual(post.call_count, 1)
         self.assertEqual(len(f.client.sent), 1)
 
-    def test_files_and_bound_bot_dm_images_are_rejected(self):
+    def test_bound_bot_dm_media_is_rejected(self):
         f = backend()
         ext = extension(self.data, f)
         with patch.object(lark_images.requests, "post") as post:
-            with self.assertRaisesRegex(Error, "暂不支持发送其他文件"):
-                ext.send({"ref": "file", "chat": "41", "files": [blob()]})
             with self.assertRaisesRegex(Error, "以本人身份只支持直接发送文字"):
                 ext.send({"ref": "bot", "chat": "41", "images": [blob()], "expected_account": "feishu:example"})
+            with self.assertRaisesRegex(Error, "以本人身份只支持直接发送文字"):
+                ext.send({"ref": "bot-file", "chat": "41", "files": [{"data": base64.b64encode(b"x").decode(),
+                                                                        "name": "x.zip"}],
+                          "expected_account": "feishu:example"})
         post.assert_not_called()
         self.assertFalse(f.client.sent)

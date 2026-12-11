@@ -143,3 +143,100 @@ func TestLarkxImageSendWait(t *testing.T) {
 		t.Fatal("image wait changed another send path")
 	}
 }
+
+func TestLarkxFileSendWithSendFilesCapability(t *testing.T) {
+	sp, h, dir := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities,
+		capSend, capSendImages, capSendFiles, capLarkInbox)
+	left, right := net.Pipe()
+	t.Cleanup(func() { left.Close(); right.Close() })
+	requests := make(chan extproto.Send, 4)
+	host := extproto.NewPeer(left, left, "h", nil, nil)
+	adapter := extproto.NewPeer(right, right, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MChannelSend:
+			var send extproto.Send
+			if err := json.Unmarshal(raw, &send); err != nil {
+				return nil, err
+			}
+			requests <- send
+			return extproto.SendResult{MessageID: "817"}, nil
+		default:
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+	}, nil)
+	go host.Serve(t.Context())
+	go adapter.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: host, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+	const chat = "246"
+	c, _, err := h.fileIncoming(m, incomingMsg{Chat: chat, ID: "93", At: time.Now(), Live: true,
+		Text: "测试消息", SenderName: "示例"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, media, _ := h.convSendCaps(c); media != "all" {
+		t.Fatalf("media = %q, want all", media)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "uploads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pdf := []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n")
+	pdfPath := filepath.Join(dir, "uploads", "brief.pdf")
+	if err := os.WriteFile(pdfPath, pdf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyPath := filepath.Join(dir, "uploads", "empty.zip")
+	if err := os.WriteFile(emptyPath, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"id": c.ID, "files": []inboxReplyFile{{Path: pdfPath, Name: "brief.pdf", Mime: "application/octet-stream"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	sp.s.inboxReply(rec, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"sent"`) {
+		t.Fatalf("pdf inbox reply: %d %s", rec.Code, rec.Body)
+	}
+	select {
+	case send := <-requests:
+		want := base64.StdEncoding.EncodeToString(pdf)
+		if len(send.Images) != 0 || len(send.Files) != 1 || send.Files[0].Name != "brief.pdf" ||
+			send.Files[0].Mime != "application/pdf" || send.Files[0].Data != want {
+			t.Fatalf("unexpected file routing: %+v", send)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no channel.send for the pdf")
+	}
+	bad, err := json.Marshal(map[string]any{
+		"id": c.ID, "files": []inboxReplyFile{{Path: emptyPath, Name: "empty.zip", Mime: "application/zip"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	sp.s.inboxReply(rec, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(bad)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不能发送空文件") {
+		t.Fatalf("empty file reply: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestLarkxFileSendWait(t *testing.T) {
+	fileSend := extproto.Send{Files: []extproto.Blob{{Mime: "application/zip"}}}
+	if wait := extSendWait(larkxID, fileSend); wait != 2*time.Minute {
+		t.Fatalf("larkx file wait = %s", wait)
+	}
+	mixed := extproto.Send{Images: []extproto.Blob{{Mime: "image/png"}}, Files: []extproto.Blob{{Mime: "application/zip"}}}
+	if wait := extSendWait(larkxID, mixed); wait != 2*time.Minute {
+		t.Fatalf("larkx mixed wait = %s", wait)
+	}
+	if extSendWait("wechat", fileSend) != extCallWait {
+		t.Fatal("file wait changed another extension's path")
+	}
+}

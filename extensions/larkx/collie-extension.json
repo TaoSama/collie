@@ -45,6 +45,7 @@
         "receive",
         "send",
         "send_images",
+        "send_files",
         "actions",
         "working",
         "read",
