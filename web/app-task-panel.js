@@ -195,7 +195,9 @@ collieApp.register(function* (shared) {
   // The archive may have appeared after the cached memory snapshot.
   function revealMem(fresh = false) {
     const path = memReveal;
-    const d = path && (0, shared.$)("#auto-body").querySelector(`details[data-path="${CSS.escape(path)}"]`);
+    // Keep d an element or null: an empty path must not collapse to "", which
+    // has no dataset and would throw before the early return.
+    const d = path ? (0, shared.$)("#auto-body").querySelector(`details[data-path="${CSS.escape(path)}"]`) : null;
     if ((!d && window.collieTasks.donePath(path)) || d?.dataset.lazy) {
       // Summary mode omits this body; the lazy loader fetches it and reopens
       // the card on redraw.

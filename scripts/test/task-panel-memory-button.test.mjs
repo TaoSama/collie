@@ -180,6 +180,23 @@ test("task panel CSS keeps rows selectable, omits extra action divider, aligns d
   assert.match(css, /\.tp-mem::after\s*\{[^}]*inset:\s*6px 0[^}]*border-radius:\s*999px/);
 });
 
+test("revealMem with an empty pending path is a no-op instead of throwing", () => {
+  const ctx = vm.createContext({
+    memReveal: "",
+    CSS: { escape: String },
+    window: { collieTasks: { donePath: (p) => /^tasks\/done\/[^/]+\.md$/.test(p) } },
+    markProgrammaticScroll() {},
+    ensureMemPath() { throw new Error("empty reveal must not trigger a path load"); },
+  });
+  vm.runInContext(appSection("  function revealMem(fresh = false) {", "  function renderTaskPanel() {"), ctx);
+  assert.doesNotThrow(() => ctx.revealMem());
+  assert.doesNotThrow(() => ctx.revealMem(true));
+
+  const src = readWeb("app-task-panel.js");
+  assert.match(src, /const d = path \? \(0, shared\.\$\)\("#auto-body"\)\.querySelector/);
+  assert.doesNotMatch(src, /const d = path && /);
+});
+
 test("strict scope guard: Goals tab, Workbench Today, and Sidebar Automation subtitle remain untouched", () => {
   const topics = readWeb("topics.js");
   assert.match(topics, /<button type="button" class="ptg-t" data-pt-okr=/);
