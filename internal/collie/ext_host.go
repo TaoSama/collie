@@ -166,7 +166,6 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 
 // Run starts the enabled extensions and keeps their housekeeping going.
 func (h *extHost) Run(ctx context.Context) {
-	defer h.stopDraftTimeouts()
 	h.resetUpdateJobs() // live jobs never survive a hub restart; the next sweep reconciles from installed packages
 	h.mu.Lock()
 	h.ctx = ctx

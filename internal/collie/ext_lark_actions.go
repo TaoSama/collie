@@ -35,14 +35,14 @@ func (h *extHost) larkAccountID() string {
 	return ""
 }
 
-func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[string]any, continuation *draftContinuation) (*actionOut, error) {
+func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[string]any) (*actionOut, error) {
 	switch name {
 	case larkActionListChats:
 		return h.listLarkChats(args)
 	case larkActionSearchMessages:
 		return h.searchLarkMessages(ctx, args)
 	case larkActionDraftMessage:
-		return h.draftLarkMessage(ctx, args, continuation)
+		return h.draftLarkMessage(ctx, args)
 	case larkActionGetDraft:
 		return h.getLarkDraft(args)
 	default:
@@ -115,7 +115,7 @@ func (h *extHost) searchLarkMessages(ctx context.Context, args map[string]any) (
 	return larkActionJSON(map[string]any{"messages": out, "count": len(out), "scope": "collie_inbox"})
 }
 
-func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, continuation *draftContinuation) (*actionOut, error) {
+func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any) (*actionOut, error) {
 	chat := strings.TrimSpace(actionString(args, "chat"))
 	if chat == "" {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "chat 不能为空")
@@ -123,8 +123,8 @@ func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, con
 	if run := h.run(larkxID); run == nil || !run.running() {
 		return nil, extproto.Errorf(extproto.ErrNotReady, "飞书扩展没在运行，无法起草")
 	}
-	d, status, err := h.s.startInboxDraftWithContinuation(ctx, inboxDraftRequest{ID: convID(larkxID, chat),
-		Hint: actionString(args, "hint"), Tone: actionString(args, "tone"), CurrentDraft: actionString(args, "current_draft")}, continuation)
+	d, status, err := h.s.startInboxDraft(ctx, inboxDraftRequest{ID: convID(larkxID, chat),
+		Hint: actionString(args, "hint"), Tone: actionString(args, "tone"), CurrentDraft: actionString(args, "current_draft")})
 	if err != nil {
 		code := errRefused
 		if status >= 400 && status < 500 {
@@ -132,13 +132,8 @@ func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, con
 		}
 		return nil, extproto.Errorf(code, "%v", err)
 	}
-	// A pending result belongs to the accepted request, not to the conversation
-	// whose messages are being drafted. Immediate results need no continuation.
-	if d.Status == "pending" && continuation != nil {
-		if err := h.resumeDraftRequest(d.ID); err != nil {
-			return nil, extproto.Errorf(errRefused, "保存草稿续接: %v", err)
-		}
-	}
+	// Without a dedicated worker the trigger targets the Router executing this
+	// action, so completion can only arrive after this call returns.
 	return larkActionJSON(d)
 }
 

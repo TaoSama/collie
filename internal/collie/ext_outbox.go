@@ -130,10 +130,7 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 		h.sp.mu.Lock()
 		t, err := h.sp.deliveryTriggerLocked(trig)
 		var report *Trigger
-		if isLarkExtension(conv.Ext) && t != nil && t.Source == inboxDraftResultSource && t.DraftRequest != nil {
-			trig = t.DraftRequest.ID
-			t, err = h.sp.deliveryTriggerLocked(trig)
-		} else if isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" && t.LarkRequestTrigger != "" {
+		if isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" && t.LarkRequestTrigger != "" {
 			report = t
 			trig = report.LarkRequestTrigger
 			t, err = h.sp.deliveryTriggerLocked(trig)

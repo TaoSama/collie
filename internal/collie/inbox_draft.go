@@ -12,15 +12,13 @@ import (
 )
 
 const (
-	draftThreadPrefix      = "draft:"
-	inboxDraftSource       = "inbox-draft"
-	inboxDraftResultSource = "inbox-draft-result"
-	draftTimeout           = 90 * time.Second
-	draftKeep              = 15 * time.Minute
-	draftFastWait          = 250 * time.Millisecond
-	draftContextMsgs       = 15
-	draftContextChars      = 4500
-	draftTimeoutMessage    = "AI 起草超时，请重试"
+	draftThreadPrefix = "draft:"
+	inboxDraftSource  = "inbox-draft"
+	draftTimeout      = 90 * time.Second
+	draftKeep         = 15 * time.Minute
+	draftFastWait     = 250 * time.Millisecond
+	draftContextMsgs  = 15
+	draftContextChars = 4500
 )
 
 // inboxDraft tracks one in-flight AI reply draft requested from the inbox UI.
@@ -37,10 +35,6 @@ type inboxDraft struct {
 	CreatedAt      time.Time `json:"-"`
 	triggerID      string
 	done           chan struct{}
-	continuation   *draftContinuation
-	resume         bool
-	notified       bool
-	timer          *time.Timer
 }
 
 func newDraftID() (string, error) {
@@ -51,66 +45,67 @@ func newDraftID() (string, error) {
 	return "d" + hex.EncodeToString(b), nil
 }
 
-func (h *extHost) newDraft(conv, via string, continuation ...*draftContinuation) (*inboxDraft, error) {
+func (h *extHost) newDraft(conv, via string) (*inboxDraft, error) {
 	id, err := newDraftID()
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	d := &inboxDraft{ID: id, Conv: conv, Via: via, Status: "pending", CreatedAt: now, done: make(chan struct{})}
-	if len(continuation) > 0 {
-		d.continuation = continuation[0]
-	}
 	h.draftMu.Lock()
 	if h.drafts == nil {
 		h.drafts = map[string]*inboxDraft{}
 	}
 	for k, old := range h.drafts {
 		if now.Sub(old.CreatedAt) > draftKeep {
-			if old.timer != nil {
-				old.timer.Stop()
-			}
 			delete(h.drafts, k)
 		}
 	}
 	h.drafts[id] = d
-	if d.continuation != nil {
-		d.timer = time.AfterFunc(draftTimeout, func() { h.timeoutDraft(id) })
-	}
 	h.draftMu.Unlock()
 	return d, nil
 }
 
 func (h *extHost) getDraft(id string) (*inboxDraft, bool) {
 	h.draftMu.Lock()
+	defer h.draftMu.Unlock()
 	d := h.drafts[id]
 	if d == nil {
-		h.draftMu.Unlock()
 		return nil, false
 	}
 	if d.Status == "pending" && time.Since(d.CreatedAt) > draftTimeout {
-		h.draftMu.Unlock()
-		if _, err := h.expireDraft(id); err != nil {
-			log.Printf("inbox draft %s: settle timeout: %v", id, err)
-		}
-		h.draftMu.Lock()
-		d = h.drafts[id]
-		if d == nil {
-			h.draftMu.Unlock()
-			return nil, false
+		d.Status = "error"
+		d.Error = "AI 起草超时，请重试"
+		select {
+		case <-d.done:
+		default:
+			close(d.done)
 		}
 	}
 	cp := *d
-	h.draftMu.Unlock()
 	return &cp, true
 }
 
 func (h *extHost) completeDraft(id, text, errMsg string) bool {
-	ok, err := h.settleDraft(id, text, errMsg, false)
-	if err != nil {
-		log.Printf("inbox draft %s: settle result: %v", id, err)
+	h.draftMu.Lock()
+	d := h.drafts[id]
+	if d == nil || d.Status != "pending" || time.Since(d.CreatedAt) > draftTimeout {
+		h.draftMu.Unlock()
+		return false
 	}
-	return ok
+	if errMsg != "" {
+		d.Status, d.Error = "error", errMsg
+	} else {
+		d.Status, d.Draft = "done", strings.TrimSpace(text)
+	}
+	ch := d.done
+	h.draftMu.Unlock()
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+	return true
 }
 
 type inboxDraftRequest struct {
@@ -138,10 +133,6 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 
 // startInboxDraft is the shared HTTP/action entry. It never sends the draft.
 func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*inboxDraft, int, error) {
-	return s.startInboxDraftWithContinuation(ctx, body, nil)
-}
-
-func (s *Server) startInboxDraftWithContinuation(ctx context.Context, body inboxDraftRequest, continuation *draftContinuation) (*inboxDraft, int, error) {
 	c, ok := s.ext.store.conv(body.ID)
 	if !ok {
 		return nil, http.StatusNotFound, fmt.Errorf("找不到这个会话")
@@ -182,7 +173,7 @@ func (s *Server) startInboxDraftWithContinuation(ctx context.Context, body inbox
 		}
 	}
 
-	d, err := s.ext.newDraft(c.ID, via, continuation)
+	d, err := s.ext.newDraft(c.ID, via)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}

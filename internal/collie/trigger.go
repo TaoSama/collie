@@ -25,12 +25,6 @@ func triggerAcceptsWorkingHint(s string) bool {
 	}
 }
 
-type draftRequestAnchor struct {
-	ID     string `json:"id"`
-	Source string `json:"source"`
-	Thread string `json:"thread"`
-}
-
 type Trigger struct {
 	ID     string `json:"id"`
 	Source string `json:"source"` // chat | timer | worker | webhook:<name> | system
@@ -62,8 +56,6 @@ type Trigger struct {
 	WatchOriginThread string `json:"watch_origin_thread,omitempty"`
 	WatchOriginMsgID  string `json:"watch_origin_msg_id,omitempty"`
 	WatchOriginSender string `json:"watch_origin_sender,omitempty"`
-	// DraftRequest identifies the original request continued by an inbox-draft-result event.
-	DraftRequest *draftRequestAnchor `json:"draft_request,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
@@ -94,9 +86,6 @@ type Trigger struct {
 func (t *Trigger) effectiveExtSource() string {
 	if t == nil {
 		return ""
-	}
-	if t.Source == inboxDraftResultSource && t.DraftRequest != nil {
-		return t.DraftRequest.Source
 	}
 	if t.WatchOriginSource != "" {
 		return t.WatchOriginSource
