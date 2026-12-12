@@ -167,6 +167,7 @@ func (s *Server) recordStopped(e *Ended) {
 	if s.sup == nil {
 		return
 	}
+	s.sup.forgetCacheSession(e.Machine, e.Session)
 	if err := writeStopped(context.Background(), s.sup.db, e); err != nil {
 		log.Printf("record stopped session: %v", err)
 		return

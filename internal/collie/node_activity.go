@@ -221,12 +221,13 @@ func (sp *Super) forgetMachineAlerts(machineID string) {
 	sp.resGuard.mu.Lock()
 	delete(sp.resGuard.machines, machineID)
 	sp.resGuard.mu.Unlock()
+	sp.cacheGuard.forgetMachine(machineID)
 	sp.resourceAlertChanged()
 }
 
 // alertTagStillLive reports whether a paced alert notice tagged with
-// "guard:<machineKey>" or "node-offline:<machineID>" still identifies a
-// visible, unmuted alert at now.
+// "guard:<machineKey>", "node-offline:<machineID>" or
+// "cache-low:<machineID>:<session>" still identifies a visible, unmuted alert.
 func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
 	if tag == "" {
 		return true
@@ -249,6 +250,17 @@ func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
 		st := sp.nodes.machines[id]
 		live := st != nil && st.offline && st.alertVisible && !now.Before(st.mutedUntil)
 		sp.nodes.mu.Unlock()
+		return live
+	case strings.HasPrefix(tag, "cache-low:"):
+		key, ok := parseCacheAlertTag(tag)
+		if !ok {
+			return false
+		}
+		g := &sp.cacheGuard
+		g.mu.Lock()
+		st := g.sessions[key]
+		live := st != nil && st.alertLive() && !now.Before(st.mutedUntil)
+		g.mu.Unlock()
 		return live
 	default:
 		return true

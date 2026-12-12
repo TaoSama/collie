@@ -99,12 +99,14 @@ func (b usageBucket) total() int64 {
 }
 
 type tokenBucketsResponse struct {
-	Now        int64          `json:"now"`
-	InstanceID string         `json:"instance_id,omitempty"`
-	Seq        int64          `json:"seq"`
-	Full       bool           `json:"full,omitempty"`
-	Buckets    []usageBucket  `json:"buckets"`
-	Dirs       []usageDirInfo `json:"dirs,omitempty"`
+	Now        int64            `json:"now"`
+	InstanceID string           `json:"instance_id,omitempty"`
+	Seq        int64            `json:"seq"`
+	Full       bool             `json:"full,omitempty"`
+	Buckets    []usageBucket    `json:"buckets"`
+	Dirs       []usageDirInfo   `json:"dirs,omitempty"`
+	CacheSeq   int64            `json:"cache_seq,omitempty"`
+	CacheCalls []cacheCallEvent `json:"cache_calls,omitempty"`
 }
 
 type minuteStats struct {
@@ -132,7 +134,7 @@ type seenUsage struct {
 type lineParser func(sink usageSink, line []byte, f *meterFile, from time.Time)
 
 type usageSink interface {
-	addEvent(key, agent, provider, model, dir string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time)
+	addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time)
 }
 
 type meterFile struct {
@@ -142,6 +144,7 @@ type meterFile struct {
 	total   int64  // Codex: the running total last counted
 	model   string // Codex/Agy: last observed model
 	convID  string // Antigravity: conversation id from transcript path
+	session string // Claude: transcript conversation id
 	dir     string // starting cwd of the session
 	dirDone bool
 }
@@ -168,6 +171,12 @@ type tokenMeter struct {
 	bucketSeq int64
 	seen      map[string]seenUsage // reply → usage counted so far
 	seenAt    map[string]int64     // reply → its unix time, to forget it
+
+	// Cache-call monitoring starts at process launch so discovering an old
+	// transcript cannot replay a historical outage to the Hub.
+	cacheStart  time.Time
+	cacheSeq    int64
+	cacheEvents []cacheCallEvent
 }
 
 func newTokenMeterInstanceID() string {
@@ -191,6 +200,7 @@ func newTokenMeter(home string) *tokenMeter {
 		bucketMod:  map[usageBucketKey]int64{},
 		seen:       map[string]seenUsage{},
 		seenAt:     map[string]int64{},
+		cacheStart: time.Now(),
 	}
 }
 
@@ -343,7 +353,7 @@ func (m *tokenMeter) walk(root string, from time.Time, parse lineParser) {
 		}
 		f := m.files[p]
 		if f == nil {
-			f = &meterFile{parse: parse}
+			f = &meterFile{parse: parse, session: strings.TrimSuffix(filepath.Base(p), ".jsonl")}
 			m.files[p] = f
 		}
 		m.update(p, f, fi, from)
@@ -545,7 +555,7 @@ func tokenProviderForModel(model, fallback string) string {
 	return fallback
 }
 
-func (m *tokenMeter) addEvent(key, agent, provider, model, dir string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time) {
+func (m *tokenMeter) addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time) {
 	tokens := inTok + outTok + cacheRead + cacheWrite
 	if tokens <= 0 || at.Before(from) {
 		return
@@ -605,6 +615,10 @@ func (m *tokenMeter) addEvent(key, agent, provider, model, dir string, at time.T
 			cacheInput: cacheInput,
 		}
 	}
+	if dReq == 1 && agent == "claude" {
+		m.recordCacheCallLocked(session, at, inTok, cacheRead, cacheWrite)
+	}
+	m.seenAt[key] = at.Unix()
 
 	m.minutes[minKey] += dt
 	ms.tokens += dt
@@ -644,7 +658,6 @@ func (m *tokenMeter) addEvent(key, agent, provider, model, dir string, at time.T
 	m.buckets[bk] = b
 	m.bucketSeq++
 	m.bucketMod[bk] = m.bucketSeq
-	m.seenAt[key] = at.Unix()
 }
 
 // claudeLine: an assistant line's usage, the most its message's lines say.
@@ -684,7 +697,7 @@ func claudeLine(sink usageSink, line []byte, f *meterFile, from time.Time) {
 	u := v.Message.Usage
 	cacheIn := u.Input + u.CacheWrite + u.CacheRead
 	prov := tokenProviderForModel(v.Message.Model, "claude")
-	sink.addEvent("c:"+v.Message.ID, "claude", prov, v.Message.Model, f.dir, v.Timestamp, u.Input, u.Output, u.CacheRead, u.CacheWrite, cacheIn, from)
+	sink.addEvent("c:"+v.Message.ID, "claude", prov, v.Message.Model, f.dir, f.session, v.Timestamp, u.Input, u.Output, u.CacheRead, u.CacheWrite, cacheIn, from)
 }
 
 // codexLine: a token_count whose running total moved counts its last reply.
@@ -761,7 +774,7 @@ func codexLine(sink usageSink, line []byte, f *meterFile, from time.Time) {
 	}
 	prov := tokenProviderForModel(f.model, "codex")
 	key := "x:" + v.Timestamp.Format(time.RFC3339Nano) + ":" + strconv.FormatInt(total, 10)
-	sink.addEvent(key, "codex", prov, model, f.dir, v.Timestamp, uncachedIn, outTok, last.CacheRead, last.CacheWrite, cacheIn, from)
+	sink.addEvent(key, "codex", prov, model, f.dir, f.session, v.Timestamp, uncachedIn, outTok, last.CacheRead, last.CacheWrite, cacheIn, from)
 }
 
 // agyLine: an Antigravity PLANNER_RESPONSE or CHECKPOINT step's token counts.
@@ -796,7 +809,7 @@ func agyLine(sink usageSink, line []byte, f *meterFile, from time.Time) {
 	cacheIn := v.InputTokens + v.CacheReadTokens + v.CacheWriteTokens
 	prov := tokenProviderForModel(model, "antigravity")
 	key := "a:" + f.convID + ":" + strconv.Itoa(v.StepIndex) + ":" + v.Type
-	sink.addEvent(key, "antigravity", prov, model, f.dir, v.CreatedAt, v.InputTokens, v.OutputTokens, v.CacheReadTokens, v.CacheWriteTokens, cacheIn, from)
+	sink.addEvent(key, "antigravity", prov, model, f.dir, f.convID, v.CreatedAt, v.InputTokens, v.OutputTokens, v.CacheReadTokens, v.CacheWriteTokens, cacheIn, from)
 }
 
 // forget drops minutes, buckets and replies older than from, and files not written to since.
@@ -892,7 +905,7 @@ func (m *tokenMeter) report(now time.Time) tokenReport {
 // bucketsSince returns all 1-minute buckets modified after sinceSeq (or all
 // in-memory live buckets when sinceSeq <= 0), plus resolved project metadata.
 func (m *tokenMeter) bucketsSince(sinceSeq int64, now time.Time) tokenBucketsResponse {
-	return m.bucketsSinceCursor(sinceSeq, "", now)
+	return m.bucketsSinceCursor(sinceSeq, 0, "", now)
 }
 
 // bucketsSinceCursor filters buckets using both sequence cursor and process
@@ -900,14 +913,16 @@ func (m *tokenMeter) bucketsSince(sinceSeq int64, now time.Time) tokenBucketsRes
 // sequence has already caught up to or exceeded the hub's previous cursor.
 // Buckets older than usageLiveHourFloor(now) are excluded so replay never
 // overlaps hours already rolled up by usageDB.Maintain.
-func (m *tokenMeter) bucketsSinceCursor(sinceSeq int64, sinceInst string, now time.Time) tokenBucketsResponse {
+func (m *tokenMeter) bucketsSinceCursor(sinceSeq, sinceCacheSeq int64, sinceInst string, now time.Time) tokenBucketsResponse {
 	liveFloor := usageLiveHourFloor(now)
 	m.mu.Lock()
 	inst := m.instanceID
 	seq := m.bucketSeq
 	effectiveSince := sinceSeq
+	effectiveCacheSince := sinceCacheSeq
 	if sinceInst != "" && sinceInst != inst {
 		effectiveSince = 0
+		effectiveCacheSince = 0
 	}
 	full := effectiveSince <= 0
 	var out []usageBucket
@@ -923,6 +938,13 @@ func (m *tokenMeter) bucketsSinceCursor(sinceSeq int64, sinceInst string, now ti
 			}
 		}
 	}
+	var cacheCalls []cacheCallEvent
+	for _, call := range m.cacheEvents {
+		if call.Seq > effectiveCacheSince {
+			cacheCalls = append(cacheCalls, call)
+		}
+	}
+	cacheSeq := m.cacheSeq
 	m.mu.Unlock()
 	if out == nil {
 		out = []usageBucket{}
@@ -934,6 +956,8 @@ func (m *tokenMeter) bucketsSinceCursor(sinceSeq int64, sinceInst string, now ti
 		Full:       full,
 		Buckets:    out,
 		Dirs:       m.dirs.snapshot(dirs),
+		CacheSeq:   cacheSeq,
+		CacheCalls: cacheCalls,
 	}
 }
 
@@ -943,7 +967,7 @@ type backfillSink struct {
 	seen    map[string]seenUsage
 }
 
-func (s *backfillSink) addEvent(key, agent, provider, model, dir string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time) {
+func (s *backfillSink) addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time) {
 	tokens := inTok + outTok + cacheRead + cacheWrite
 	if tokens <= 0 || at.Before(from) {
 		return
@@ -1106,6 +1130,7 @@ func (s *Server) getTokenBuckets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
+	sinceCache, _ := strconv.ParseInt(q.Get("cache_since"), 10, 64)
 	sinceInst := strings.TrimSpace(q.Get("instance"))
-	writeJSON(w, 200, s.sysmon.meter.bucketsSinceCursor(since, sinceInst, now))
+	writeJSON(w, 200, s.sysmon.meter.bucketsSinceCursor(since, sinceCache, sinceInst, now))
 }

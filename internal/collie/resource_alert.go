@@ -57,7 +57,16 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	}
 	sp.resGuard.mu.Unlock()
 	items = append(items, sp.nodeAlertViews(now)...)
+	items = append(items, sp.cacheAlertViews(now)...)
 	sortResourceAlerts(items)
+	machines := map[string]struct{}{}
+	for _, item := range items {
+		machines[orStr(item.MachineID, item.Machine)] = struct{}{}
+	}
+	if len(items) > 0 && len(machines) == 1 && items[0].Kind == "cache_low" {
+		// The bar uses the first summary as its title on a single machine.
+		items[0].Reason = items[0].Machine + "；" + cacheGuardAdvice
+	}
 	return items
 }
 
@@ -118,7 +127,7 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	if body.Kind == "" {
 		body.Kind = "resource_critical"
 	}
-	if body.Kind != "resource_critical" && body.Kind != "node_offline" {
+	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported alert kind"})
 		return
 	}
@@ -133,6 +142,11 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	now := s.sup.now()
 	if body.Kind == "node_offline" {
 		if !s.sup.muteNodeAlert(machineID, now) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+	} else if body.Kind == "cache_low" {
+		if !s.sup.muteCacheAlerts(machineID, now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}

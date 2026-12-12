@@ -645,7 +645,7 @@ func TestUsageReplayDoesNotClobberArchivedHour(t *testing.T) {
 	meter.bucketSeq = 2
 	meter.mu.Unlock()
 
-	resp := meter.bucketsSinceCursor(0, "", now)
+	resp := meter.bucketsSinceCursor(0, 0, "", now)
 	if len(resp.Buckets) != 1 || resp.Buckets[0].TS != bkLive.TS {
 		t.Fatalf("bucketsSinceCursor leaked archived-zone bucket: %+v", resp.Buckets)
 	}
