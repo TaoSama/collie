@@ -146,8 +146,14 @@ internal data class VersionedSuper(val version: Long, val payload: JSONObject)
  * read's version so a stale REST response can never overwrite a newer SSE snapshot. If one waiter
  * cancels, the HTTP call stays alive for remaining waiters; once the last waiter cancels or the
  * session ends, it cancels at once.
+ *
+ * [isCurrent] is evaluated inside the slot lock before replacing another session's entry, so a
+ * read from an already superseded pairing cannot cancel the live session's in-flight read.
  */
-internal class SharedSuperRead(private val scope: CoroutineScope) {
+internal class SharedSuperRead(
+    private val scope: CoroutineScope,
+    private val isCurrent: (PairedSession) -> Boolean = { true },
+) {
     private val lock = Any()
     private var active: Entry? = null
 
@@ -159,29 +165,40 @@ internal class SharedSuperRead(private val scope: CoroutineScope) {
 
     suspend fun await(session: PairedSession, read: suspend () -> VersionedSuper): VersionedSuper {
         var stale: Deferred<VersionedSuper>? = null
-        val entry = synchronized(lock) {
+        val entry: Entry? = synchronized(lock) {
             val current = active?.takeIf {
                 it.session === session && !it.deferred.isCompleted && !it.deferred.isCancelled
             }
-            if (current != null) {
-                current.waiters++
-                current
-            } else {
-                stale = active?.takeIf { it.session !== session }?.deferred
-                lateinit var created: Entry
-                val deferred = scope.async(start = CoroutineStart.LAZY) {
-                    try {
-                        read()
-                    } finally {
-                        synchronized(lock) {
-                            if (active === created) active = null
+            val slot = active
+            when {
+                current != null -> {
+                    current.waiters++
+                    current
+                }
+                slot != null && slot.session !== session && !isCurrent(session) ->
+                    // The caller's pairing was superseded: never replace or
+                    // cancel the live session's read.
+                    null
+                else -> {
+                    stale = active?.takeIf { it.session !== session }?.deferred
+                    lateinit var created: Entry
+                    val deferred = scope.async(start = CoroutineStart.LAZY) {
+                        try {
+                            read()
+                        } finally {
+                            synchronized(lock) {
+                                if (active === created) active = null
+                            }
                         }
                     }
+                    created = Entry(session, deferred, waiters = 1)
+                    active = created
+                    created
                 }
-                created = Entry(session, deferred, waiters = 1)
-                active = created
-                created
             }
+        }
+        if (entry == null) {
+            throw CancellationException("super read superseded by a newer pairing session")
         }
         stale?.cancel()
         entry.deferred.start()

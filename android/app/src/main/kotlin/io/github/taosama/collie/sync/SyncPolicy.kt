@@ -6,6 +6,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -60,8 +61,15 @@ internal object SyncPolicy {
  * Coalesces concurrent 401 re-checks within the same [PairedSession] so a burst of transient
  * unauthorized responses triggers one delayed `verifySession` probe, and unpairing cancels any
  * in-flight check immediately.
+ *
+ * [isCurrent] is evaluated inside the slot lock before replacing another session's entry: a
+ * callback from an already superseded pairing neither takes the slot nor cancels the live
+ * session's re-check.
  */
-internal class SessionAuthRecheck(private val scope: CoroutineScope) {
+internal class SessionAuthRecheck(
+    private val scope: CoroutineScope,
+    private val isCurrent: (PairedSession) -> Boolean = { true },
+) {
     private val lock = Any()
     private var active: Entry? = null
 
@@ -77,34 +85,43 @@ internal class SessionAuthRecheck(private val scope: CoroutineScope) {
         onUnreachable: suspend () -> Unit = {},
     ): Deferred<SessionAuthStatus> {
         var stale: Deferred<SessionAuthStatus>? = null
-        val entry = synchronized(lock) {
+        val entry: Entry? = synchronized(lock) {
             val current = active?.takeIf {
                 it.session === session && !it.deferred.isCompleted && !it.deferred.isCancelled
             }
-            if (current != null) {
-                current
-            } else {
-                stale = active?.takeIf { it.session !== session }?.deferred
-                lateinit var created: Entry
-                val deferred = scope.async(start = CoroutineStart.LAZY) {
-                    val status = try {
-                        check()
-                    } finally {
-                        synchronized(lock) {
-                            if (active === created) active = null
+            val slot = active
+            when {
+                current != null -> current
+                slot != null && slot.session !== session && !isCurrent(session) ->
+                    // A stale callback from an unpair/re-pair superseded session: the
+                    // live session owns the slot and its check must keep running.
+                    null
+                else -> {
+                    stale = active?.takeIf { it.session !== session }?.deferred
+                    lateinit var created: Entry
+                    val deferred = scope.async(start = CoroutineStart.LAZY) {
+                        val status = try {
+                            check()
+                        } finally {
+                            synchronized(lock) {
+                                if (active === created) active = null
+                            }
                         }
+                        when (status) {
+                            SessionAuthStatus.REVOKED -> withContext(NonCancellable) { onRevoked() }
+                            SessionAuthStatus.UNREACHABLE -> onUnreachable()
+                            SessionAuthStatus.VALID -> Unit
+                        }
+                        status
                     }
-                    when (status) {
-                        SessionAuthStatus.REVOKED -> withContext(NonCancellable) { onRevoked() }
-                        SessionAuthStatus.UNREACHABLE -> onUnreachable()
-                        SessionAuthStatus.VALID -> Unit
-                    }
-                    status
+                    created = Entry(session, deferred)
+                    active = created
+                    created
                 }
-                created = Entry(session, deferred)
-                active = created
-                created
             }
+        }
+        if (entry == null) {
+            return CompletableDeferred(SessionAuthStatus.REVOKED)
         }
         stale?.cancel()
         entry.deferred.start()
