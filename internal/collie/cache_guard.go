@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -108,11 +109,14 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		g.pending = map[string][]cacheCallEvent{}
 	}
 	previous := g.pending[machine]
+	if instance != "" && g.instances[machine] != instance {
+		previous = nil
+	}
+	delete(g.pending, machine)
 	if len(calls) == 0 && len(previous) == 0 {
 		g.mu.Unlock()
 		return
 	}
-	delete(g.pending, machine)
 	g.mu.Unlock()
 
 	now := sp.now()
@@ -186,6 +190,9 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		}
 		st := g.sessions[key]
 		if hit >= cacheGuardMinHit {
+			nextPending = slices.DeleteFunc(nextPending, func(pending cacheCallEvent) bool {
+				return pending.Session == call.Session
+			})
 			if st == nil {
 				continue
 			}

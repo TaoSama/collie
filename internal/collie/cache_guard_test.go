@@ -281,6 +281,63 @@ func TestCacheGuardUnresolvedAttributionReplaysNextCollection(t *testing.T) {
 	}
 }
 
+func TestCacheGuardPendingLowCallsResetOnHealthyCall(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	available := false
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, available
+	}
+	calls := make([]cacheCallEvent, 0, cacheGuardWindow)
+	for i := 0; i < cacheGuardWindow-1; i++ {
+		calls = append(calls, cacheCallEvent{Seq: int64(i + 1), Session: "sess-router", Input: 90, CacheRead: 10})
+	}
+	calls = append(calls, cacheCallEvent{Seq: cacheGuardWindow, Session: "sess-router", Input: 20, CacheRead: 80})
+	sp.observeCacheCalls(t.Context(), "", "inst-1", calls)
+
+	available = true
+	sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+		Seq: cacheGuardWindow + 1, Session: "sess-router", Input: 90, CacheRead: 10,
+	}})
+	if views := sp.cacheAlertViews(now); len(views) != 0 {
+		t.Fatalf("healthy call did not cut pending streak: %+v", views)
+	}
+	sp.cacheGuard.mu.Lock()
+	defer sp.cacheGuard.mu.Unlock()
+	st := sp.cacheGuard.sessions[cacheSessionKey{Session: "sess-router"}]
+	if st == nil || st.lowStreak != 1 {
+		t.Fatalf("streak after healthy reset and one low call = %+v, want 1", st)
+	}
+}
+
+func TestCacheGuardPendingLowCallsResetOnCollectorInstance(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	available := false
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, available
+	}
+	calls := make([]cacheCallEvent, cacheGuardWindow-1)
+	for i := range calls {
+		calls[i] = cacheCallEvent{Seq: int64(i + 1), Session: "sess-router", Input: 90, CacheRead: 10}
+	}
+	sp.observeCacheCalls(t.Context(), "", "old-instance", calls)
+
+	available = true
+	sp.observeCacheCalls(t.Context(), "", "new-instance", []cacheCallEvent{{
+		Seq: 1, Session: "sess-router", Input: 90, CacheRead: 10,
+	}})
+	if views := sp.cacheAlertViews(now); len(views) != 0 {
+		t.Fatalf("old collector pending calls crossed instance boundary: %+v", views)
+	}
+	sp.cacheGuard.mu.Lock()
+	defer sp.cacheGuard.mu.Unlock()
+	st := sp.cacheGuard.sessions[cacheSessionKey{Session: "sess-router"}]
+	if st == nil || st.lowStreak != 1 {
+		t.Fatalf("streak after new instance and one low call = %+v, want 1", st)
+	}
+}
+
 func TestCacheGuardHealthyUnmanagedSessionsAreNotRetained(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
 	sp := newActivityTestSuper(t, now)
