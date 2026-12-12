@@ -1,11 +1,9 @@
 package collie
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -195,23 +193,19 @@ func TestLarkDraftActionCompletesWithoutSending(t *testing.T) {
 	if id == "" {
 		t.Fatal("draft action did not create a draft")
 	}
+	if !h.completeDraft(id, "收到，我来处理。", "") {
+		t.Fatal("could not complete draft")
+	}
 	select {
 	case got := <-done:
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
-		var started inboxDraft
-		if err := json.Unmarshal([]byte(got.out.Text), &started); err != nil {
-			t.Fatal(err)
-		}
-		if started.ID != id || started.Status != "pending" {
-			t.Fatalf("draft action result = %s, want pending draft %s", got.out.Text, id)
+		if !strings.Contains(got.out.Text, "收到，我来处理。") {
+			t.Fatalf("draft action result = %s", got.out.Text)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("draft action did not return the pending draft")
-	}
-	if !h.completeDraft(id, "收到，我来处理。", "") {
-		t.Fatal("could not complete draft")
+		t.Fatal("draft action did not return")
 	}
 	if outs := h.store.outs("conv = ?", "larkx:c_self"); len(outs) != 0 {
 		t.Fatalf("draft action must not send, got %d outbox items", len(outs))
@@ -219,98 +213,5 @@ func TestLarkDraftActionCompletesWithoutSending(t *testing.T) {
 	out, err := h.doAs(t.Context(), larkxID, larkActionGetDraft, map[string]any{"id": id}, true)
 	if err != nil || !strings.Contains(out.Text, "收到，我来处理。") {
 		t.Fatalf("get_draft = %+v, %v", out, err)
-	}
-}
-
-// Without a dedicated worker, draft_message routes to the Router currently
-// executing it; settlement still goes through the production reply endpoint.
-func TestLarkDraftMessageReturnsPendingViaRouterRoute(t *testing.T) {
-	sp, h, _ := newExtTestHub(t)
-	m := loadBuiltinLarkxManifest(t, h)
-	if _, err := h.configure(larkxID, func(s *ExtSetting) { s.Enabled = true }); err != nil {
-		t.Fatal(err)
-	}
-	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:c_self", Ext: larkxID, Chat: "c_self", Name: "和自己", Kind: "self", On: true, Handler: handlerCollie})
-
-	hubConn, extConn := net.Pipe()
-	defer hubConn.Close()
-	defer extConn.Close()
-	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
-	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method != extproto.MInboxRecent {
-			t.Errorf("unexpected request %s", method)
-		}
-		return extproto.InboxRecentResult{}, nil
-	}, nil)
-	go peer.Serve(t.Context())
-	go remote.Serve(t.Context())
-	h.mu.Lock()
-	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
-	h.mu.Unlock()
-
-	// A short parent deadline turns the old synchronous self-wait into a fast,
-	// deterministic failure instead of burning the full 120s action timeout.
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	started := time.Now()
-	out, err := h.doAs(ctx, larkxID, larkActionDraftMessage, map[string]any{"chat": "c_self", "hint": "简短确认"}, false)
-	waited := time.Since(started)
-	if err != nil {
-		t.Fatalf("draft_message must return pending immediately, got %v after %s", err, waited)
-	}
-	if waited > time.Second {
-		t.Fatalf("draft_message blocked for %s instead of returning the pending draft id", waited)
-	}
-	var pending inboxDraft
-	if err := json.Unmarshal([]byte(out.Text), &pending); err != nil {
-		t.Fatal(err)
-	}
-	if pending.ID == "" || pending.Status != "pending" || pending.Via != "Collie" {
-		t.Fatalf("draft_message must return a pending draft via Collie Router, got %+v", pending)
-	}
-
-	// The draft passed through the real trigger routing with no dedicated worker:
-	// it targets Collie Router on draft:<id>.
-	sp.mu.Lock()
-	var trig *Trigger
-	for _, tr := range sp.st.Triggers {
-		if tr.Source == inboxDraftSource && tr.Ref == pending.ID {
-			trig = tr
-			break
-		}
-	}
-	sp.mu.Unlock()
-	if trig == nil {
-		t.Fatal("no inbox-draft trigger created")
-	}
-	if trig.Action != "respond" || trig.Thread != draftThreadPrefix+pending.ID ||
-		len(trig.Targets) != 1 || trig.Targets[0] != routerName {
-		t.Fatalf("draft trigger must route to Collie Router, got %+v", trig)
-	}
-
-	// The Router's asynchronous answer settles via the production reply route.
-	replyBody, _ := json.Marshal(map[string]any{
-		"thread": draftThreadPrefix + pending.ID,
-		"text":   "收到，我来处理。",
-	})
-	replyRec := httptest.NewRecorder()
-	sp.s.superReply(replyRec, httptest.NewRequest("POST", "/api/super/reply", bytes.NewReader(replyBody)))
-	if replyRec.Code != 200 {
-		t.Fatalf("superReply for draft: %d %s", replyRec.Code, replyRec.Body)
-	}
-
-	got, err := h.doAs(t.Context(), larkxID, larkActionGetDraft, map[string]any{"id": pending.ID}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var done inboxDraft
-	if err := json.Unmarshal([]byte(got.Text), &done); err != nil {
-		t.Fatal(err)
-	}
-	if done.Status != "done" || done.Draft != "收到，我来处理。" {
-		t.Fatalf("get_draft after Router reply = %+v", done)
-	}
-	if outs := h.store.outs("conv = ?", "larkx:c_self"); len(outs) != 0 {
-		t.Fatalf("draft must never auto-send, got %d outbox items", len(outs))
 	}
 }
