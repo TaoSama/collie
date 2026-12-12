@@ -38,6 +38,7 @@ jobs:
           sh scripts/release.sh "$version" --dry
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Exercise Darwin signing with a disposable identity
+        timeout-minutes: 2
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -50,7 +51,10 @@ jobs:
           openssl="$(brew --prefix openssl@3)/bin/openssl"
           "$openssl" rand -hex 20 > "$scratch/password"
           "$openssl" req -new -x509 -newkey rsa:2048 -noenc -days 1 \
-            -subj '/CN=Duomu Candidate Signing' -addext 'extendedKeyUsage=critical,codeSigning' \
+            -subj '/CN=Duomu Candidate Signing' \
+            -addext 'basicConstraints=critical,CA:FALSE' \
+            -addext 'keyUsage=critical,digitalSignature' \
+            -addext 'extendedKeyUsage=critical,codeSigning' \
             -keyout "$scratch/key.pem" -out "$scratch/cert.pem"
           "$openssl" pkcs12 -export -legacy -inkey "$scratch/key.pem" -in "$scratch/cert.pem" \
             -out "$scratch/sign.p12" -passout "file:$scratch/password"
@@ -70,7 +74,7 @@ jobs:
           name: release-candidate-${{ runner.os }}
           path: dist/
           if-no-files-found: error
-      - name: Remove the runner's public signing trust
+      - name: Remove the public certificate file
         if: always() && runner.os == 'macOS'
         shell: bash
         run: |

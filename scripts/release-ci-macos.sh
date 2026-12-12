@@ -7,16 +7,8 @@ trust_release_leaf() {
   openssl="$(brew --prefix openssl@3)/bin/openssl"
   "$openssl" pkcs12 -legacy -in "$1" -passin "file:$2" -clcerts -nokeys |
     "$openssl" x509 -out "$release_ci_leaf"
-  sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$release_ci_keychain" "$release_ci_leaf"
-  touch "$release_ci_leaf.trusted"
+  sudo -n security add-trusted-cert -d -r trustRoot -p codeSign -k "$release_ci_keychain" "$release_ci_leaf"
 }
 
-remove_release_leaf() {
-  local fingerprint
-  if [[ -f "$release_ci_leaf.trusted" ]]; then
-    fingerprint=$(openssl x509 -in "$release_ci_leaf" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)
-    sudo security remove-trusted-cert -d "$release_ci_leaf"
-    sudo security delete-certificate -Z "$fingerprint" "$release_ci_keychain"
-  fi
-  rm -f "$release_ci_leaf" "$release_ci_leaf.trusted"
-}
+# Hosted runners use a fresh VM per job. System trust is discarded with the VM.
+remove_release_leaf() { rm -f "$release_ci_leaf"; }
