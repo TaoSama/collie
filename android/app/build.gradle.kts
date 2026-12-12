@@ -71,6 +71,7 @@ android {
         applicationId = vivoSuperxApplicationId ?: "io.github.taosama.collie"
         minSdk = 36
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt() ?: 14
         versionName = providers.environmentVariable("ANDROID_VERSION_NAME").getOrElse("0.1.13")
         resValue("string", "app_name", "Duomu")
@@ -163,6 +164,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.work:work-runtime-ktx:2.11.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

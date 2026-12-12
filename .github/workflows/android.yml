@@ -3,10 +3,10 @@ name: Android
 on:
   push:
     branches: ['**']
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'scripts/android/**', 'internal/collie/fixture_hub_test.go', '.github/workflows/android.yml']
     tags: ['android-v*']
   pull_request:
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'scripts/android/**', 'internal/collie/fixture_hub_test.go', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -39,6 +39,60 @@ jobs:
           name: collie-android-dev-debug
           path: android/app/build/outputs/apk/dev/debug/*.apk
           if-no-files-found: error
+
+  emulator:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'emulator platform-tools platforms;android-36 build-tools;36.0.0 system-images;android-36;google_apis;x86_64'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Record fixture and assemble emulator APKs
+        run: |
+          COLLIE_FIXTURE_COMPACT=1 COLLIE_FIXTURE_RECORDING="$RUNNER_TEMP/hub.jsonl" \
+            go test ./internal/collie -run '^TestRecordFixtureHub$' -count=1 -v
+          cd android
+          ./gradlew --no-daemon assembleDevDebug assembleDevDebugAndroidTest
+      - name: Run installation and Hub replay checks
+        env:
+          ANDROID_SERIAL: emulator-5554
+        run: |
+          sudo chmod a+rw /dev/kvm
+          echo no | avdmanager create avd -n duomu-ci -k 'system-images;android-36;google_apis;x86_64'
+          emulator -avd duomu-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || kill "$emulator_pid"; wait "$emulator_pid" || true' EXIT
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb shell input keyevent 82
+          sh scripts/android/device-check.sh --serial "$ANDROID_SERIAL" \
+            --apk android/app/build/outputs/apk/dev/debug/app-dev-debug.apk \
+            --screenshot "$RUNNER_TEMP/launch.png"
+          adb install -r android/app/build/outputs/apk/androidTest/dev/debug/app-dev-debug-androidTest.apk
+          adb shell am instrument -w -r -e hubRecording "$(base64 -w0 "$RUNNER_TEMP/hub.jsonl")" \
+            io.github.taosama.collie.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/instrumentation.log"
+          grep -F 'OK (1 test)' "$RUNNER_TEMP/instrumentation.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-emulator-evidence
+          path: |
+            ${{ runner.temp }}/emulator.log
+            ${{ runner.temp }}/instrumentation.log
+            ${{ runner.temp }}/launch.png
 
   package:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'android-v')
