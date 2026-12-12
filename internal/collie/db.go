@@ -58,6 +58,8 @@ CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)
       AND COALESCE(json_extract(data, '$.removed'), 0) = 0
       AND thread != 'workbench:asks'
       AND trim(COALESCE(data->>'text', '')) != '';
+CREATE INDEX IF NOT EXISTS entries_auto_pick_receipts ON entries(data->>'$.auto_pick.receipt_seq')
+    WHERE json_valid(data) AND data->>'$.auto_pick.state' = 'fired' AND data->>'$.auto_pick.receipt_seq' IS NOT NULL;
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);

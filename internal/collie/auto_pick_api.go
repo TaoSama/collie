@@ -101,7 +101,7 @@ func (s *Server) superAutoPickReceipts(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	if !query.Has("after") {
 		var cursor int64
-		if err := sp.db.QueryRow(`SELECT COALESCE(MAX(n),0) FROM entries WHERE data->>'$.auto_pick.state' = 'fired'`).Scan(&cursor); err != nil {
+		if err := sp.db.QueryRow(`SELECT COALESCE(MAX(data->>'$.auto_pick.receipt_seq'),0) FROM entries WHERE json_valid(data) AND data->>'$.auto_pick.state' = 'fired'`).Scan(&cursor); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -114,7 +114,7 @@ func (s *Server) superAutoPickReceipts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const pageSize = 50
-	rows, err := sp.db.Query(`SELECT n,data FROM entries WHERE n > ? AND data->>'$.auto_pick.state' = 'fired' ORDER BY n LIMIT ?`, after, pageSize+1)
+	rows, err := sp.db.Query(`SELECT data->>'$.auto_pick.receipt_seq',data FROM entries WHERE json_valid(data) AND data->>'$.auto_pick.receipt_seq' > ? AND data->>'$.auto_pick.state' = 'fired' ORDER BY data->>'$.auto_pick.receipt_seq' LIMIT ?`, after, pageSize+1)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

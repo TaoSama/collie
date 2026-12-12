@@ -280,7 +280,7 @@ func TestAutoPickReceiptCursorAndPagination(t *testing.T) {
 	sp, db, call := newPendingTestEnv(t)
 	base := time.Now()
 	for i := 0; i < 51; i++ {
-		entry := &Entry{ID: fmt.Sprintf("e%d", i+1), Role: "collie", Thread: mainThread, Text: "receipt", At: base, Options: []string{"A"}, AutoPick: &AutoPick{Choice: "A", State: autoPickFired, SettledAt: base}}
+		entry := &Entry{ID: fmt.Sprintf("e%d", i+1), Role: "collie", Thread: mainThread, Text: "receipt", At: base, Options: []string{"A"}, AutoPick: &AutoPick{Choice: "A", State: autoPickFired, SettledAt: base, ReceiptSeq: int64(i + 1)}}
 		if err := writeEntryForAutoPickTest(db, entry); err != nil {
 			t.Fatal(err)
 		}
@@ -311,6 +311,52 @@ func TestAutoPickReceiptCursorAndPagination(t *testing.T) {
 		t.Fatalf("initialization replayed history: %+v", page)
 	}
 	_ = sp
+}
+
+func TestAutoPickReceiptCursorFollowsFireOrder(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	longCard := createTestAutoPick(t, sp, "先创建但后到期的卡")
+	shortCard := createTestAutoPick(t, sp, "后创建但先到期的卡")
+	if err := fireTestAutoPick(t, sp, shortCard); err != nil {
+		t.Fatal(err)
+	}
+	var first struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+	}
+	rec := call(http.MethodGet, "/api/super/auto-picks?after=0", nil)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &first) != nil {
+		t.Fatalf("first receipt page = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(first.Receipts) != 1 || first.Receipts[0].ID != shortCard.ID || first.Cursor <= 0 {
+		t.Fatalf("first receipt page = %+v, want only %s", first, shortCard.ID)
+	}
+	if err := fireTestAutoPick(t, sp, longCard); err != nil {
+		t.Fatal(err)
+	}
+	var second struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+		HasMore  bool              `json:"has_more"`
+	}
+	rec = call(http.MethodGet, fmt.Sprintf("/api/super/auto-picks?after=%d", first.Cursor), nil)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &second) != nil {
+		t.Fatalf("second receipt page = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(second.Receipts) != 1 || second.Receipts[0].ID != longCard.ID || second.Cursor <= first.Cursor || second.HasMore {
+		t.Fatalf("late-firing older card was skipped: first=%+v second=%+v want %s", first, second, longCard.ID)
+	}
+	var initial struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+	}
+	rec = call(http.MethodGet, "/api/super/auto-picks", nil)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &initial) != nil {
+		t.Fatalf("receipt initialization = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(initial.Receipts) != 0 || initial.Cursor != second.Cursor {
+		t.Fatalf("initialization = %+v, want empty page at cursor %d", initial, second.Cursor)
+	}
 }
 
 func writeEntryForAutoPickTest(db *sql.DB, entry *Entry) error {

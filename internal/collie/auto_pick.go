@@ -31,6 +31,7 @@ type AutoPick struct {
 	TimerID       string              `json:"timer_id"`
 	State         string              `json:"state"`
 	SettledAt     time.Time           `json:"settled_at,omitzero"`
+	ReceiptSeq    int64               `json:"receipt_seq,omitempty"`
 	InvalidatedAt time.Time           `json:"invalidated_at,omitzero"`
 	Correction    *AutoPickCorrection `json:"correction,omitempty"`
 }
