@@ -8,6 +8,48 @@ description: |
 
 # Collie 部署上线（hub + 全部 node）
 
+## GitHub Actions 发布与单命令部署
+
+切换前等现有单队列完成当时的发布与部署。合并代码和本流程后，在 devbox 上准备发布说明定时任务，再开启仓库变量 `DUOMU_CI_RELEASE_ENABLED=true`。此后，同仓库 `main` 的 push 通过 Go workflow 后，由 Publish desktop release 串行构建、签名、装包核验并发布。新提交会替代尚未发布的旧提交。同一提交的公开 Release 已有六项完整资产时跳过。若只推了标签、留下草稿或资产不全，重跑原作业会复用该版本并补齐资产。例如创建请求返回 500 时，先查询现有草稿，再继续上传。CI 启用后停止手工打标签。单队列继续从已发布版本部署。
+
+从 devbox 仓库目录执行。预置 `COLLIE_DEPLOY_SSH`、`COLLIE_DEPLOY_HUB_ADDR` 和 `COLLIE_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
+
+```sh
+sh scripts/deploy.sh "$V"
+```
+
+追加 `--dry-run` 可核对待部署版本、全机在线、hub 可执行文件和 Router 空闲（`idle` 或 `done`）。正常部署固定使用该版本，校验来源提交、下载摘要和已安装版本。hub 的锁覆盖整个过程，Router 等待上限 10 分钟，hub 正常只重启一次，Router 节点最后处理。若 hub 启动核验失败，脚本恢复旧二进制后返回非零。
+
+- 退出 0 时记录版本、hub PID 和核对结果。
+- 退出 10 时检查是否已有部署或 Router 正忙。
+- 退出 20 时核对网络、Release 发现及节点重连。确认状态后重跑同一命令。
+- 退出 30 时核对版本与降级门禁、摘要、构建元数据、hub 启动和静态资源。若已恢复旧二进制，先排查启动故障。
+
+### devbox 发布说明定时任务
+
+CI 发布页先展示现有安装说明。Collie 的定时入口用于向 Router 或 worker 投递文本。这里沿用用户级 systemd oneshot，每次直接运行核对脚本，并补查机器离线期间的发布。
+
+以本机实际路径填写 `~/.config/duomu/release-notes.env`。服务不会加载交互 shell。以下值为配置示例。
+
+```ini
+DUOMU_RELEASE_CHECKOUT=/absolute/path/to/duomu
+PATH=/absolute/path/to/node/bin:/absolute/path/to/gh/bin:/absolute/path/to/claude-and-collie/bin:/usr/bin:/bin
+```
+
+SSH、代理和 Claude 沿用本机已验证的配置。需要代理时在该文件设置 HTTP(S)_PROXY 和 NO_PROXY。需要指定已登录 Claude 的配置目录时设置 CLAUDE_CONFIG_DIR。服务使用现有 gh 与 Claude 登录。确保 PATH 上的 Collie 含 `say --client-id`，并沿用设备配对目录或通过 COLLIE_HOME 指向它。不要把令牌写入环境文件。补写失败经该节点的已配对 CLI 投递到主对话，重试会用同一个消息 ID。安装以下两个用户级 unit。
+
+```sh
+install -d "$HOME/.config/systemd/user"
+install -m 644 scripts/release-systemd/duomu-release-notes.* "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now duomu-release-notes.timer
+```
+
+每五分钟检查新 Release，按实际发布区间生成中英文并核对行为、平台与禁词，通过才写回。若收到失败事件，查看 devbox 的 `journalctl --user -u duomu-release-notes` 和用户状态目录的 `rejected.json`，保留原安装说明直至人工核对。
+
+回退时关闭仓库变量并停用上述 timer，等正在发布的作业结束，核对已有 tag 与 Release，再按下文恢复本地签名发布。
+
+
 从仓库根目录的 `CLAUDE.local.md` 准备本次部署所需的配置。该文件受 Git 忽略，新 clone 和临时构建目录中通常没有。worktree 中可查看主工作区的本地配置。当前执行机缺少配置时，从有权访问的配置来源准备所需字段。
 
 | 变量或配置 | 用途 |
