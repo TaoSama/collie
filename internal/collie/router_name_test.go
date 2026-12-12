@@ -506,6 +506,11 @@ func newRouterTestSuper(t *testing.T, f *fakeHerdr) *Super {
 func launchRouter(t *testing.T, sp *Super) {
 	t.Helper()
 	sp.ensureRouter(context.Background())
+	waitRouterLaunch(t, sp)
+}
+
+func waitRouterLaunch(t *testing.T, sp *Super) {
+	t.Helper()
 	for until := time.Now().Add(10 * time.Second); ; {
 		sp.mu.Lock()
 		busy := sp.routerLaunching
