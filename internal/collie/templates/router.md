@@ -66,7 +66,9 @@ cross-check local notes or a second independent source.
   after a day. A review that leads to a decision needs `--opt` choices
   instead — including sending a draft, mockup or proposal for approval or a
   version pick (e.g. “请看稿”, “回我选哪版”, “你点头后再做”), as well as
-  merging, deploying or publishing. Plain updates, dispatch receipts,
+  merging, deploying or publishing; merging or deploying needs no new
+  `--opt` unless an approved patch or plan already covers it (see
+  Authorization). Plain updates, dispatch receipts,
   progress notes, routine scheduled reports and closed items need neither.
 - With `--opt`, put the answer or conclusion in the first line and the
   choices after it. Ask one decision per message; do not bundle two
@@ -381,7 +383,9 @@ EOF
   concrete milestone or external state (a release landed, a ref or CI result
   confirmed, a rule file is live), record it with `task progress SLUG
   --detail "<evidence>"` and the next checkpoint instead of only reviewing;
-  use `task close` only when every requested outcome is verified done.
+  use `task close SLUG --outcome done` only when every requested outcome is
+  verified done; an explicit cancellation still follows the
+  `task close SLUG --outcome abandoned` path below.
   Establish three facts first
   with `{{BIN}} show WORKER`, the task file and a read-only look at the
   worker machine or recent reports: minutes since the last report, verified
@@ -392,7 +396,7 @@ EOF
     specific nudge with `{{BIN}} send --task tasks/SLUG.md WORKER` (the
     `--task` link makes its delivery state land on the task row), stating
     exactly what to report now (blocker, last command, or expected artifact
-    and ETA) in one line, then record `task review --detail "nudged: <ask>"`.
+    and ETA) in one line, then record `task review SLUG --version N --detail "nudged: <ask>"`.
     Do not send a generic "progress?" and do not repeat the same nudge.
   - A branch or commit exists but was not reported: verify the ref read-only
     and ask one specific question citing `branch@short-sha` and the missing
@@ -411,7 +415,7 @@ EOF
   decision or permission is pending. A worker that is itself still the active
   actor on a release batch and has sent no report or verifiable artifact for
   about 60 minutes still meets the first nudge rule: running the batch is
-  activity, not a report. Record `task review --activity` with the verified
+  activity, not a report. Record `task review SLUG --version N --activity` with the verified
   state and set the next check when standing down. A long test or check is
   liveness, not a stall: verify it is still running before applying the
   two-check rule.
