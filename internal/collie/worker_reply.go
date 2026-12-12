@@ -25,16 +25,21 @@ func (sp *Super) notifyConvError(w *Worker, text string) {
 // when the transcript isn't indexed yet (e.g. Codex writing session_index.jsonl
 // right after task_complete).
 func (sp *Super) convLastReply(ctx context.Context, w *Worker, trigger string) string {
+	return sp.convLastReplyDetails(ctx, w, trigger).text
+}
+
+func (sp *Super) convLastReplyDetails(ctx context.Context, w *Worker, trigger string) workerReplyDetails {
 	for i := 0; ; i++ {
-		if text := sp.lastReply(ctx, w, 0, false, trigger); text != "" {
-			return text
+		details := sp.lastReplyDetails(ctx, w, 0, false, trigger, time.Time{})
+		if details.text != "" {
+			return details
 		}
 		if i >= convReplyRetries || sp.workerAgentError(ctx, w, "") != "" {
-			return ""
+			return details
 		}
 		select {
 		case <-ctx.Done():
-			return ""
+			return workerReplyDetails{}
 		case <-time.After(convReplyWait):
 		}
 	}
@@ -43,6 +48,7 @@ func (sp *Super) convLastReply(ctx context.Context, w *Worker, trigger string) s
 type workerReplyDetails struct {
 	text           string
 	hasTranscript  bool
+	noReply        bool
 	postReportWork bool
 }
 
@@ -87,10 +93,17 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 				var out struct {
 					Text    string          `json:"text"`
 					Trigger json.RawMessage `json:"trigger"`
+					NoReply bool            `json:"no_reply"`
 				}
 				decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK && decodeErr == nil && out.Text != "" {
+				validReply := resp.StatusCode == http.StatusOK && decodeErr == nil
+				triggerConfirmed := false
+				if validReply && trigger != "" && out.Trigger != nil {
+					var confirmed string
+					triggerConfirmed = json.Unmarshal(out.Trigger, &confirmed) == nil && confirmed == trigger
+				}
+				if validReply && out.Text != "" {
 					if trigger == "" {
 						return workerReplyDetails{text: cut(out.Text)}
 					}
@@ -101,10 +114,12 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 						log.Printf("worker %s: node %s returned a legacy reply without request verification", w.Name, machine)
 						return workerReplyDetails{text: cut(out.Text)}
 					}
-					var confirmed string
-					if err := json.Unmarshal(out.Trigger, &confirmed); err == nil && confirmed == trigger {
+					if triggerConfirmed {
 						return workerReplyDetails{text: cut(out.Text)}
 					}
+				}
+				if validReply && out.NoReply && triggerConfirmed {
+					return workerReplyDetails{hasTranscript: true, noReply: true}
 				}
 			}
 		}
@@ -124,7 +139,8 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					postReportWork: transcriptHasPostReportWork(msgs, reportAt),
 				}
 				if trigger != "" {
-					details.text = cut(tr.replyForTrigger(trigger))
+					text, noReply := tr.replyStateForTrigger(trigger)
+					details.text, details.noReply = cut(text), noReply
 				} else {
 					details.text = cut(latestAssistant(msgs))
 				}

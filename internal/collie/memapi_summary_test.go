@@ -39,11 +39,11 @@ func writeMemFixture(t *testing.T, sp *Super) {
 	mem := sp.memDir()
 	heavy := strings.Repeat("这是一段用于模拟真实记忆正文的较长内容，包含多个句子与细节描述。", 20)
 	files := map[string]string{
-		"instructions.md":            "# 长期指令\n保持简洁优先。\n" + heavy,
-		"tasks/active.md":            "# 进行中任务\n推进首屏瘦身。\n" + heavy,
-		"notes/meeting.md":           "# 会议笔记\n第一条实质性内容用于预览。\n" + heavy,
-		"tasks/done/archived-a.md":   "# 已完成 A\n旧任务正文甲。\n" + heavy,
-		"tasks/done/archived-b.md":   "# 已完成 B\n旧任务正文乙。\n" + heavy,
+		"instructions.md":          "# 长期指令\n保持简洁优先。\n" + heavy,
+		"tasks/active.md":          "# 进行中任务\n推进首屏瘦身。\n" + heavy,
+		"notes/meeting.md":         "# 会议笔记\n第一条实质性内容用于预览。\n" + heavy,
+		"tasks/done/archived-a.md": "# 已完成 A\n旧任务正文甲。\n" + heavy,
+		"tasks/done/archived-b.md": "# 已完成 B\n旧任务正文乙。\n" + heavy,
 	}
 	for name, body := range files {
 		p := filepath.Join(mem, name)
@@ -299,6 +299,52 @@ func TestSuperMemorySingleFileETagAndTraversal(t *testing.T) {
 	// Cleaned paths that stay inside the memory root are allowed.
 	if got := memSummaryReq(t, sp, "/api/super/memory?file=notes/../instructions.md", nil).Code; got != 200 {
 		t.Fatalf("in-root normalized path -> %d, want 200", got)
+	}
+}
+
+func TestSuperMemoryDoneDirectoryReadErrorFailsRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	doneDir := filepath.Join(sp.memDir(), "tasks", "done")
+	if err := os.Chmod(doneDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(doneDir, 0o700); err != nil {
+			t.Errorf("restore done directory permissions: %v", err)
+		}
+	})
+
+	for _, target := range []string{"/api/super/memory", "/api/super/memory?full=1"} {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%s with unreadable done directory = %d %s, want 502", target, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSuperMemoryMissingDoneDirectoryIsEmpty(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	if err := os.RemoveAll(filepath.Join(sp.memDir(), "tasks", "done")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []string{"/api/super/memory", "/api/super/memory?full=1"} {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s with missing done directory = %d %s, want 200", target, rec.Code, rec.Body.String())
+		}
+		var out memSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.DoneCount != 0 || out.DoneSig != "" {
+			t.Errorf("%s done count=%d sig=%q, want empty", target, out.DoneCount, out.DoneSig)
+		}
 	}
 }
 

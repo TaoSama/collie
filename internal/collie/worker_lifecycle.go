@@ -192,7 +192,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		if request != nil && request.LarkRequest != nil {
 			replyTrigger = request.ID
 		}
-		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
+		reply := sp.convLastReplyDetails(ctx, &snapshot, replyTrigger)
+		text := reply.text
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 			// A dedicated conversation turn is synchronous: its external chat is
@@ -241,6 +242,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			return
 		}
 		if text == "" {
+			if reply.noReply {
+				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Collie 查看会话")
+				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
+				return
+			}
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Collie 查看会话")
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return

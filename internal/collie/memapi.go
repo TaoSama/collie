@@ -126,8 +126,9 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 	var files []*memFile
 	var doneCount int
 	var doneSig string
+	var err error
 	if summaryMode {
-		files, doneCount, doneSig = sp.memSummaryFiles(metaMode, includeDone)
+		files, doneCount, doneSig, err = sp.memSummaryFiles(metaMode, includeDone)
 	} else {
 		files = sp.memFiles()
 		if files == nil {
@@ -140,7 +141,11 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 		}
 		// Full responses carry the same digest summaries do, so clients can
 		// keep comparing one signature regardless of which mode populated it.
-		_, doneSig = doneMemDirDigest(sp.memDir())
+		_, doneSig, err = doneMemDirDigest(sp.memDir())
+	}
+	if err != nil {
+		fail(w, err)
+		return
 	}
 
 	// Deterministic version tag built from metadata only, so unchanged listings

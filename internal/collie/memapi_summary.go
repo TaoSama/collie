@@ -3,6 +3,7 @@ package collie
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -129,7 +130,7 @@ func isUpFrontMemPath(rel string) bool {
 // skipped by default and counted instead; metaOnly strips every body. The
 // done digest covers name+size+mtime so a same-count swap (one task archived
 // while another is removed) is visible to summary pollers.
-func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string) {
+func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string, doneErr error) {
 	root := sp.memDir()
 	files = []*memFile{}
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -139,7 +140,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		if d.IsDir() {
 			if !includeDone {
 				if rel, relErr := filepath.Rel(root, p); relErr == nil && filepath.ToSlash(rel) == "tasks/done" {
-					doneCount, doneSig = doneMemDirDigest(root)
+					doneCount, doneSig, doneErr = doneMemDirDigest(root)
 					return filepath.SkipDir
 				}
 			}
@@ -201,7 +202,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 			files = append(files, f)
 		}
 	}
-	return files, doneCount, doneSig
+	return files, doneCount, doneSig, doneErr
 }
 
 // doneMemDirDigest reports the completed-task count together with a stable
@@ -209,10 +210,13 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 // reveal a same-count swap; the digest lets a summary poller re-fetch the
 // done group when its contents changed even though the number of files did
 // not. A missing directory reports zero and an empty digest.
-func doneMemDirDigest(root string) (count int, sig string) {
+func doneMemDirDigest(root string) (count int, sig string, err error) {
 	entries, err := os.ReadDir(filepath.Join(root, "tasks", "done"))
 	if err != nil {
-		return 0, ""
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, "", nil
+		}
+		return 0, "", err
 	}
 	h := sha256.New()
 	for _, de := range entries {
@@ -227,9 +231,9 @@ func doneMemDirDigest(root string) (count int, sig string) {
 		fmt.Fprintf(h, "%s|%d|%d\n", de.Name(), fi.Size(), fi.ModTime().UnixNano())
 	}
 	if count == 0 {
-		return 0, ""
+		return 0, "", nil
 	}
-	return count, hex.EncodeToString(h.Sum(nil)[:16])
+	return count, hex.EncodeToString(h.Sum(nil)[:16]), nil
 }
 
 func (sp *Super) listDreamPaths() []string {

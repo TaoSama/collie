@@ -62,6 +62,18 @@ class UploadResponses:
         return SimpleNamespace(status_code=200, content=body)
 
 
+class MalformedUploadResponses(UploadResponses):
+    def __init__(self, content, endpoint):
+        super().__init__(content)
+        self.endpoint = endpoint
+
+    def __call__(self, url, **kwargs):
+        response = super().__call__(url, **kwargs)
+        if url.endswith(self.endpoint):
+            response.content = b"\x80"  # truncated protobuf varint
+        return response
+
+
 class DecodeFiles(unittest.TestCase):
     def test_decodes_name_mime_and_size(self):
         f, = lark_files.decode_files([blob()])
@@ -362,6 +374,28 @@ class FileDelivery(unittest.TestCase):
         post.assert_not_called()  # links carry no upload of their own
         req = U.L.messages.PutMessageRequest.FromString(f.client.sent[0].payload)
         self.assertIn(link, req.content.richText.innerText)
+
+    def test_malformed_upload_response_is_not_sent_and_releases_ref(self):
+        for endpoint, stage in [
+            ("/upload/create", "创建文件上传"),
+            ("/upload/part", "上传文件第 1 块"),
+            ("/upload/complete", "完成文件上传"),
+        ]:
+            with self.subTest(endpoint=endpoint):
+                directory = tempfile.TemporaryDirectory()
+                self.addCleanup(directory.cleanup)
+                f = backend()
+                ext = extension(directory.name, f)
+                ref = "out-malformed" + endpoint.rsplit("/", 1)[-1]
+                replies = MalformedUploadResponses(b"PK\x03\x04probe", endpoint)
+                with patch.object(lark_files.requests, "post", side_effect=replies):
+                    with self.assertRaises(Error) as err:
+                        ext.send({"ref": ref, "chat": "41", "files": [blob()]})
+                self.assertEqual(err.exception.code, "cannot_send")
+                self.assertIn(stage, err.exception.message)
+                self.assertIn("消息尚未发送", err.exception.message)
+                self.assertNotIn(ref, ext._read_sent())
+                self.assertFalse(f.client.sent)
 
     def test_uncertain_settlement_keeps_the_ref_claim(self):
         class UnsureClient(FakeClient):

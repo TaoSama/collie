@@ -295,10 +295,20 @@ func (t *transcript) add(m *Message) {
 }
 
 func (t *transcript) replyForTrigger(trigger string) string {
-	if trigger != "" && t.replyTrigger == trigger && t.turnReply != nil {
-		return t.turnReply.Text
+	text, _ := t.replyStateForTrigger(trigger)
+	return text
+}
+
+// replyStateForTrigger also reports a matching request turn with no assistant
+// answer, which is distinct from a transcript that cannot be read or anchored.
+func (t *transcript) replyStateForTrigger(trigger string) (text string, noReply bool) {
+	if trigger == "" || t.replyTrigger != trigger {
+		return "", false
 	}
-	return ""
+	if t.turnReply == nil {
+		return "", true
+	}
+	return t.turnReply.Text, false
 }
 
 func (t *transcript) publicMessages() []*Message {

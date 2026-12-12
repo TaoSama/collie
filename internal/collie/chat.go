@@ -1635,11 +1635,14 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if tr := s.transcriptFor("last:"+id, id, info.Agent, map[string]*transcript{}); tr != nil {
-			if err := tr.load(r.Context(), nil, false); err != nil {
-				log.Printf("collie: read latest message: %v", err)
+			loadErr := tr.load(r.Context(), nil, false)
+			if loadErr != nil {
+				log.Printf("collie: read latest message: %v", loadErr)
 			}
-			text := tr.replyForTrigger(trigger)
-			if trigger == "" {
+			text, noReply := "", false
+			if trigger != "" {
+				text, noReply = tr.replyStateForTrigger(trigger)
+			} else {
 				page, _ := tr.publicPage()
 				text = latestAssistant(page.Messages)
 			}
@@ -1649,6 +1652,10 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					out["trigger"] = trigger
 				}
 				writeJSON(w, 200, out)
+				return
+			}
+			if noReply && loadErr == nil {
+				writeJSON(w, 200, map[string]any{"trigger": trigger, "no_reply": true})
 				return
 			}
 			if tr.wbTurn {
