@@ -9,13 +9,16 @@ const shellViewsSource = readFileSync(new URL("../../web/shell-views.js", import
 function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/collie", narrow = true } = {}) {
   const storeData = new Map([["autoTab", autoTab], ["devTab", devTab]]);
   const location = { hash, pathname: "/", search: "" };
+  const pushCalls = [], replaceCalls = [];
   const history = {
     state: { collieIdx: 0 },
     replaceState(state, _title, url) {
+      replaceCalls.push(url);
       this.state = state;
       if (typeof url === "string" && url.includes("#")) location.hash = url.slice(url.indexOf("#"));
     },
     pushState(state, _title, url) {
+      pushCalls.push(url);
       this.state = state;
       if (typeof url === "string" && url.includes("#")) location.hash = url.slice(url.indexOf("#"));
     },
@@ -124,6 +127,8 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     storeData,
     location,
     history,
+    pushCalls,
+    replaceCalls,
     navigate(nextHash) {
       location.hash = nextHash;
       api.route();
@@ -276,16 +281,34 @@ test("canonical KB deep links open the KB tab while the engine is on", () => {
   assert.equal(onSettings.location.hash, "#/auto/kb/settings");
 });
 
-test("legacy KB rules links push the settings sub-page tagged direct, on and off", () => {
+test("legacy KB rules links canonicalize the sub-page in place tagged direct, on and off", () => {
   const on = navigationFixture({ autoTab: "inbox" });
   on.shared.kbOn = () => true;
   on.navigate("#/kb/rules");
   assert.equal(on.shared.autoTab, "kb");
   assert.equal(on.location.hash, "#/auto/kb/settings");
   assert.equal(on.history.state.kbSettingsReturn, "direct");
+  // The stale legacy hash must not survive as its own history entry, or a
+  // browser back into it would map it onto the sub-page a second time.
+  assert.deepEqual(on.pushCalls, [], "legacy links replace instead of pushing");
+  assert.deepEqual(on.replaceCalls, ["#/auto/kb/settings"]);
   on.navigate("#/kb/map");
   assert.equal(on.shared.autoTab, "kb");
   assert.equal(on.location.hash, "#/auto/kb/map");
+
+  // Browser back after leaving the sub-page lands on a normal page, and even
+  // a second pass over the legacy address keeps canonicalizing in place: the
+  // sub-page can never be reopened through the rewritten legacy entry.
+  on.navigate("#/auto");
+  assert.equal(on.location.hash, "#/auto");
+  on.navigate("#/kb/review");
+  assert.equal(on.location.hash, "#/auto/kb/settings");
+  assert.equal(on.pushCalls.length, 0);
+  assert.deepEqual(
+    on.replaceCalls.filter((h) => h === "#/auto/kb/settings"),
+    ["#/auto/kb/settings", "#/auto/kb/settings"],
+  );
+  assert.equal(on.history.state.kbSettingsReturn, "direct");
 
   // The settings sub-page is ungated: legacy rules links still reach it off.
   const off = navigationFixture({ autoTab: "inbox" });
@@ -295,6 +318,8 @@ test("legacy KB rules links push the settings sub-page tagged direct, on and off
   assert.equal(off.shared.autoTab, "kb");
   assert.equal(off.location.hash, "#/auto/kb/settings");
   assert.equal(off.history.state.kbSettingsReturn, "direct");
+  assert.deepEqual(off.pushCalls, []);
+  assert.deepEqual(off.replaceCalls, ["#/auto/kb/settings"]);
 
   const offHome = navigationFixture({ autoTab: "inbox" });
   offHome.shared.kbOn = () => false;

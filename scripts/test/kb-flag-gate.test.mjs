@@ -168,7 +168,7 @@ test("the experiment row carries the switch, a settings entry and no inline expa
   assert.doesNotMatch(off, /id="kb-auto-fade"/, "auto-fade lives on the sub-page, not the row");
   assert.doesNotMatch(off, /id="kb-retry"/, "retry lives on the sub-page");
   assert.doesNotMatch(off, /kb-set-status/, "stable state shows no status pill");
-  assert.doesNotMatch(off, /id="kb-open-tab"/, "the library shortcut stays hidden while the engine is off");
+  assert.doesNotMatch(off, /id="kb-open-tab"/, "quick entries live in the standalone card, not this row");
   assert.doesNotMatch(off, /id="kb-open-map"/);
 
   const on = shared.kbSettingsCardHTML({
@@ -178,12 +178,11 @@ test("the experiment row carries the switch, a settings entry and no inline expa
   assert.match(on, /aria-checked="true"/);
   assert.match(on, /data-version="3"/);
   assert.doesNotMatch(on, /pill/, "the stable on state still shows no pill");
-  // The two main-line quick entries live in their original card and render
-  // only while the engine is on.
-  assert.match(on, /id="kb-open-tab"/);
-  assert.match(on, /id="kb-open-map"/);
-  assert.ok(on.indexOf("kb-open-tab") < on.indexOf("kb-open-map"));
-  assert.ok(on.indexOf("kb-open-map") < on.indexOf("kb-exp-settings"));
+  // The row keeps only the settings entry plus the engine switch.
+  assert.doesNotMatch(on, /id="kb-open-tab"/);
+  assert.doesNotMatch(on, /id="kb-open-map"/);
+  assert.match(on, /id="kb-exp-settings"/);
+  assert.match(on, /id="kb-switch"/);
 
   const busy = shared.kbSettingsCardHTML({
     settings: { enabled: true, version: 3 },
@@ -191,8 +190,77 @@ test("the experiment row carries the switch, a settings entry and no inline expa
   });
   assert.match(busy, /class="pill info"/);
   assert.match(busy, /id="kb-switch"[^>]*disabled/);
-  // Transient states are not "on": the shortcuts do not show mid-transition.
-  assert.doesNotMatch(busy, /id="kb-open-tab"/);
+});
+
+test("the standalone quick-entry card restores the main-line mount and renders only while on", () => {
+  const { shared } = harness({ kb: false });
+  assert.equal(shared.kbOpenCardHTML(undefined), "", "no empty card shell while the engine is off");
+  assert.equal(
+    shared.kbOpenCardHTML({ settings: { enabled: true }, status: "starting" }),
+    "",
+    "transitional states render no quick-entry card either",
+  );
+  assert.equal(
+    shared.kbOpenCardHTML({ settings: { enabled: false }, status: "error" }),
+    "",
+    "the error state keeps its retry on the sub-page, not a quick-entry card",
+  );
+
+  const on = shared.kbOpenCardHTML({ settings: { enabled: true, version: 3 }, status: "on" });
+  assert.match(on, /<section class="card set-sec" id="kb-open-card"/);
+  assert.match(on, /class="kb-set-status"/);
+  assert.match(on, /id="kb-open-tab"/);
+  assert.match(on, /id="kb-open-map"/);
+  assert.ok(on.indexOf("kb-open-tab") < on.indexOf("kb-open-map"), "main-line button order");
+  assert.doesNotMatch(on, /id="kb-switch"/, "the engine switch stays in the experiment row");
+  assert.doesNotMatch(on, /id="kb-exp-settings"/, "the settings entry stays in the experiment row");
+});
+
+test("hydration fills the experiment row and the post-Leader standalone card from one GET", async () => {
+  const f = harness({ kb: true, kb_status: "on" });
+  f.shared.api = async (path) => {
+    f.calls.push([path]);
+    if (path === "/api/super/kb/settings") {
+      return { settings: { enabled: true, version: 4, auto_fade: true }, status: "on" };
+    }
+    return {};
+  };
+  await f.shared.hydrateKBSettings();
+  const expMount = f.hosts.get("kb-exp-mount");
+  const openMount = f.hosts.get("kb-open-mount");
+  assert.match(expMount.innerHTML, /id="kb-exp-row"/);
+  assert.doesNotMatch(expMount.innerHTML, /id="kb-open-tab"/);
+  assert.match(openMount.innerHTML, /id="kb-open-card"/);
+  assert.match(openMount.innerHTML, /id="kb-open-tab"/);
+  assert.equal(
+    f.calls.filter(([p]) => p === "/api/super/kb/settings").length,
+    1,
+    "both mounts share the single-flight GET",
+  );
+
+  // An off frame empties the standalone card but leaves the experiment row.
+  f.shared.api = async (path) => {
+    if (path === "/api/super/kb/settings") {
+      return { settings: { enabled: false, version: 5, auto_fade: true }, status: "off" };
+    }
+    return {};
+  };
+  await f.shared.hydrateKBSettings();
+  assert.match(f.hosts.get("kb-exp-mount").innerHTML, /id="kb-exp-row"/);
+  assert.equal(f.hosts.get("kb-open-mount").innerHTML, "");
+});
+
+test("a frame-driven repaint adds and removes the standalone card alongside the row", () => {
+  const f = harness({ kb: true, kb_status: "on" });
+  f.shared.kbState.settingsData = { settings: { enabled: true, version: 1 }, status: "on" };
+  f.shared.refreshKBExperimentRow();
+  assert.match(f.hosts.get("kb-open-mount").innerHTML, /id="kb-open-card"/);
+
+  f.shared.sup.kb_status = "off";
+  f.shared.sup.kb = false;
+  f.shared.refreshKBExperimentRow({ settings: { enabled: false, version: 2 }, status: "off" });
+  assert.match(f.hosts.get("kb-exp-mount").innerHTML, /id="kb-exp-row"/);
+  assert.equal(f.hosts.get("kb-open-mount").innerHTML, "");
 });
 
 test("switch and auto-fade saves each post the full document and never reset each other", async () => {
@@ -481,13 +549,21 @@ test("an engine flip while the sub-page is open updates the back label to the re
   assert.equal(f.shared.$("#kb-sets-back-label").textContent, "Back to settings");
 });
 
-test("the mobile breakpoint stacks the experiment row and gives the rules actions a 44px hot zone", () => {
+test("the mobile breakpoint wraps whole controls, never shrinks the switch and keeps 44px hot zones", () => {
   const css = readFileSync(new URL("../../web/app-kb.css", import.meta.url), "utf8");
   const mediaAt = css.indexOf("@media (max-width: 760px)");
   const mobile = css.slice(mediaAt);
   assert.match(mobile, /\.kb-exp-row\s*\{[^}]*flex-wrap:\s*wrap/);
-  assert.match(mobile, /\.kb-exp-acts\s*\{[^}]*width:\s*100%[^}]*justify-content:\s*flex-end/);
+  assert.match(mobile, /\.kb-exp-acts\s*\{[^}]*width:\s*100%[^}]*justify-content:\s*flex-end[^}]*flex-wrap:\s*wrap/);
+  // The engine switch and every button keep their visual size instead of
+  // being compressed to zero width by long localized labels.
+  assert.match(mobile, /\.kb-exp-acts\s*>\s*\*\s*\{[^}]*flex:\s*none/);
+  assert.match(mobile, /#kb-open-card \.kb-set-status\s*>\s*\*\s*\{[^}]*flex:\s*none/);
+  // An empty quick-entry mount is removed from the settings-form grid so the
+  // off state does not inherit a second row gap.
+  assert.match(css, /#kb-open-mount:empty\s*\{\s*display:\s*none;\s*\}/);
   assert.match(mobile, /\.kb-set-actions \.btn\.small::before/);
+  assert.match(mobile, /#kb-open-card \.btn\.small::before/, "the restored card keeps the 44px hot zone");
   assert.match(mobile, /width:\s*44px;\s*height:\s*44px/);
   // The save button group keeps its size and right alignment, and
   // wraps whole instead of squeezing when the narrow bar cannot fit.
@@ -497,16 +573,22 @@ test("the mobile breakpoint stacks the experiment row and gives the rules action
   assert.doesNotMatch(css.slice(0, mediaAt), /(?:min-)?(?:height|width):\s*44px/);
 });
 
-test("the restored experiment-card shortcuts keep their main-line navigation contract", () => {
+test("the standalone card shortcuts keep their main-line navigation contract", () => {
   const src = readWeb("app-kb.js");
+  assert.match(src, /id="kb-open-card"/);
   assert.match(src, /id="kb-open-tab"/);
   assert.match(src, /id="kb-open-map"/);
+  // The delegated guard covers both the experiment row and the standalone card.
+  assert.match(src, /closest\?\.\("#kb-exp-row, #kb-open-card"\)/);
   assert.match(src, /button\.id === "kb-open-tab" \|\| button\.id === "kb-open-map"/);
   assert.match(src, /"#\/auto\/kb\/map" : "#\/auto\/kb"/);
   // The route pipeline owns the tab switch and repaint: no hand-rolled
   // autoTab mutation next to the standard replaceHash/route pairing.
   assert.match(src, /shared\.replaceHash\?\.\(target\);\s*\n\s*shared\.route\?\.\(\)/);
   assert.doesNotMatch(src, /kb-open-tab[\s\S]{0,400}shared\.autoTab = "kb"/);
+  const views = readWeb("app-automation-settings.js");
+  // The mount sits after the Leader card, matching the main-line position.
+  assert.match(views, /leaderSettingsHTML\(r\.leader_mode\)\}\s*\n\s*<div id="kb-open-mount">/);
   const i18n = readWeb("i18n-kb.js");
   assert.match(i18n, /"kb\.openKb":\s*\["打开知识库", "Open knowledge base"\]/);
   assert.match(i18n, /"kb\.openMapShort":\s*\["打开知识导图", "Open knowledge map"\]/);

@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get kbHelpers() { return helpers; },
     get kbNavigate() { return kbNavigate; },
     get kbSettingsCardHTML() { return kbSettingsCardHTML; },
+    get kbOpenCardHTML() { return kbOpenCardHTML; },
     get loadKBSettingsCard() { return loadKBSettingsCard; },
     get hydrateKBSettings() { return hydrateKBSettings; },
     get postKBSettings() { return postKBSettings; },
@@ -368,14 +369,29 @@ collieApp.register(function* (shared) {
         </div>
         <div class="kb-exp-acts">
           ${pill}
-          ${status === "on" ? `<button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button>
-            <button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button>` : ""}
           <button type="button" class="btn ghost small" id="kb-exp-settings">${esc(tt("kb.expSettings", "设置"))}</button>
           <button type="button" id="kb-switch" class="switch" role="switch"
             aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
             aria-labelledby="kb-exp-title"${busy ? " disabled" : ""}></button>
         </div>
       </div>`;
+  }
+
+  // Standalone quick-entry card at the main-line mount (after the experiment
+  // card); rendered only while the engine is on, so off renders no empty shell.
+  function kbOpenCardHTML(data) {
+    if ((data?.status || "off") !== "on") return "";
+    return `<section class="card set-sec" id="kb-open-card" aria-label="${esc(tt("kb.experimentTitle", "知识库"))}"><div class="kb-set-status"><button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button><button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button></div></section>`;
+  }
+
+  // Both mounts share one settings document; paint them together so guard
+  // changes never reach only one surface. The row builder owns the state
+  // write-back and must run first.
+  function paintKBSettings(data) {
+    const expMount = shared.$("#kb-exp-mount");
+    if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
+    const openMount = shared.$("#kb-open-mount");
+    if (openMount?.isConnected) openMount.innerHTML = kbOpenCardHTML(data);
   }
 
   function loadKBSettingsCard() {
@@ -387,27 +403,25 @@ collieApp.register(function* (shared) {
   }
 
   async function hydrateKBSettings() {
-    const mount = shared.$("#kb-exp-mount");
-    if (!mount) return;
+    let data;
     try {
-      const data = await loadKBSettingsCard();
-      if (mount.isConnected) mount.innerHTML = kbSettingsCardHTML(data);
+      data = await loadKBSettingsCard();
     } catch (err) {
-      if (err.status !== 401 && mount.isConnected) mount.innerHTML = kbSettingsCardHTML(undefined);
+      if (err.status === 401) return;
     }
+    paintKBSettings(data);
   }
 
-  // Repaint just the experiment row. A save passes its POST echo, whose
-  // status is fresher than the last SSE frame (the engine flips to
-  // starting/stopping before answering); otherwise the live frame wins. The
-  // generic settings poll skips redraws on unchanged signatures, so without
-  // this the switch would stay disabled after its own save until a refresh.
+  // Repaint the row and the quick-entry card. A POST echo is fresher than the
+  // last SSE frame (the engine flips to starting/stopping before answering);
+  // otherwise the live frame wins.
   function refreshExperimentRow(echo) {
-    const mount = shared.$("#kb-exp-mount");
-    if (!mount?.isConnected) return;
+    const expMount = shared.$("#kb-exp-mount");
+    const openMount = shared.$("#kb-open-mount");
+    if (!expMount?.isConnected && !openMount?.isConnected) return;
     const data = echo ?? state.settingsData;
     if (!data) return void hydrateKBSettings();
-    mount.innerHTML = kbSettingsCardHTML({ ...data, status: echo?.status || kbStatus() });
+    paintKBSettings({ ...data, status: echo?.status || kbStatus() });
   }
 
   // The settings document is replaced whole on the server, so every save
@@ -435,7 +449,7 @@ collieApp.register(function* (shared) {
     if (rowDelegated) return;
     rowDelegated = true;
     document.addEventListener("click", async (ev) => {
-      const row = ev.target.closest?.("#kb-exp-row");
+      const row = ev.target.closest?.("#kb-exp-row, #kb-open-card");
       if (!row) return;
       const button = ev.target.closest("button");
       if (!button) return;

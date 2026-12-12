@@ -44,8 +44,8 @@ collieApp.register(function* (shared) {
       history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
     }
   }
-  function replaceHash(hash) {
-    history.replaceState({ ...(history.state || {}), collieIdx: navCur }, "", hash);
+  function replaceHash(hash, extraState = {}) {
+    history.replaceState({ ...(history.state || {}), ...extraState, collieIdx: navCur }, "", hash);
     navHash = normHash(hash);
     navTrail.set(navCur, navHash);
   }
@@ -244,7 +244,11 @@ collieApp.register(function* (shared) {
       // gated, so it stays reachable while the engine is off.
       const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
       if (sub === "rules" || sub === "review") {
-        pushHash("#/auto/kb/settings", { kbSettingsReturn: "direct" });
+        // Canonicalize the legacy address in place: leaving the old hash as its
+        // own history entry would let browser back re-enter this branch and
+        // push the sub-page a second time. The direct source tags the rewritten
+        // entry so its back button still has an explicit, gated target.
+        replaceHash("#/auto/kb/settings", { kbSettingsReturn: "direct" });
         route();
         return;
       }
