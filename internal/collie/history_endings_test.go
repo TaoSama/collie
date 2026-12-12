@@ -274,6 +274,59 @@ func TestProcessEndingsTickOverlappingPanesKeepLiveSessionAndRealCloseTime(t *te
 	}
 }
 
+// Review R2 P1: the resumed pane p2 misses exactly one sample (12s) at the same
+// time the old pane p1 reaches its second miss. A single dropped sample must not
+// stop the session while a same-generation pane is still tracked, and p2
+// coming back under its original pane id must stay active. The real closure is
+// only confirmed once p2 itself misses twice in a row.
+// 0s:p1 -> 3s:p1+p2 -> 6s:p1+p2 -> 9s:p2 -> 12s:empty -> 15s:p2 -> 18s:empty -> 21s:empty
+func TestProcessEndingsTickToleratesSingleMissingSampleOfResumedPane(t *testing.T) {
+	s := lifecycleFixture(t)
+	s.sup.st = &State{Workers: map[string]*Worker{}}
+	resetGlobalHistory(t)
+	const machine, session = "node-a", "sess-8"
+	watch := newEndingsWatch()
+	base := time.Unix(3_000_000, 0)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p1", machine, session)), at(0))
+	s.processEndingsTick(watch, endingPaneState(machine,
+		endingAgentView("p1", machine, session), endingAgentView("p2", machine, session)), at(3))
+	s.processEndingsTick(watch, endingPaneState(machine,
+		endingAgentView("p1", machine, session), endingAgentView("p2", machine, session)), at(6))
+	// p1 misses once while p2 stays visible.
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, session)), at(9))
+	// One empty sample: p1 hits its second miss, p2 its first. No closure yet.
+	s.processEndingsTick(watch, endingPaneState(machine), at(12))
+	if stopped, exists := stoppedMillis(t, s, machine, "codex", session); exists && stopped != 0 {
+		t.Fatalf("single dropped sample stopped the session at 12s: stopped=%d", stopped)
+	}
+	history.Lock()
+	for _, e := range history.list {
+		if e.Session == session && e.Machine == machine {
+			t.Fatalf("session got a history entry on a single dropped sample: %+v", e)
+		}
+	}
+	history.Unlock()
+
+	// p2 returns under the same pane id: the session stays active, no stopped stamp.
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, session)), at(15))
+	if stopped, exists := stoppedMillis(t, s, machine, "codex", session); exists && stopped != 0 {
+		t.Fatalf("returning pane left the session marked stopped: stopped=%d", stopped)
+	}
+
+	// p2 then misses twice in a row: the real closure time (21s) is recorded.
+	s.processEndingsTick(watch, endingPaneState(machine), at(18))
+	s.processEndingsTick(watch, endingPaneState(machine), at(21))
+	stopped, exists := stoppedMillis(t, s, machine, "codex", session)
+	if !exists {
+		t.Fatal("real closure of the resumed pane was not recorded")
+	}
+	if stopped != at(21).UnixMilli() {
+		t.Fatalf("stopped time locked to the premature write: got %d want %d", stopped, at(21).UnixMilli())
+	}
+}
+
 // Review R1 P2: once no pane snapshot references a session generation anymore,
 // its liveGen entry is reclaimed instead of living for the whole hub process.
 func TestEndingsWatchReclaimsUnreferencedGenerationKeys(t *testing.T) {

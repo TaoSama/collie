@@ -111,6 +111,13 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 		if liveSessions[endingSessionKey(p.Machine, p.Kind, p.Session)] {
 			continue
 		}
+		// A sibling pane of the same session generation is still tracked even
+		// though it missed this one sample. The session closes only once every
+		// representing pane has missed twice in a row, so a single dropped fleet
+		// sample cannot stop it while the other pane may reappear next tick.
+		if watch.hasTrackedSibling(p) {
+			continue
+		}
 		// The session resumed in another pane after this snapshot was taken:
 		// this stale pane owns no closure and must not re-stop the live session.
 		if watch.liveGen[endingSessionKey(p.Machine, p.Kind, p.Session)] != p.generation {
@@ -121,6 +128,19 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 		s.remember(&e)
 	}
 	watch.reclaimGenerations()
+}
+
+// hasTrackedSibling reports whether another tracked pane represents the same
+// session generation as p. p itself has already been removed from prev.
+func (w *endingsWatch) hasTrackedSibling(p *endingSeen) bool {
+	key := endingSessionKey(p.Machine, p.Kind, p.Session)
+	for _, other := range w.prev {
+		if other.generation == p.generation &&
+			endingSessionKey(other.Machine, other.Kind, other.Session) == key {
+			return true
+		}
+	}
+	return false
 }
 
 // reclaimGenerations drops generation keys no longer referenced by any tracked
