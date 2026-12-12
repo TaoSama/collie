@@ -556,7 +556,7 @@ func (sp *Super) prepareTriggerLocked(source, thread, from, text, key, target, r
 	}
 	pol := sp.st.policyFor(source)
 	action := pol.Action
-	if source == inboxDraftSource {
+	if source == inboxDraftSource || source == inboxDraftResultSource {
 		action = "respond"
 	} else if len(pol.Allow) > 0 && !slices.Contains(pol.Allow, from) {
 		action = "ignore"

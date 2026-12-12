@@ -112,6 +112,16 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 // transaction never waits for store.mu: conversation writes hold store.mu
 // while writing to the single-connection pool that the transaction owns.
 func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[string]bool) (larkDelivery, bool) {
+	if t.Source == inboxDraftResultSource && t.DraftRequest != nil {
+		if t.DraftRequest.Source == "chat" {
+			return larkDelivery{}, true
+		}
+		original, err := sp.deliveryTriggerLocked(t.DraftRequest.ID)
+		if err != nil || original == nil {
+			return larkDelivery{}, false
+		}
+		return sp.larkDeliveryLockedWithSnapshot(original, convSnapshot)
+	}
 	if t.Source == larkBotSource {
 		return sp.larkBotDeliveryLocked(t)
 	}

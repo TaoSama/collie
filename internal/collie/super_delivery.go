@@ -160,7 +160,7 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 		if workerInitialBrief(t, target) {
 			return list[:max(1, i)], tracked
 		}
-		if isLarkSource(t.Source) || t.WatchOriginSource != "" || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
+		if isLarkSource(t.Source) || t.WatchOriginSource != "" || t.Source == wbAskSource || t.Source == inboxDraftResultSource || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
 				if t.Source == wbAskSource && target != routerName {
 					return nil, false
@@ -244,6 +244,11 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 				fmt.Fprintf(&b, "To suggest a reply for the human's review, use `%s show %s` for the inbox link and `%s reply --inbox LINK --draft TEXT` in Collie.\n", bin, t.ID, bin)
 			}
 		}
+		if t.Source == inboxDraftResultSource && t.DraftRequest != nil {
+			fmt.Fprintf(&b, "Original request: #%s\n", t.DraftRequest.ID)
+			fmt.Fprintf(&b, "Read the terminal draft with `%s ext do larkx get_draft --arg id=%s`, then continue that request. To answer its requester, use `%s reply --thread %s --re %s`. The draft still requires human review in the inbox; never send it as an approved reply.\n",
+				bin, shellQuote(t.Ref), bin, shellQuote(t.Thread), shellQuote(t.ID))
+		}
 		if t.PromptNote != "" {
 			fmt.Fprintln(&b, t.PromptNote)
 		}
@@ -315,7 +320,11 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 		sp.cancelLarkDeliveryLocked(list[0])
 		return larkDelivery{}, false, 0, false
 	}
-	if list[0].Source == larkSource && target != routerName {
+	originSource := list[0].Source
+	if list[0].Source == inboxDraftResultSource && list[0].DraftRequest != nil {
+		originSource = list[0].DraftRequest.Source
+	}
+	if originSource == larkSource && target != routerName {
 		w := sp.st.Workers[target]
 		if w != nil && w.Restricted {
 			return larkDelivery{}, false, 0, false

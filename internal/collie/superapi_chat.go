@@ -298,7 +298,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		body.Thread = c.thread()
 	}
 	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && s.ext != nil {
-		if !s.ext.completeDraft(draftID, body.Text, "") {
+		completed, err := s.ext.settleDraft(draftID, body.Text, "", false)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		if !completed {
 			writeJSON(w, 404, map[string]any{"error": "draft not found or already finished"})
 			return
 		}

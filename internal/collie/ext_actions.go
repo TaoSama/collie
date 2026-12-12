@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -67,12 +69,22 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string         `json:"action"`
 		Args   map[string]any `json:"args"`
+		Re     string         `json:"re,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	_, external := s.paneCaller(r, r.URL.Query().Get("pane"), true)
-	res, err := s.ext.doAs(r.Context(), r.PathValue("id"), body.Action, body.Args, external)
+	who, external, _ := s.classifyPaneCaller(r, r.URL.Query().Get("pane"), true)
+	var continuation *draftContinuation
+	if r.PathValue("id") == larkxID && body.Action == larkActionDraftMessage {
+		var err error
+		continuation, err = s.draftContinuationForCaller(who, body.Re)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	res, err := s.ext.doAsWithContinuation(r.Context(), r.PathValue("id"), body.Action, body.Args, external, continuation)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
@@ -82,6 +94,62 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, res)
+}
+
+func (s *Server) draftContinuationForCaller(who, requested string) (*draftContinuation, error) {
+	if who == wbHuman {
+		return nil, nil // token callers can poll get_draft themselves
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	var candidates []string
+	if who == routerName {
+		candidates = sp.routerUnsettledTriggersLocked()
+	} else if w := sp.st.Workers[who]; w != nil {
+		if w.ConvTrigger != "" {
+			candidates = append(candidates, w.ConvTrigger)
+		}
+		if w.LarkRequestTrigger != "" && w.LarkRequestTrigger != w.ConvTrigger {
+			candidates = append(candidates, w.LarkRequestTrigger)
+		}
+		if len(candidates) == 0 && requested == "" && w.Thread == mainThread {
+			if q := sp.humanOriginQuoteLocked(who); q != nil && q.Entry != "" {
+				return &draftContinuation{Target: who, Request: &draftRequestAnchor{ID: q.Entry, Source: "chat", Thread: mainThread}}, nil
+			}
+		}
+	}
+	requested = strings.TrimPrefix(strings.TrimSpace(requested), "#")
+	if requested != "" {
+		if !slices.Contains(candidates, requested) {
+			return nil, fmt.Errorf("--re 必须指向当前回合的事件")
+		}
+		candidates = []string{requested}
+	} else if len(candidates) > 1 {
+		return nil, fmt.Errorf("当前回合有多个事件，请用 --re 指定 draft_message 对应的请求")
+	}
+	if len(candidates) != 1 {
+		return nil, fmt.Errorf("draft_message 需要在有明确请求锚点的 Agent 回合中调用")
+	}
+	current := sp.callerTriggerLocked(candidates[0])
+	if current == nil {
+		return nil, fmt.Errorf("找不到 draft_message 对应的原请求")
+	}
+	if current.LarkRequestTrigger != "" {
+		current = sp.callerTriggerLocked(current.LarkRequestTrigger)
+		if current == nil {
+			return nil, fmt.Errorf("找不到 draft_message 对应的原始飞书请求")
+		}
+	}
+	if current.Source == inboxDraftResultSource && current.DraftRequest != nil {
+		anchor := *current.DraftRequest
+		return &draftContinuation{Target: who, Request: &anchor}, nil
+	}
+	thread := current.effectiveExtThread()
+	if thread == "" {
+		thread = mainThread
+	}
+	return &draftContinuation{Target: who, Request: &draftRequestAnchor{ID: current.ID, Source: current.Source, Thread: thread}}, nil
 }
 
 const errRefused = "refused"
@@ -102,6 +170,10 @@ func hubExtActionNeedsRun(m *ExtManifest, name string) bool {
 }
 
 func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool) (*actionOut, error) {
+	return h.doAsWithContinuation(ctx, id, name, args, readOnlyCaller, nil)
+}
+
+func (h *extHost) doAsWithContinuation(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, continuation *draftContinuation) (*actionOut, error) {
 	h.mu.Lock()
 	m, set, r := h.cat[id], h.settingLocked(id), h.runs[id]
 	h.mu.Unlock()
@@ -152,7 +224,7 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 		ctx, cancel := context.WithTimeout(ctx, a.wait())
 		defer cancel()
 		started := time.Now()
-		out, err := h.doLarkInboxAction(ctx, name, args)
+		out, err := h.doLarkInboxAction(ctx, name, args, continuation)
 		h.audit(id, name, time.Since(started), err)
 		if err != nil {
 			return nil, err

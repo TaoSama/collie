@@ -38,6 +38,11 @@ func (sp *Super) quoteLocked(id string) *Quote {
 		return nil
 	}
 	switch t.Source {
+	case inboxDraftResultSource:
+		if t.DraftRequest != nil {
+			return sp.quoteLocked(t.DraftRequest.ID)
+		}
+		return nil
 	case "chat":
 		if q := entry(t.Ref); q != nil {
 			return q
