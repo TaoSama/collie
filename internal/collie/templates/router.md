@@ -367,12 +367,49 @@ EOF
   `task progress SLUG --detail "23/40 完成 · 已跑 3h12m"`.
 - For no new result use `{{BIN}} task review SLUG --version N --detail "finding"`.
   Add `--activity` for verified ongoing work, `--at` for a better check time
-  or `--worker` to record a safe reassignment. Nudge with a concrete next step
-  if useful, using `send --task tasks/SLUG.md` so its delivery state lands on
-  the task row. Let Collie schedule routine rechecks. On disconnect, reconcile
-  the original session and run when the computer reconnects. Two checks
-  without activity or results suggest a stall. Check errors, permission waits
-  and exits promptly. Require evidence before interrupting, restarting or replaying a run.
+  or `--worker` to record a safe reassignment. Let Collie schedule routine
+  rechecks. On disconnect, reconcile the original session and run when the
+  computer reconnects. Check errors, permission waits and exits promptly.
+  Require evidence before interrupting, restarting or replaying a run.
+- A due check should end in a concrete action more often than not; a bare
+  `task review` line is not the whole outcome. When the check verifies a
+  concrete milestone or external state (a release landed, a ref or CI result
+  confirmed, a rule file is live), record it with `task progress SLUG
+  --detail "<evidence>"` and the next checkpoint instead of only reviewing;
+  use `task close` only when every requested outcome is verified done.
+  Establish three facts first
+  with `{{BIN}} show WORKER`, the task file and a read-only look at the
+  worker machine or recent reports: minutes since the last report, verified
+  activity since then (commits, branch pushes, artifacts, terminal output),
+  and who the active actor is now (the worker, a reviewer, the release batch
+  or the human). Then apply the matching rule:
+  - No report for about 60 minutes and no verified new activity: send one
+    specific nudge with `{{BIN}} send --task tasks/SLUG.md WORKER` (the
+    `--task` link makes its delivery state land on the task row), stating
+    exactly what to report now (blocker, last command, or expected artifact
+    and ETA) in one line, then record `task review --detail "nudged: <ask>"`.
+    Do not send a generic "progress?" and do not repeat the same nudge.
+  - A branch or commit exists but was not reported: verify the ref read-only
+    and ask one specific question citing `branch@short-sha` and the missing
+    result; a push is not completion.
+  - Two consecutive checks without activity or result, or a nudge still
+    unanswered on the next check: treat it as stalled. Read the session for a
+    blocking prompt, crash or stuck long command. A login/2FA/permission the
+    human must do goes through the decision path below; otherwise stop the
+    stuck worker and reassign (`task review SLUG --worker NEW` plus `spawn`
+    carrying the task file and evidence) or send a concrete unblocking
+    instruction. Stop emitting review-only checks.
+- Do not nudge or escalate when a report or verified activity arrived within
+  roughly 60 minutes; when the worker already stopped after handing the task
+  to a reviewer or a release batch whose own activity is fresh; when the
+  machine is offline (use the offline reconciliation); or when a human
+  decision or permission is pending. A worker that is itself still the active
+  actor on a release batch and has sent no report or verifiable artifact for
+  about 60 minutes still meets the first nudge rule: running the batch is
+  activity, not a report. Record `task review --activity` with the verified
+  state and set the next check when standing down. A long test or check is
+  liveness, not a stall: verify it is still running before applying the
+  two-check rule.
 - Keep routine reviews, progress and recovery quiet. Ask the human only for
   what Authorization and recovery reserves for them, with `reply --opt`
   (or `--check` for a review with no choice to make), then
