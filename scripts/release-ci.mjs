@@ -32,9 +32,13 @@ function release(tag) {
   return JSON.parse(output.slice(output.match(/\r?\n\r?\n/).index).trim());
 }
 
-function complete(item) {
+function assetReady(asset, digest) {
+  return !!asset && asset.state === "uploaded" && asset.size > 0 && (!digest || asset.digest === digest);
+}
+
+function complete(item, hashes) {
   return !!item && !item.draft && !item.prerelease &&
-    assets.every(name => item.assets.some(a => a.name === name && a.state === "uploaded" && a.size > 0));
+    assets.every(name => item.assets.some(a => a.name === name && assetReady(a, hashes?.get(name))));
 }
 
 function releaseDay() {
@@ -82,7 +86,7 @@ function remove(asset) {
 
 async function publish(tag, revision, notes) {
   const current = select(revision);
-  if (current.done) return;
+  if (current.done && current.tag !== tag) return;
   if (current.tag !== tag) throw new Error(`remote selected ${current.tag}; rerun to build that version`);
 
   // Push without force. The remote rejects a conflicting tag even after selection.
@@ -104,7 +108,7 @@ async function publish(tag, revision, notes) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       let item = release(tag);
-      if (complete(item)) return;
+      if (complete(item, hashes)) return;
       if (!item) {
         command("gh", ["release", "create", tag, "--draft", "--verify-tag", "--repo", repo,
           "--title", `Duomu ${tag}`, "--notes", notes]);
@@ -113,10 +117,7 @@ async function publish(tag, revision, notes) {
       }
       if (item.prerelease) throw new Error(`refusing to replace prerelease ${tag}`);
       const present = new Map(item.assets.map(asset => [asset.name, asset]));
-      const needsUpload = name => {
-        const asset = present.get(name);
-        return !asset || asset.state !== "uploaded" || asset.digest !== hashes.get(name);
-      };
+      const needsUpload = name => !assetReady(present.get(name), hashes.get(name));
       // Remove the manifest before repair so an interrupted published repair
       // cannot look complete. Restore it after all payloads match this build.
       if (assets.some(needsUpload)) {
@@ -128,7 +129,7 @@ async function publish(tag, revision, notes) {
         upload(tag, manifest);
       }
       if (item.draft) command("gh", ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo]);
-      if (!complete(release(tag))) throw new Error(`release ${tag} still has missing assets`);
+      if (!complete(release(tag), hashes)) throw new Error(`release ${tag} assets do not match the candidate`);
       return;
     } catch (error) {
       if (attempt === 3) throw error;

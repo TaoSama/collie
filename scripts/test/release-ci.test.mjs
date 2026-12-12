@@ -143,3 +143,21 @@ test("new version cannot sort before an existing release day", t => {
   git(["push", "origin", "refs/tags/v2099.0101.12"], fx.checkout);
   assert.equal(fx.selected(), "v2099.0101.13");
 });
+
+test("publication repairs a complete release with a mismatched digest", t => {
+  const uploaded = names.map(asset);
+  uploaded[1].digest = uploaded[0].digest;
+  const fx = fixture(t, { item: { tag_name: version, draft: false, assets: uploaded } });
+  assert.equal(fx.selected(), "");
+
+  const result = fx.run("--publish", version, "--notes", "Install");
+  assert.equal(result.status, 0, result.stderr);
+  const repaired = fx.state();
+  assert.deepEqual(repaired.writes, ["delete:6", "delete:2", "upload:" + names[1], "upload:checksums.txt"]);
+  for (const [index, name] of names.entries()) {
+    assert.equal(repaired.item.assets.find(row => row.name === name).digest, asset(name, index).digest);
+  }
+
+  assert.equal(fx.run("--publish", version, "--notes", "Install").status, 0);
+  assert.deepEqual(fx.state().writes, repaired.writes);
+});
