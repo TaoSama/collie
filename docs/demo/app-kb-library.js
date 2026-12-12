@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get refreshKBListAfterMutation() { return refreshListAfterMutation; },
     get kbTileHTML() { return tileHTML; },
     get kbEntryBadges() { return entryBadges; },
+    get kbGoSettings() { return goSettings; },
   };
 
   const { esc, ico } = shared;
@@ -237,11 +238,9 @@ collieApp.register(function* (shared) {
   }
 
   function goSettings() {
-    shared.autoTab = "settings";
-    shared.store?.set("autoTab", "settings");
-    shared.replaceHash?.("#/auto/settings");
-    // replaceHash alone does not fire hashchange; redraw explicitly.
-    shared.openAuto?.();
+    // Push a dedicated history entry tagged with this source so the sub-page
+    // back button returns to the library; works even while the engine is off.
+    shared.openKBSettings?.("library");
   }
 
   // Delegated once: rows and the filter bar are re-created on every keystroke.

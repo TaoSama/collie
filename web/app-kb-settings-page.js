@@ -1,0 +1,192 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get openKBSettings() { return openKBSettings; },
+    get renderKBSettingsPage() { return renderKBSettingsPage; },
+    get refreshKBSettingsPage() { return refreshKBSettingsPage; },
+    get kbTabHighlight() { return kbTabHighlight; },
+    get scrollToExperimentCard() { return scrollToExperimentCard; },
+  };
+
+  const { esc, ico } = shared;
+  const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
+  const SETTINGS_HASH = /^#\/auto\/kb\/settings\b/;
+
+  function hashWantsSettings() {
+    return SETTINGS_HASH.test(location.hash);
+  }
+
+  // Render state (shared.autoTab === "kb") never changes on this sub-page; the
+  // highlight is a separate derived value so the engine-off sub-page can keep
+  // rendering while the visible 设置 tab gets the marker.
+  function kbTabHighlight() {
+    if (shared.autoTab !== "kb") return shared.autoTab;
+    if (shared.kbOn()) return "kb";
+    return hashWantsSettings() ? "settings" : "kb";
+  }
+
+  // Entry always pushes a real history entry carrying its return source.
+  function openKBSettings(source) {
+    if (hashWantsSettings()) return;
+    const state = { kbSettingsReturn: source || "direct" };
+    if (shared.pushHash) shared.pushHash("#/auto/kb/settings", state);
+    else location.hash = "#/auto/kb/settings";
+    shared.route?.();
+  }
+
+  // The back button navigates explicitly from the source recorded on this
+  // history entry; it never guesses via history.back(). While the engine is
+  // off nothing may land on the gated library.
+  function backTarget() {
+    const source = history.state?.kbSettingsReturn || "direct";
+    if (source === "settings" || !shared.kbOn()) {
+      return { hash: "#/auto/settings", label: tt("kb.backToSettings", "返回设置") };
+    }
+    return { hash: "#/auto/kb", label: tt("kb.backToLibrary", "返回档案库") };
+  }
+
+  function statusPillHTML(data) {
+    // While the engine is on but no settings document has loaded yet, present
+    // the running tone instead of a misleading "off".
+    const status = data?.status || (shared.kbOn() ? "on" : "off");
+    const meta = shared.kbHelpers.statusMeta(status);
+    return `<span class="pill ${meta.tone}" id="kb-sets-pill">${esc(meta.text)}</span>`;
+  }
+
+  function goBack() {
+    const target = backTarget();
+    if (target.hash === "#/auto/settings") shared.kbReturnScroll = true;
+    location.hash = target.hash;
+  }
+
+  // Consumed by the settings tab after the back navigation paints it.
+  function scrollToExperimentCard() {
+    const section = shared.$("#leader-mode-settings");
+    if (!section) return;
+    section.classList.add("leader-settings-target");
+    section.scrollIntoView({ block: "center", behavior: "instant" });
+  }
+
+  function offBannerHTML() {
+    return `<div class="kb-sets-off" id="kb-sets-off">
+      ${ico("circle-alert")}
+      <span>${esc(tt("kb.offBanner", "知识库引擎当前关闭：规则仍可编辑与保存；在「自动化 › 设置 › 实验性功能」开启后开始采集。"))}</span>
+    </div>`;
+  }
+
+  function generalCardHTML(data) {
+    const status = data?.status || "off";
+    const errorRow = status === "error" ? `<div class="kb-set-status">
+      ${data?.status_error ? `<small class="kb-set-err">${esc(data.status_error)}</small>` : ""}
+      <button type="button" class="btn small" id="kb-retry">${esc(tt("kb.retry", "重试"))}</button>
+    </div>` : "";
+    return `<section class="card set-sec" id="kb-sets-general">
+      <header><div><h4>${ico("sliders-horizontal")}${esc(tt("kb.settingsGeneral", "通用"))}</h4>
+        <p>${esc(tt("kb.settingsGeneralDesc", "引擎开关只在「自动化 › 设置 › 实验性功能」一处管理，本页不重复放置。"))}</p></div></header>
+      ${errorRow}
+      <div class="kb-set-row">
+        <div class="kb-set-row-info">
+          <div class="kb-set-row-title">${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</div>
+          <div class="kb-set-row-desc">${esc(tt("kb.autoFadeDesc", "超过 60 天未被检索或引用的档案自动收纳进「久未用」折叠区。"))}</div>
+        </div>
+        <button type="button" id="kb-auto-fade" class="switch" role="switch"
+          aria-checked="${data?.settings?.auto_fade !== false}"
+          aria-label="${esc(tt("kb.autoFade", "自动淡出久未用条目"))}"></button>
+      </div>
+    </section>`;
+  }
+
+  async function renderKBSettingsPage() {
+    const body = shared.$("#auto-body");
+    if (!body) return;
+    let data;
+    try {
+      data = await shared.loadKBSettingsCard();
+    } catch (err) {
+      if (err.status === 401) throw err;
+      data = shared.kbState?.settingsData;
+    }
+    const target = backTarget();
+    body.classList.add("kb-full");
+    body.innerHTML = `<div class="kb-map-shell kb-sets-shell" id="kb-settings-page">
+      <div class="kb-map-bar kb-sets-bar">
+        <button type="button" class="btn small ghost" id="kb-sets-back">${ico("chevron-left")}<span>${esc(target.label)}</span></button>
+        <h2>${esc(tt("kb.settingsTitle", "知识库设置"))}</h2>
+        <span style="flex:1"></span>
+        ${statusPillHTML(data)}
+      </div>
+      <div class="kb-sets-scroll">
+        <div class="kb-sets-inner">
+          ${shared.kbOn() ? "" : offBannerHTML()}
+          ${generalCardHTML(data)}
+          <div id="kb-rules-mount"></div>
+        </div>
+      </div>
+    </div>`;
+    globalThis.CollieI18n?.applyDOM(body);
+    bindDelegated();
+    await shared.hydrateKBRules?.(shared.$("#kb-rules-mount"));
+  }
+
+  // Frame-driven patch while the sub-page stays open: an engine on/off flip
+  // changes only the tab highlight, the off banner and the status pill. The
+  // rules mount (and any unsaved draft) is deliberately left untouched, and the
+  // settings GET reuses the in-flight cache instead of racing the rules doc.
+  async function refreshKBSettingsPage() {
+    const root = shared.$("#kb-settings-page");
+    if (!root?.isConnected) return;
+    shared.markTab?.("#auto-tabs", kbTabHighlight());
+    let data = shared.kbState?.settingsData;
+    try {
+      data = await shared.loadKBSettingsCard();
+    } catch { /* keep the last document; the next visit retries anyway */ }
+    const inner = root.querySelector(".kb-sets-inner");
+    const banner = inner?.querySelector("#kb-sets-off");
+    if (inner && !shared.kbOn() && !banner) inner.insertAdjacentHTML("afterbegin", offBannerHTML());
+    else if (banner && shared.kbOn()) banner.remove();
+    const pill = root.querySelector("#kb-sets-pill");
+    if (pill) pill.outerHTML = statusPillHTML(data);
+  }
+
+  let delegated = false;
+  function bindDelegated() {
+    if (delegated) return;
+    delegated = true;
+    document.addEventListener("click", async (ev) => {
+      const root = shared.$("#kb-settings-page");
+      if (!root || !root.contains(ev.target)) return;
+      const button = ev.target.closest("button");
+      if (!button) return;
+      if (button.id === "kb-sets-back") {
+        goBack();
+      } else if (button.id === "kb-retry") {
+        button.disabled = true;
+        try {
+          await shared.kbAPI.retry();
+          shared.toast?.(tt("kb.statusStarting", "启动中"));
+          shared.invalidateSuperSettings?.();
+          shared.loadAuto?.();
+        } catch (err) {
+          shared.toast?.(err.message, "attn");
+          button.disabled = false;
+        }
+      } else if (button.id === "kb-auto-fade") {
+        if (button.disabled) return;
+        const next = button.getAttribute("aria-checked") !== "true";
+        const previous = button.getAttribute("aria-checked");
+        button.setAttribute("aria-checked", String(next));
+        button.disabled = true;
+        try {
+          await shared.postKBSettings({ auto_fade: next });
+          shared.toast?.(tt("kb.saved", "已保存"));
+          button.disabled = false;
+        } catch (err) {
+          button.setAttribute("aria-checked", previous);
+          shared.toast?.(err.message, "attn");
+          if (err.status === 409) shared.refreshKBSettingsPage?.();
+          else button.disabled = false;
+        }
+      }
+    });
+  }
+});

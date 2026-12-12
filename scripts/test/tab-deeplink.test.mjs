@@ -123,6 +123,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     calls,
     storeData,
     location,
+    history,
     navigate(nextHash) {
       location.hash = nextHash;
       api.route();
@@ -232,7 +233,7 @@ test("#/devices/stats deep link selects stats, and drawer jump preserves saved d
   assert.equal(storeData.get("devTab"), "stats");
 });
 
-test("canonical KB deep links bounce to the inbox while the KB engine is off", () => {
+test("library and map KB deep links bounce to the inbox while the KB engine is off", () => {
   const off = navigationFixture({ autoTab: "inbox" });
   off.shared.kbOn = () => false;
   off.navigate("#/auto/kb");
@@ -247,6 +248,19 @@ test("canonical KB deep links bounce to the inbox while the KB engine is off", (
   assert.equal(offMap.location.hash, "#/auto");
 });
 
+test("the KB settings sub-page keeps autoTab=kb and its hash while the engine is off", () => {
+  const off = navigationFixture({ autoTab: "inbox" });
+  off.shared.kbOn = () => false;
+  off.navigate("#/auto/kb/settings");
+  assert.equal(off.shared.view, "auto");
+  // Render state stays kb so the existing KB render branches draw the sub-page
+  // instead of the plain settings tab; the highlight override is asserted in
+  // kb-flag-gate.test.mjs where the KB modules are loaded.
+  assert.equal(off.shared.autoTab, "kb");
+  assert.equal(off.storeData.get("autoTab"), "kb");
+  assert.equal(off.location.hash, "#/auto/kb/settings");
+});
+
 test("canonical KB deep links open the KB tab while the engine is on", () => {
   const on = navigationFixture({ autoTab: "inbox" });
   on.shared.kbOn = () => true;
@@ -254,23 +268,56 @@ test("canonical KB deep links open the KB tab while the engine is on", () => {
   assert.equal(on.shared.view, "auto");
   assert.equal(on.shared.autoTab, "kb");
   assert.equal(on.location.hash, "#/auto/kb/map");
+
+  const onSettings = navigationFixture({ autoTab: "inbox" });
+  onSettings.shared.kbOn = () => true;
+  onSettings.navigate("#/auto/kb/settings");
+  assert.equal(onSettings.shared.autoTab, "kb");
+  assert.equal(onSettings.location.hash, "#/auto/kb/settings");
 });
 
-test("legacy KB links route through the gate and rules land on settings", () => {
+test("legacy KB rules links push the settings sub-page tagged direct, on and off", () => {
   const on = navigationFixture({ autoTab: "inbox" });
   on.shared.kbOn = () => true;
   on.navigate("#/kb/rules");
-  assert.equal(on.shared.autoTab, "settings");
-  assert.equal(on.location.hash, "#/auto/settings");
+  assert.equal(on.shared.autoTab, "kb");
+  assert.equal(on.location.hash, "#/auto/kb/settings");
+  assert.equal(on.history.state.kbSettingsReturn, "direct");
   on.navigate("#/kb/map");
   assert.equal(on.shared.autoTab, "kb");
   assert.equal(on.location.hash, "#/auto/kb/map");
 
+  // The settings sub-page is ungated: legacy rules links still reach it off.
   const off = navigationFixture({ autoTab: "inbox" });
   off.shared.kbOn = () => false;
-  off.navigate("#/kb");
-  assert.equal(off.shared.view, "collie");
-  assert.equal(off.location.hash, "#/collie");
+  off.navigate("#/kb/review");
+  assert.equal(off.shared.view, "auto");
+  assert.equal(off.shared.autoTab, "kb");
+  assert.equal(off.location.hash, "#/auto/kb/settings");
+  assert.equal(off.history.state.kbSettingsReturn, "direct");
+
+  const offHome = navigationFixture({ autoTab: "inbox" });
+  offHome.shared.kbOn = () => false;
+  offHome.navigate("#/kb");
+  assert.equal(offHome.shared.view, "collie");
+  assert.equal(offHome.location.hash, "#/collie");
+});
+
+test("the last path restores the KB settings sub-page on desktop even while off", () => {
+  const f = navigationFixture({ narrow: false, hash: "" });
+  f.shared.kbOn = () => false;
+  f.storeData.set("last", "#/auto/kb/settings");
+  f.navigate("");
+  assert.equal(f.shared.view, "auto");
+  assert.equal(f.shared.autoTab, "kb");
+  assert.equal(f.location.hash, "#/auto/kb/settings");
+
+  // Gated library paths still do not qualify for last-path restore while off.
+  const blocked = navigationFixture({ narrow: false, hash: "" });
+  blocked.shared.kbOn = () => false;
+  blocked.storeData.set("last", "#/auto/kb");
+  blocked.navigate("");
+  assert.notEqual(blocked.location.hash, "#/auto/kb");
 });
 
 test("sidebar footer devices icon button always targets #/devices/machines and forces computers tab", () => {

@@ -69,7 +69,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
   vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js"]) {
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -339,6 +339,17 @@ test("a post-mutation refresh re-runs the active search instead of keeping stale
   const patched = calls.length;
   await shared.refreshKBListAfterMutation();
   assert.equal(calls.length, patched, "without a query the list only repaints, no search request");
+});
+
+test("library settings entries push the KB settings sub-page tagged with source library", () => {
+  const { shared } = harness();
+  const pushes = [];
+  shared.pushHash = (hash, state) => pushes.push([hash, state]);
+  shared.route = () => {};
+  shared.kbGoSettings();
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0][0], "#/auto/kb/settings");
+  assert.equal(pushes[0][1].kbSettingsReturn, "library");
 });
 
 test("raw entries with a bare protocol title render a readable label", () => {

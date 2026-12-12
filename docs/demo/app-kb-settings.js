@@ -65,7 +65,7 @@ collieApp.register(function* (shared) {
         <select data-kb-override-mode="${i}">${MODES.map(([m, key, zh]) => `<option value="${m}" ${ov.mode === m ? "selected" : ""}>${esc(h().tt(key, zh))}</option>`).join("")}</select>
         <label class="kb-rule-param"><span>${esc(h().tt("kb.overrideDays", "天数", { n: "" }))}</span>
           <input type="number" min="0" max="36500" value="${Number(ov.days) || 0}" data-kb-override-days="${i}"></label>
-        <button type="button" class="btn ghost small" data-kb-override-del="${i}">${esc(h().tt("kb.remove", "移除"))}</button>
+        <button type="button" class="btn small danger" data-kb-override-del="${i}">${esc(h().tt("kb.remove", "移除"))}</button>
       </div></div>`).join("");
   }
 
@@ -208,7 +208,7 @@ collieApp.register(function* (shared) {
     if (delegated) return;
     delegated = true;
     document.addEventListener("click", async (ev) => {
-      const root = shared.$("#kb-rules-mount");
+      const root = shared.$("#kb-settings-page");
       if (!root || !root.contains(ev.target)) return;
       const b = ev.target.closest("button");
       if (!b) return;
@@ -267,7 +267,7 @@ collieApp.register(function* (shared) {
       }
     });
     document.addEventListener("change", (ev) => {
-      const root = shared.$("#kb-rules-mount");
+      const root = shared.$("#kb-settings-page");
       if (!root || !root.contains(ev.target)) return;
       const el = ev.target;
       syncDraftFromDOM();
@@ -282,7 +282,7 @@ collieApp.register(function* (shared) {
     // would otherwise submit the whole form and fire an unrelated save/restart.
     document.addEventListener("keydown", (ev) => {
       if (ev.key !== "Enter") return;
-      const root = shared.$("#kb-rules-mount");
+      const root = shared.$("#kb-settings-page");
       if (root && root.contains(ev.target) && ev.target.matches?.("input[type='number']")) {
         ev.preventDefault();
       }
