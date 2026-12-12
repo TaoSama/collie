@@ -9,6 +9,8 @@ collieApp.register(function* (shared) {
     get rowMatchesQuery() { return rowMatchesQuery; },
     get projectLabelMatches() { return projectLabelMatches; },
     get projectLabelOf() { return projectLabelOf; },
+    get projectDisplayLabels() { return projectDisplayLabels; },
+    get migrateProjectPrefs() { return migrateProjectPrefs; },
     get rowProjectKey() { return rowProjectKey; },
     get isDerivedRow() { return isDerivedRow; },
     get isRowUnread() { return isRowUnread; },
@@ -52,11 +54,46 @@ collieApp.register(function* (shared) {
     return out;
   }
 
+  // Equal basenames on one machine still belong to distinct repository roots.
+  const projectRootOf = (row) => {
+    const path = String(row.projectDir || row.cwd || "").replace(/\/+$/, "");
+    return path ? shared.repoOf(path) : "";
+  };
   const projectLabelOf = (row) => {
-    const path = shared.repoOf(row.projectDir || row.cwd);
+    const path = projectRootOf(row);
     return path ? (0, shared.base)(path) : t("side.grp.other", "其他");
   };
-  const rowProjectKey = (row) => (row.machine || "") + "\n" + projectLabelOf(row);
+  const rowProjectKey = (row) => (row.machine || "") + "\n" + (projectRootOf(row) || t("side.grp.other", "其他"));
+  const pathSuffix = (path, depth) => path.split("/").filter(Boolean).slice(-depth).join("/");
+  function projectRootsByLegacyKey(rows) {
+    const groups = new Map();
+    for (const row of rows || []) {
+      const root = projectRootOf(row);
+      if (!root) continue;
+      const key = rowProjectKey(row), machine = row.machine || "", label = (0, shared.base)(root);
+      const oldKey = machine + "\n" + label;
+      if (!groups.has(oldKey)) groups.set(oldKey, new Map());
+      groups.get(oldKey).set(key, { key, machine, root, label });
+    }
+    return groups;
+  }
+  function projectDisplayLabels(rows) {
+    const labels = new Map();
+    for (const roots of projectRootsByLegacyKey(rows).values()) {
+      const conflicts = [...roots.values()];
+      for (const project of conflicts) labels.set(project.key, project.label);
+      if (conflicts.length < 2) continue;
+      const maxDepth = Math.max(...conflicts.map((p) => p.root.split("/").filter(Boolean).length));
+      // A suffix is usable only when it distinguishes the whole conflict set.
+      for (let depth = 2; depth <= maxDepth; depth++) {
+        const suffixes = conflicts.map((p) => pathSuffix(p.root, depth));
+        if (new Set(suffixes).size !== conflicts.length) continue;
+        conflicts.forEach((p, i) => labels.set(p.key, suffixes[i]));
+        break;
+      }
+    }
+    return labels;
+  }
   // A worktree session lives below its repository and folds under it.
   const isDerivedRow = (row) => {
     const cwd = String(row.cwd || "").replace(/\/+$/, "");
@@ -81,6 +118,46 @@ collieApp.register(function* (shared) {
 
   const readPrefs = () => shared.store.get(PROJECT_PREFS_KEY, {}) || {};
   const writePrefs = (prefs) => shared.store.set(PROJECT_PREFS_KEY, prefs);
+  const moveLegacyKey = (prefs, oldKey, newKey) => {
+    if (oldKey === newKey || !(oldKey in prefs)) return false;
+    if (!(newKey in prefs)) prefs[newKey] = prefs[oldKey];
+    delete prefs[oldKey];
+    return true;
+  };
+  // Repeat the migration only when the row-to-root mapping changes.
+  let prefsMigrationSignature = "";
+  function migrateProjectPrefs(rows, sourcesReady) {
+    if (!sourcesReady) return;
+    const rootsByLegacyKey = projectRootsByLegacyKey(rows);
+    const signature = [...rootsByLegacyKey].map(([key, roots]) => key + "\n" + [...roots.keys()].sort().join("\n")).sort().join("|");
+    if (signature === prefsMigrationSignature) return;
+    const prefs = readPrefs();
+    const folds = shared.store.get("sideFold", {}) || {};
+    const derived = shared.store.get(DERIVED_KEY, {}) || {};
+    let prefsChanged = false, foldsChanged = false, derivedChanged = false;
+    const foldMoves = [];
+    for (const [oldKey, roots] of rootsByLegacyKey) {
+      if (roots.size !== 1) continue; // An ambiguous old basename must not seed two roots.
+      const newKey = roots.keys().next().value;
+      if (moveLegacyKey(prefs, oldKey, newKey)) prefsChanged = true;
+      const oldFold = "p:" + oldKey, newFold = "p:" + newKey;
+      if (moveLegacyKey(folds, oldFold, newFold)) {
+        foldMoves.push({ oldFold, newFold });
+        foldsChanged = true;
+      }
+      if (moveLegacyKey(derived, oldKey, newKey)) derivedChanged = true;
+    }
+    if (prefsChanged) writePrefs(prefs);
+    if (foldsChanged) {
+      shared.store.set("sideFold", folds);
+      for (const { oldFold, newFold } of foldMoves) {
+        shared.sideFold[newFold] = folds[newFold];
+        delete shared.sideFold[oldFold];
+      }
+    }
+    if (derivedChanged) shared.store.set(DERIVED_KEY, derived);
+    prefsMigrationSignature = signature;
+  }
   const projectPin = (key) => !!readPrefs()[key]?.p;
   function toggleProjectPin(key) {
     const prefs = readPrefs();
@@ -96,7 +173,8 @@ collieApp.register(function* (shared) {
     archivingProjects.add(key);
     (0, shared.busy)(trigger, true);
     try {
-      await (0, shared.archiveProjectSessions)((0, shared.projectLabelOf)(rows[0]), rows);
+      const labels = projectDisplayLabels(shared.sideAllRows || rows);
+      await (0, shared.archiveProjectSessions)(labels.get(key) || (0, shared.projectLabelOf)(rows[0]), rows);
     } finally {
       (0, shared.busy)(trigger, false);
       archivingProjects.delete(key);

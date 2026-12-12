@@ -241,6 +241,14 @@ test("correction keeps the auto pill and adds the human choice as a second pill"
   assert.match(html, /14:55/);
 });
 
+test("invalidated fired card keeps its outcome but hides correction controls", () => {
+  const { shared } = loadAutoPick();
+  const model = shared.autoPickModel({ id: "e10-invalidated", auto_pick: { state: "fired", choice: "A", invalidated_at: "2026-12-11T14:55:00Z" } }, null);
+  const html = shared.renderAutoPickSettled({ e: { id: model.id }, model, opts: ["A", "B"], trayOpen: new Set() });
+  assert.match(html, /已按推荐自动选择：A/);
+  assert.doesNotMatch(html, /data-auto-correct-toggle|data-auto-correct-opt|auto-correct-wrap/);
+});
+
 test("option text is escaped in attributes and markup", () => {
   const { shared } = loadAutoPick();
   const html = shared.renderAutoPickSettled({

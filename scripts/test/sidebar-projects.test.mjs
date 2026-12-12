@@ -10,6 +10,7 @@ const repoOf = (p) => String(p || "").replace(WORKTREE_RE, "");
 
 function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
   const saved = JSON.parse(JSON.stringify(storeSeed));
+  const sideFold = JSON.parse(JSON.stringify(storeSeed.sideFold || {}));
   const listeners = {};
   const boxListeners = [];
   const els = {
@@ -42,6 +43,7 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
     projectLabelMatches: () => true,
     sideAllRows: rowsSeed,
     sideVisibleRows: visibleSeed ?? rowsSeed,
+    sideFold,
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
     // Mirrors the shared seen+mark path; returns the key when an undo exists.
     readRow: async (r) => { readRows.push(r.id); const had = !!r.mark?.unread; if (had) markCalls.push([r.key, { unread: false }]); return had ? r.key : null; },
@@ -55,7 +57,7 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
   gen.next();
   shared.projectLabelOf = api.projectLabelOf;
   shared.rowProjectKey = api.rowProjectKey;
-  return { api, saved, toasts, markCalls, listeners, els, boxListeners, readRows, projectArchives };
+  return { api, saved, sideFold, toasts, markCalls, listeners, els, boxListeners, readRows, projectArchives };
 }
 
 test("highlightSide escapes HTML and wraps every matched slice", () => {
@@ -87,8 +89,8 @@ test("project keys, labels and derived detection follow the worktree repository"
   assert.equal(api.isDerivedRow(root), false);
   assert.equal(api.isDerivedRow(derived), true);
   assert.equal(api.projectLabelOf(derived), "repo");
-  assert.equal(api.rowProjectKey(derived), "host-a\nrepo");
-  assert.equal(api.rowProjectKey(root), "host-a\nrepo");
+  assert.equal(api.rowProjectKey(derived), "host-a\n/work/repo");
+  assert.equal(api.rowProjectKey(root), "host-a\n/work/repo");
 });
 
 test("project pin persists as the only local project preference", () => {
@@ -111,11 +113,124 @@ test("project archive submits every session with the same machine and repository
     { machine: "host-b", cwd: "/work/repo", key: "remote", session: "s-remote", name: "remote" },
   ];
   const { api, saved, projectArchives } = loadModule({}, rows);
-  await api.archiveProject("host-a\nrepo");
+  await api.archiveProject(api.rowProjectKey(rows[0]));
   assert.equal(projectArchives.length, 1);
   assert.equal(projectArchives[0].name, "repo");
   assert.deepEqual(projectArchives[0].rows.map((r) => r.key), ["root", "derived", "pinned"]);
   assert.equal(saved.sideProjects, undefined, "project archive must not write a project archive flag");
+});
+
+test("C12-01: same machine and basename under different roots archive only the targeted root", async () => {
+  const rows = [
+    { machine: "host-a", cwd: "/work/alpha/repo", key: "alpha-root", session: "s-alpha-root", name: "alpha-root", kind: "codex", src: "pane" },
+    { machine: "host-a", cwd: "/work/alpha/repo/.claude/worktrees/topic", key: "alpha-wt", session: "s-alpha-wt", name: "alpha-wt" },
+    { machine: "host-a", cwd: "/work/beta/repo", key: "beta-root", session: "s-beta-root", name: "beta-root", kind: "codex", src: "pane" },
+    { machine: "host-a", cwd: "/work/beta/repo/.claude/worktrees/topic", key: "beta-wt", session: "s-beta-wt", name: "beta-wt" },
+  ];
+  const { api, projectArchives } = loadModule({}, rows);
+  const alphaKey = api.rowProjectKey(rows[0]);
+  await api.archiveProject(alphaKey);
+  assert.equal(projectArchives.length, 1);
+  assert.deepEqual(projectArchives[0].rows.map((r) => r.key).sort(), ["alpha-root", "alpha-wt"]);
+
+  assert.notEqual(api.rowProjectKey(rows[0]), api.rowProjectKey(rows[2]), "the full repository root must scope the project key");
+  assert.equal(api.rowProjectKey(rows[1]), alphaKey, "worktrees fold into their own repository root");
+  await api.archiveProject(api.rowProjectKey(rows[2]));
+  assert.deepEqual(projectArchives[1].rows.map((r) => r.key).sort(), ["beta-root", "beta-wt"]);
+  assert.equal(projectArchives[0].name, "alpha/repo");
+  assert.equal(projectArchives[1].name, "beta/repo");
+});
+
+test("R1 C12-01: project labels use the shortest suffix only for same-machine conflicts", () => {
+  const rows = [
+    { machine: "host-a", cwd: "/work/alpha/repo" },
+    { machine: "host-a", cwd: "/work/beta/repo" },
+    { machine: "host-a", cwd: "/work/solo/unique" },
+    { machine: "host-b", cwd: "/elsewhere/repo" },
+  ];
+  const { api } = loadModule({}, rows);
+  const labels = api.projectDisplayLabels?.(rows);
+  assert.ok(labels, "project display label helper is available");
+  assert.equal(labels.get("host-a\n/work/alpha/repo"), "alpha/repo");
+  assert.equal(labels.get("host-a\n/work/beta/repo"), "beta/repo");
+  assert.equal(labels.get("host-a\n/work/solo/unique"), "unique");
+  assert.equal(labels.get("host-b\n/elsewhere/repo"), "repo");
+
+  const deep = [
+    { machine: "host-a", cwd: "/x/common/repo" },
+    { machine: "host-a", cwd: "/y/common/repo" },
+  ];
+  const deepLabels = api.projectDisplayLabels(deep);
+  assert.equal(deepLabels.get("host-a\n/x/common/repo"), "x/common/repo");
+  assert.equal(deepLabels.get("host-a\n/y/common/repo"), "y/common/repo");
+});
+
+test("R1 C12-01: unique legacy project preferences migrate without overwriting new keys", () => {
+  const rows = [{ machine: "host-a", cwd: "/work/alpha/repo" }];
+  const oldKey = "host-a\nrepo", newKey = "host-a\n/work/alpha/repo";
+  const seed = {
+    sideProjects: { [oldKey]: { p: true } },
+    sideFold: { ["p:" + oldKey]: true },
+    sideDerivedOpen: { [oldKey]: true },
+  };
+  const { api, saved, sideFold } = loadModule(seed, rows);
+  api.migrateProjectPrefs?.(rows, true);
+  assert.deepEqual(saved.sideProjects, { [newKey]: { p: true } });
+  assert.deepEqual(saved.sideFold, { ["p:" + newKey]: true });
+  assert.deepEqual(saved.sideDerivedOpen, { [newKey]: true });
+  assert.equal(sideFold["p:" + newKey], true, "the active first render sees the migrated fold");
+
+  const preferred = loadModule({
+    ...seed,
+    sideProjects: { [oldKey]: { p: true }, [newKey]: { p: false } },
+    sideFold: { ["p:" + oldKey]: true, ["p:" + newKey]: false },
+    sideDerivedOpen: { [oldKey]: true, [newKey]: false },
+  }, rows);
+  preferred.api.migrateProjectPrefs(rows, true);
+  assert.deepEqual(preferred.saved.sideProjects, { [newKey]: { p: false } });
+  assert.equal(preferred.saved.sideFold["p:" + newKey], false);
+  assert.equal(preferred.saved.sideDerivedOpen[newKey], false);
+});
+
+test("R1 C12-01: ambiguous legacy project preferences stay untouched", () => {
+  const rows = [
+    { machine: "host-a", cwd: "/work/alpha/repo" },
+    { machine: "host-a", cwd: "/work/beta/repo" },
+  ];
+  const oldKey = "host-a\nrepo";
+  const seed = {
+    sideProjects: { [oldKey]: { p: true } },
+    sideFold: { ["p:" + oldKey]: true },
+    sideDerivedOpen: { [oldKey]: true },
+  };
+  const { api, saved } = loadModule(seed, rows);
+  api.migrateProjectPrefs?.(rows, true);
+  assert.deepEqual(saved, seed);
+});
+
+test("R2 C12-01: partial project sources never claim an eventually ambiguous legacy key", () => {
+  const alpha = { machine: "host-a", cwd: "/work/alpha/repo" };
+  const beta = { machine: "host-a", cwd: "/work/beta/repo" };
+  const oldKey = "host-a\nrepo";
+  const seed = {
+    sideProjects: { [oldKey]: { p: true } },
+    sideFold: { ["p:" + oldKey]: true },
+    sideDerivedOpen: { [oldKey]: true },
+  };
+  const staged = loadModule(seed, [alpha]);
+  staged.api.migrateProjectPrefs([alpha], false);
+  assert.deepEqual(staged.saved, seed, "the first partial response must not consume the legacy key");
+  staged.api.migrateProjectPrefs([alpha, beta], true);
+  assert.deepEqual(staged.saved, seed, "the completed ambiguous mapping must retain every legacy value");
+
+  const unique = loadModule(seed, [alpha]);
+  unique.api.migrateProjectPrefs([alpha], false);
+  assert.deepEqual(unique.saved, seed, "an incomplete unique mapping also waits");
+  unique.api.migrateProjectPrefs([alpha], true);
+  const newKey = "host-a\n/work/alpha/repo";
+  assert.deepEqual(unique.saved.sideProjects, { [newKey]: { p: true } });
+  assert.deepEqual(unique.saved.sideFold, { ["p:" + newKey]: true });
+  assert.deepEqual(unique.saved.sideDerivedOpen, { [newKey]: true });
 });
 
 test("derived groups stay collapsed until explicitly opened, per project key", () => {
@@ -250,8 +365,8 @@ test("P1-3: the renderer keeps a collapse/show-less entry whenever history overf
 test("P1-4: a folded project is forced open during a search when it still has matches", () => {
   const { api } = loadModule();
   const rows = [{ id: "r1", html: "<a></a>", machine: "", cwd: "/repo" }];
-  const g = { key: "\nrepo", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: false };
-  const folded = { "p:\nrepo": true };
+  const g = { key: "\n/repo", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: false };
+  const folded = { "p:\n/repo": true };
   const closed = api.renderProjectGroup(g, { query: "", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
   assert.doesNotMatch(closed, /\bopen\b/);
   const searched = api.renderProjectGroup(g, { query: "repo", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });

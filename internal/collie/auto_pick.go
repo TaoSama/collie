@@ -14,6 +14,7 @@ const (
 	autoPickScheduled        = "scheduled"
 	autoPickFired            = "fired"
 	autoPickCancelled        = "cancelled"
+	autoPickFiredWhere       = `json_valid(data) AND data->>'$.auto_pick.state' = 'fired'`
 )
 
 var autoPickDurations = map[int]time.Duration{
@@ -31,6 +32,7 @@ type AutoPick struct {
 	TimerID       string              `json:"timer_id"`
 	State         string              `json:"state"`
 	SettledAt     time.Time           `json:"settled_at,omitzero"`
+	ReceiptSeq    int64               `json:"receipt_seq,omitempty"`
 	InvalidatedAt time.Time           `json:"invalidated_at,omitzero"`
 	Correction    *AutoPickCorrection `json:"correction,omitempty"`
 }

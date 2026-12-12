@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -280,7 +282,7 @@ func TestAutoPickReceiptCursorAndPagination(t *testing.T) {
 	sp, db, call := newPendingTestEnv(t)
 	base := time.Now()
 	for i := 0; i < 51; i++ {
-		entry := &Entry{ID: fmt.Sprintf("e%d", i+1), Role: "collie", Thread: mainThread, Text: "receipt", At: base, Options: []string{"A"}, AutoPick: &AutoPick{Choice: "A", State: autoPickFired, SettledAt: base}}
+		entry := &Entry{ID: fmt.Sprintf("e%d", i+1), Role: "collie", Thread: mainThread, Text: "receipt", At: base, Options: []string{"A"}, AutoPick: &AutoPick{Choice: "A", State: autoPickFired, SettledAt: base, ReceiptSeq: int64(i + 1)}}
 		if err := writeEntryForAutoPickTest(db, entry); err != nil {
 			t.Fatal(err)
 		}
@@ -311,6 +313,103 @@ func TestAutoPickReceiptCursorAndPagination(t *testing.T) {
 		t.Fatalf("initialization replayed history: %+v", page)
 	}
 	_ = sp
+}
+
+func TestAutoPickReceiptCursorFollowsFireOrder(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	longCard := createTestAutoPick(t, sp, "先创建但后到期的卡")
+	shortCard := createTestAutoPick(t, sp, "后创建但先到期的卡")
+	if err := fireTestAutoPick(t, sp, shortCard); err != nil {
+		t.Fatal(err)
+	}
+	var first struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+	}
+	rec := call(http.MethodGet, "/api/super/auto-picks?after=0", nil)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &first) != nil {
+		t.Fatalf("first receipt page = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(first.Receipts) != 1 || first.Receipts[0].ID != shortCard.ID || first.Cursor <= 0 {
+		t.Fatalf("first receipt page = %+v, want only %s", first, shortCard.ID)
+	}
+	if err := fireTestAutoPick(t, sp, longCard); err != nil {
+		t.Fatal(err)
+	}
+	var second struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+		HasMore  bool              `json:"has_more"`
+	}
+	rec = call(http.MethodGet, fmt.Sprintf("/api/super/auto-picks?after=%d", first.Cursor), nil)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &second) != nil {
+		t.Fatalf("second receipt page = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(second.Receipts) != 1 || second.Receipts[0].ID != longCard.ID || second.Cursor <= first.Cursor || second.HasMore {
+		t.Fatalf("late-firing older card was skipped: first=%+v second=%+v want %s", first, second, longCard.ID)
+	}
+	var initial struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+	}
+	rec = call(http.MethodGet, "/api/super/auto-picks", nil)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &initial) != nil {
+		t.Fatalf("receipt initialization = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(initial.Receipts) != 0 || initial.Cursor != second.Cursor {
+		t.Fatalf("initialization = %+v, want empty page at cursor %d", initial, second.Cursor)
+	}
+}
+
+func TestAutoPickReceiptMigrationDeliversUnreadLegacyReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "herd.db")
+	legacy, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	entry := &Entry{ID: "e20", Role: "collie", Thread: mainThread, Text: "升级前已触发", At: at, Options: []string{"A"}, AutoPick: &AutoPick{Choice: "A", State: autoPickFired, SettledAt: at}}
+	if err := writeEntryForAutoPickTest(legacy, entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := &Super{db: db}
+	srv := &Server{sup: sp}
+	rec := httptest.NewRecorder()
+	srv.superAutoPickReceipts(rec, httptest.NewRequest(http.MethodGet, "/api/super/auto-picks?after=10", nil))
+	var page struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil {
+		t.Fatalf("upgraded receipt page = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(page.Receipts) != 1 || page.Receipts[0].ID != entry.ID || page.Cursor != 20 {
+		t.Fatalf("saved cursor 10 missed legacy receipt after upgrade: %+v", page)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var receiptSeq int64
+	if err := reopened.QueryRow(`SELECT data->>'$.auto_pick.receipt_seq' FROM entries WHERE id='e20'`).Scan(&receiptSeq); err != nil {
+		t.Fatal(err)
+	}
+	if receiptSeq != 20 {
+		t.Fatalf("idempotent migration changed receipt_seq to %d", receiptSeq)
+	}
 }
 
 func writeEntryForAutoPickTest(db *sql.DB, entry *Entry) error {

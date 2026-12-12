@@ -7,8 +7,10 @@ collieApp.register(function* (shared) {
     get extCur() { return extCur; }, set extCur(value) { extCur = value; },
     get sessionListsVersion() { return sessionListsVersion; }, set sessionListsVersion(value) { sessionListsVersion = value; },
     get localExtReady() { return localExtReady; }, set localExtReady(value) { localExtReady = value; },
+    get localHistReady() { return localHistReady; }, set localHistReady(value) { localHistReady = value; },
     get localShareStateReady() { return localShareStateReady; }, set localShareStateReady(value) { localShareStateReady = value; },
     get shareHubsReady() { return shareHubsReady; }, set shareHubsReady(value) { shareHubsReady = value; },
+    get projectSourcesReady() { return projectSourcesReady; },
     get loadExternal() { return loadExternal; },
     get hist() { return hist; }, set hist(value) { hist = value; },
     get lifecycle() { return lifecycle; },
@@ -38,7 +40,7 @@ collieApp.register(function* (shared) {
   // ───────────────────────────── agents in other terminals (outside herdr)
   let ext = [], extTimer, extStream = null, extCur = null;
   let sessionListsVersion = 0;
-  let localExtReady = false, localShareStateReady = false, shareHubsReady = false;
+  let localExtReady = false, localHistReady = false, localShareStateReady = false, shareHubsReady = false;
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     const version = sessionListsVersion;
@@ -65,16 +67,31 @@ collieApp.register(function* (shared) {
     return Promise.all(shared.hubs.map(async (h) => {
       const r = shared.remote.get(h.key);
       if (!r) return [];
-      if (!r.online) return (r[field] = []);
+      if (!r.online) {
+        r[field + "Ready"] = false;
+        return (r[field] = []);
+      }
       try {
         const d = await (0, shared.api)(path, { hub: h });
         r[field + "Ready"] = true;
         r[field] = (d.sessions || []).map((e) => ({
           ...(0, shared.tagIds)(e, h.key), id: (0, shared.tagged)(e.id, h.key), machine: (0, shared.tagged)(e.machine, h.key), hub: h.key,
         }));
-      } catch {}
+      } catch {
+        r[field + "Ready"] = false;
+      }
       return r[field] || [];
     }));
+  }
+
+  // A legacy basename is safe to migrate only after every project source has
+  // answered; an offline or still-loading hub may hold another root with it.
+  function projectSourcesReady() {
+    if (!localExtReady || !localHistReady || !localShareStateReady || !shareHubsReady) return false;
+    return shared.hubs.every((h) => {
+      const r = shared.remote.get(h.key);
+      return !!r?.online && r.extReady === true && r.histReady === true;
+    });
   }
 
   // ───────────────────────────── ended sessions: read them, continue them
@@ -215,10 +232,15 @@ collieApp.register(function* (shared) {
     (0, shared.loadMarks)();
     const version = sessionListsVersion;
     let local;
-    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch { return; }
+    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch {
+      if (version !== sessionListsVersion) return;
+      localHistReady = false;
+      return;
+    }
     const rows = local.concat(...await fromHubs("/api/history", "hist"));
     if (version !== sessionListsVersion) return;
     hist = rows;
+    localHistReady = true;
     renderHist();
     if (shared.view === "collie") (0, shared.renderSuper)();
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
