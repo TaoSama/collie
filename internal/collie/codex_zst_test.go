@@ -239,12 +239,13 @@ func TestCodexOversizedReplayMatchesPlainPages(t *testing.T) {
 	fi, err := f.Stat()
 	must(t, err)
 	got := newTranscript(path, "codex")
-	got.openTailFile(f, fi.Size())
+	must(t, got.openTailFile(f, fi.Size()))
 	if !reflect.DeepEqual(got.view(), want.view()) || got.earlierCursor() != want.earlierCursor() {
 		t.Fatal("compressed snapshot differs from plain JSONL")
 	}
 	for cursor := got.earlierCursor(); cursor > 0; {
-		msgs, next := earlierFile(f, "codex", fi.Size(), cursor, earlierPage, true)
+		msgs, next, err := earlierFile(f, "codex", fi.Size(), cursor, earlierPage, true)
+		must(t, err)
 		expected, expectedNext, err := readEarlier(context.Background(), plain, "codex", cursor, earlierPage, true)
 		must(t, err)
 		if !reflect.DeepEqual(msgs, expected) || next != expectedNext || next >= cursor {

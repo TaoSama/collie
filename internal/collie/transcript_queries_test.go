@@ -204,7 +204,10 @@ func TestWriteEarlierQueriesResponseShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generation := sourceGeneration(path, "claude")
+	generation, err := sourceGeneration(path, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("queries=1 returns only queries and generation", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/transcript/earlier?queries=1&before="+fmt.Sprint(size), nil)
@@ -295,6 +298,16 @@ func TestWriteEarlierQueriesResponseShape(t *testing.T) {
 			t.Fatalf("empty queries must encode as [], got %s", w.Body.String())
 		}
 	})
+}
+
+func TestWriteEarlierMissingTranscriptKeepsGenerationConflict(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.jsonl")
+	req := httptest.NewRequest(http.MethodGet, "/api/transcript/earlier?generation=old&before=1", nil)
+	w := httptest.NewRecorder()
+	writeEarlier(w, req, path, "claude", 1, true)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("missing transcript with stale generation = %d %s, want 409", w.Code, w.Body.String())
+	}
 }
 
 func fileSize(path string) (int64, error) {

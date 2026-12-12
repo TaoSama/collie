@@ -96,6 +96,18 @@ function toggleDone(shared, box) {
   shared._autoBody.nativeEvent("toggle", { target });
 }
 
+test("memory read errors stay visible alongside readable content", () => {
+  const shared = loadModule();
+  const html = shared.memHTML({
+    dir: "/router",
+    files: [{ name: "instructions.md", text: "# 长期指令\n保持简洁。", size: 20, mod: "2026-12-10T00:00:00Z" }],
+    read_errors: [{ path: "notes", error: "无法读取 notes 目录，请重试" }],
+  });
+  assert.match(html, /<p class="ext-warn bad">无法读取 notes 目录，请重试<\/p>/);
+  assert.match(html, /data-path="instructions\.md"/);
+  assert.match(html, /保持简洁/);
+});
+
 test("summary-only memory files render slim lazy cards without bodies", () => {
   const shared = loadModule();
   const html = shared.memHTML({

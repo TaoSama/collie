@@ -126,21 +126,30 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 	var files []*memFile
 	var doneCount int
 	var doneSig string
+	var readErrors []memReadError
+	var err error
 	if summaryMode {
-		files, doneCount, doneSig = sp.memSummaryFiles(metaMode, includeDone)
+		files, doneCount, doneSig, readErrors, err = sp.memSummaryFiles(metaMode, includeDone)
 	} else {
-		files = sp.memFiles()
-		if files == nil {
-			files = []*memFile{}
-		}
-		for _, f := range files {
-			if strings.HasPrefix(f.Name, "tasks/done/") {
-				doneCount++
-			}
-		}
 		// Full responses carry the same digest summaries do, so clients can
 		// keep comparing one signature regardless of which mode populated it.
-		_, doneSig = doneMemDirDigest(sp.memDir())
+		_, doneSig, err = doneMemDirDigest(sp.memDir())
+		if err == nil {
+			files, readErrors, err = sp.memFiles()
+			if files == nil {
+				files = []*memFile{}
+			}
+			for _, f := range files {
+				if strings.HasPrefix(f.Name, "tasks/done/") {
+					doneCount++
+				}
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("collie: read completed tasks: %v", err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "无法读取已完成任务，请重试"})
+		return
 	}
 
 	// Deterministic version tag built from metadata only, so unchanged listings
@@ -149,6 +158,9 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(h, "v1|s=%v|meta=%v|d=%v|u=%d|m=%d|dr=%v|ld=%d|nd=%d|dc=%d|ds=%s\n",
 		summaryMode, metaMode, includeDone, upFront, msgs, dreaming,
 		lastDream.UnixNano(), nextDream.UnixNano(), doneCount, doneSig)
+	for _, readErr := range readErrors {
+		fmt.Fprintf(h, "e|%s|%s\n", readErr.Path, readErr.Error)
+	}
 	for _, f := range files {
 		fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)
 	}
@@ -201,6 +213,9 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 		"last_dream": nil,
 		"done_count": doneCount,
 		"done_sig":   doneSig,
+	}
+	if len(readErrors) != 0 {
+		out["read_errors"] = readErrors
 	}
 	if summaryMode {
 		out["summary_mode"] = true

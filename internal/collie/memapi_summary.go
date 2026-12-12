@@ -3,6 +3,7 @@ package collie
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -129,17 +130,28 @@ func isUpFrontMemPath(rel string) bool {
 // skipped by default and counted instead; metaOnly strips every body. The
 // done digest covers name+size+mtime so a same-count swap (one task archived
 // while another is removed) is visible to summary pollers.
-func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string) {
+func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string, readErrors []memReadError, err error) {
 	root := sp.memDir()
+	doneCount, doneSig, err = doneMemDirDigest(root)
+	if err != nil {
+		return nil, 0, "", nil, err
+	}
+	if includeDone {
+		doneCount = 0
+	}
 	files = []*memFile{}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			failure, fatal := memWalkFailure(root, p, err)
+			if fatal != nil {
+				return fatal
+			}
+			readErrors = append(readErrors, failure)
+			return filepath.SkipDir
 		}
 		if d.IsDir() {
 			if !includeDone {
 				if rel, relErr := filepath.Rel(root, p); relErr == nil && filepath.ToSlash(rel) == "tasks/done" {
-					doneCount, doneSig = doneMemDirDigest(root)
 					return filepath.SkipDir
 				}
 			}
@@ -150,7 +162,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		}
 		relRaw, err := filepath.Rel(root, p)
 		if err != nil {
-			return nil
+			return err
 		}
 		rel := filepath.ToSlash(relRaw)
 		if strings.HasPrefix(rel, "tasks/done/") {
@@ -167,7 +179,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		}
 		fi, err := d.Info()
 		if err != nil {
-			return nil
+			return err
 		}
 		title, preview := sp.memMetaFor(p, fi)
 		files = append(files, &memFile{
@@ -180,6 +192,9 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		})
 		return nil
 	})
+	if walkErr != nil && !missingMemRoot(root, walkErr) {
+		return nil, 0, "", nil, walkErr
+	}
 	// Legacy single-file memory stays part of the working set: keep its body
 	// unless the caller asked for pure metadata.
 	for _, name := range []string{"memory.md", "memory-archive.md"} {
@@ -201,7 +216,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 			files = append(files, f)
 		}
 	}
-	return files, doneCount, doneSig
+	return files, doneCount, doneSig, readErrors, err
 }
 
 // doneMemDirDigest reports the completed-task count together with a stable
@@ -209,10 +224,13 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 // reveal a same-count swap; the digest lets a summary poller re-fetch the
 // done group when its contents changed even though the number of files did
 // not. A missing directory reports zero and an empty digest.
-func doneMemDirDigest(root string) (count int, sig string) {
+func doneMemDirDigest(root string) (count int, sig string, err error) {
 	entries, err := os.ReadDir(filepath.Join(root, "tasks", "done"))
 	if err != nil {
-		return 0, ""
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, "", nil
+		}
+		return 0, "", err
 	}
 	h := sha256.New()
 	for _, de := range entries {
@@ -222,14 +240,14 @@ func doneMemDirDigest(root string) (count int, sig string) {
 		count++
 		fi, err := de.Info()
 		if err != nil {
-			continue
+			return 0, "", err
 		}
 		fmt.Fprintf(h, "%s|%d|%d\n", de.Name(), fi.Size(), fi.ModTime().UnixNano())
 	}
 	if count == 0 {
-		return 0, ""
+		return 0, "", nil
 	}
-	return count, hex.EncodeToString(h.Sum(nil)[:16])
+	return count, hex.EncodeToString(h.Sum(nil)[:16]), nil
 }
 
 func (sp *Super) listDreamPaths() []string {

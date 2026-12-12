@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/url"
 	"os"
 	"strconv"
@@ -114,14 +115,20 @@ func (s *Server) promptEventBaseline(ctx context.Context, pane, id string) (prom
 	return promptLogBaseline(s.promptLogPathFor(ctx, pane, info.Agent))
 }
 
-func promptLogGeneration(path string, f *os.File, fi os.FileInfo, match string) string {
+func promptLogGeneration(path string, f *os.File, fi os.FileInfo, match string) (string, error) {
 	if strings.HasPrefix(match, "file:") {
-		return "file:" + sha256Hex(transcriptFileKey(path, fi))
+		return "file:" + sha256Hex(transcriptFileKey(path, fi)), nil
 	}
-	if gen := transcriptGeneration(path, f, fi); gen != "" {
-		return gen
+	gen, err := transcriptGeneration(path, f, fi)
+	if err != nil {
+		return "", err
 	}
-	return "file:" + sha256Hex(transcriptFileKey(path, fi))
+	if gen != "" {
+		return gen, nil
+	}
+	// The first line may still be in flight: match the open file and anchor
+	// the bytes already written at assignment.
+	return "file:" + sha256Hex(transcriptFileKey(path, fi)), nil
 }
 
 // promptLogBaseline captures a verifiable file identity and boundary anchor for
@@ -140,7 +147,10 @@ func promptLogBaseline(path string) (promptEventCursor, bool) {
 	if err != nil {
 		return promptEventCursor{}, false
 	}
-	gen := promptLogGeneration(path, f, fi, "")
+	gen, err := promptLogGeneration(path, f, fi, "")
+	if err != nil {
+		return promptEventCursor{}, false
+	}
 	anchor := deliveryCursorAnchor(f, fi.Size())
 	if gen == "" || anchor == "" {
 		return promptEventCursor{}, false
@@ -181,9 +191,23 @@ func logPromptEventsWithMode(path string, ids []string, mark promptEventCursor, 
 	if err != nil {
 		return result
 	}
-	generation := transcriptGeneration(path, f, info)
+	// Even file-keyed strict cursors stay uncertain when the header cannot be
+	// read; non-strict checks retain their best-effort tail fallback.
+	generation, err := transcriptGeneration(path, f, info)
+	if err != nil {
+		log.Printf("prompt log generation: %v", err)
+		if strict {
+			result.Broken = true
+			return result
+		}
+	}
 	if strict {
-		generation = promptLogGeneration(path, f, info, mark.Generation)
+		generation, err = promptLogGeneration(path, f, info, mark.Generation)
+		if err != nil {
+			log.Printf("prompt log generation: %v", err)
+			result.Broken = true
+			return result
+		}
 	}
 	since := mark.Offset
 	aligned := generation != "" && generation == mark.Generation && since >= max(0, info.Size()-promptLogTail) && since <= info.Size()

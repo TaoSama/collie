@@ -11,6 +11,7 @@ import zlib
 from dataclasses import dataclass
 
 import requests
+from google.protobuf.message import DecodeError
 
 from lark_conversations import NotSent
 
@@ -75,12 +76,19 @@ def _post(auth, path, what, content_type, timeout, **kwargs):
     return res.content
 
 
+def _decode(response, content, what):
+    try:
+        return response.FromString(content)
+    except DecodeError as e:
+        raise NotSent("%s响应无法解析，消息尚未发送" % what) from e
+
+
 def upload(auth, pan, file, timeout=PART_TIMEOUT):
     """Upload one file and return the {key, name, size, mime} a file message needs."""
-    created = pan.CreateFileUploadResponse.FromString(_post(
+    created = _decode(pan.CreateFileUploadResponse, _post(
         auth, "/upload/create", "创建文件上传", "application/x-protobuf", timeout,
         data=pan.CreateFileUploadRequest(fileType=FILE_TYPE, fileName=file.name,
-                                         fileSize=file.size).SerializeToString()))
+                                         fileSize=file.size).SerializeToString()), "创建文件上传")
     upload_id = created.uploadId or ""
     if not upload_id:
         raise NotSent("飞书没有返回文件上传标识，消息尚未发送")
@@ -92,16 +100,17 @@ def upload(auth, pan, file, timeout=PART_TIMEOUT):
         chunk = file.content[offset:offset + PART_SIZE]
         offset += len(chunk)
         part_id += 1
-        part = pan.UploadFilePartResponse.FromString(_post(
-            auth, "/upload/part", "上传文件第 %d 块" % part_id, "application/octet-stream", timeout,
-            params={"upload_id": upload_id, "part_id": part_id}, data=chunk))
+        what = "上传文件第 %d 块" % part_id
+        part = _decode(pan.UploadFilePartResponse, _post(
+            auth, "/upload/part", what, "application/octet-stream", timeout,
+            params={"upload_id": upload_id, "part_id": part_id}, data=chunk), what)
         crc = zlib.crc32(chunk)
         if part.partId != part_id or part.crc32 != crc:
             raise NotSent("上传文件第 %d 块校验失败，消息尚未发送" % part_id)
         complete.partToCrc32[part_id] = crc
-    result = pan.CompleteFileUploadResponse.FromString(_post(
+    result = _decode(pan.CompleteFileUploadResponse, _post(
         auth, "/upload/complete", "完成文件上传", "application/x-protobuf", timeout,
-        data=complete.SerializeToString()))
+        data=complete.SerializeToString()), "完成文件上传")
     if result.code != UPLOAD_OK:
         raise NotSent("飞书没有确认文件上传（code %s），消息尚未发送" % result.code)
     return {"key": upload_id, "name": file.name, "size": file.size, "mime": file.mime}

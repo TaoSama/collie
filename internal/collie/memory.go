@@ -1,7 +1,10 @@
 package collie
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -103,16 +106,49 @@ func (sp *Super) sessionStart() string {
 	return sessionStartText(sp.openTasks(), sp.legacyMemory(), sp.upFrontSize())
 }
 
+func missingMemRoot(root string, err error) bool {
+	var pathErr *fs.PathError
+	return errors.As(err, &pathErr) && pathErr.Path == root && errors.Is(err, fs.ErrNotExist)
+}
+
+type memReadError struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+func memWalkFailure(root, path string, walkErr error) (memReadError, error) {
+	relRaw, err := filepath.Rel(root, path)
+	if err != nil {
+		return memReadError{}, err
+	}
+	rel := filepath.ToSlash(relRaw)
+	if rel == "." || rel == "tasks" || isTaskMemRel(rel) {
+		return memReadError{}, walkErr
+	}
+	log.Printf("collie: read memory %s: %v", rel, walkErr)
+	return memReadError{Path: rel, Error: fmt.Sprintf("无法读取 %s 目录，请重试", rel)}, nil
+}
+
 // memFiles lists the memory directory for the web UI (relative paths).
-func (sp *Super) memFiles() []*memFile {
-	var out []*memFile
+func (sp *Super) memFiles() (out []*memFile, readErrors []memReadError, err error) {
 	root := sp.memDir()
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			failure, fatal := memWalkFailure(root, p, err)
+			if fatal != nil {
+				return fatal
+			}
+			readErrors = append(readErrors, failure)
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".md") {
 			return nil
 		}
 		if f := readMemFile(p); f != nil {
-			rel, _ := filepath.Rel(root, p)
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
 			f.Name = filepath.ToSlash(rel)
 			if !isGeneratedTaskIndex(f.Name, f.Text) {
 				out = append(out, f)
@@ -120,13 +156,16 @@ func (sp *Super) memFiles() []*memFile {
 		}
 		return nil
 	})
+	if walkErr != nil && !missingMemRoot(root, walkErr) {
+		return nil, nil, walkErr
+	}
 	for _, name := range []string{"memory.md", "memory-archive.md"} {
 		if f := readMemFile(filepath.Join(sp.routerDir(), name)); f != nil {
 			f.Name, f.Legacy = name, true
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, readErrors, nil
 }
 
 // memoryRules lets Collie (and its dream session, which nobody watches) keep

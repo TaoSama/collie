@@ -17,6 +17,10 @@ type memSummaryResponse struct {
 	DoneSig     string    `json:"done_sig"`
 	Files       []memFile `json:"files"`
 	Dreams      []memFile `json:"dreams"`
+	ReadErrors  []struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	} `json:"read_errors"`
 }
 
 func newSummaryTestSuper(t *testing.T) *Super {
@@ -39,11 +43,11 @@ func writeMemFixture(t *testing.T, sp *Super) {
 	mem := sp.memDir()
 	heavy := strings.Repeat("这是一段用于模拟真实记忆正文的较长内容，包含多个句子与细节描述。", 20)
 	files := map[string]string{
-		"instructions.md":            "# 长期指令\n保持简洁优先。\n" + heavy,
-		"tasks/active.md":            "# 进行中任务\n推进首屏瘦身。\n" + heavy,
-		"notes/meeting.md":           "# 会议笔记\n第一条实质性内容用于预览。\n" + heavy,
-		"tasks/done/archived-a.md":   "# 已完成 A\n旧任务正文甲。\n" + heavy,
-		"tasks/done/archived-b.md":   "# 已完成 B\n旧任务正文乙。\n" + heavy,
+		"instructions.md":          "# 长期指令\n保持简洁优先。\n" + heavy,
+		"tasks/active.md":          "# 进行中任务\n推进首屏瘦身。\n" + heavy,
+		"notes/meeting.md":         "# 会议笔记\n第一条实质性内容用于预览。\n" + heavy,
+		"tasks/done/archived-a.md": "# 已完成 A\n旧任务正文甲。\n" + heavy,
+		"tasks/done/archived-b.md": "# 已完成 B\n旧任务正文乙。\n" + heavy,
 	}
 	for name, body := range files {
 		p := filepath.Join(mem, name)
@@ -86,6 +90,28 @@ func findMemFile(files []memFile, name string) *memFile {
 		}
 	}
 	return nil
+}
+
+var memoryListEndpoints = []string{
+	"/api/super/memory",
+	"/api/super/memory?full=1",
+	"/api/super/memory?include_done=1",
+	"/api/super/memory?meta=1&include_done=1",
+}
+
+func assertMemoryListReadFailures(t *testing.T, sp *Super, leakPath string) {
+	t.Helper()
+	for _, target := range memoryListEndpoints {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%s read failure = %d %s, want 502", target, rec.Code, rec.Body.String())
+			continue
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "无法读取已完成任务，请重试") || strings.Contains(body, leakPath) {
+			t.Errorf("%s error leaks or omits diagnostic: %s", target, body)
+		}
+	}
 }
 
 func TestSuperMemorySummaryModeAnd304(t *testing.T) {
@@ -223,6 +249,18 @@ func TestSuperMemoryFullAndMetaModes(t *testing.T) {
 		t.Fatalf("full mode must inline done file bodies: %+v", f)
 	}
 
+	includedRec := memSummaryReq(t, sp, "/api/super/memory?meta=1&include_done=1", nil)
+	if includedRec.Code != http.StatusOK {
+		t.Fatalf("include_done summary = %d %s", includedRec.Code, includedRec.Body.String())
+	}
+	var included memSummaryResponse
+	if err := json.Unmarshal(includedRec.Body.Bytes(), &included); err != nil {
+		t.Fatal(err)
+	}
+	if !included.SummaryMode || !included.MetaMode || included.DoneCount != 2 || included.DoneSig != full.DoneSig {
+		t.Fatalf("include_done summary = %+v, want two tasks and the full digest", included)
+	}
+
 	metaRec := memSummaryReq(t, sp, "/api/super/memory?meta=1", nil)
 	var meta memSummaryResponse
 	if err := json.Unmarshal(metaRec.Body.Bytes(), &meta); err != nil {
@@ -299,6 +337,165 @@ func TestSuperMemorySingleFileETagAndTraversal(t *testing.T) {
 	// Cleaned paths that stay inside the memory root are allowed.
 	if got := memSummaryReq(t, sp, "/api/super/memory?file=notes/../instructions.md", nil).Code; got != 200 {
 		t.Fatalf("in-root normalized path -> %d, want 200", got)
+	}
+}
+
+func TestSuperMemoryDoneDirectoryReadErrorFailsRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	doneDir := filepath.Join(sp.memDir(), "tasks", "done")
+	if err := os.Chmod(doneDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(doneDir, 0o700); err != nil {
+			t.Errorf("restore done directory permissions: %v", err)
+		}
+	})
+
+	assertMemoryListReadFailures(t, sp, doneDir)
+}
+
+func TestSuperMemoryDoneParentReadErrorFailsRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	tasksDir := filepath.Join(sp.memDir(), "tasks")
+	if err := os.Chmod(tasksDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(tasksDir, 0o700); err != nil {
+			t.Errorf("restore tasks directory permissions: %v", err)
+		}
+	})
+
+	assertMemoryListReadFailures(t, sp, tasksDir)
+}
+
+func TestSuperMemoryTraverseOnlyTasksDirectoryFailsRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	tasksDir := filepath.Join(sp.memDir(), "tasks")
+	doneDir := filepath.Join(tasksDir, "done")
+	if err := os.Chmod(tasksDir, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(tasksDir, 0o700); err != nil {
+			t.Errorf("restore tasks directory permissions: %v", err)
+		}
+	})
+	if entries, err := os.ReadDir(doneDir); err != nil || len(entries) != 2 {
+		t.Fatalf("direct done directory read = %d entries, %v; want 2 readable entries", len(entries), err)
+	}
+	if _, err := os.ReadDir(tasksDir); err == nil {
+		t.Fatal("tasks directory is unexpectedly listable")
+	}
+
+	assertMemoryListReadFailures(t, sp, tasksDir)
+}
+
+func TestSuperMemoryUnreadableNotesReturnsPartialContent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	notesDir := filepath.Join(sp.memDir(), "notes")
+	doneDir := filepath.Join(sp.memDir(), "tasks", "done")
+	if err := os.Chmod(notesDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(notesDir, 0o700); err != nil {
+			t.Errorf("restore notes directory permissions: %v", err)
+		}
+	})
+	if entries, err := os.ReadDir(doneDir); err != nil || len(entries) != 2 {
+		t.Fatalf("done directory remains readable = %d entries, %v; want 2", len(entries), err)
+	}
+	if _, err := os.ReadDir(notesDir); err == nil {
+		t.Fatal("notes directory is unexpectedly listable")
+	}
+
+	for i, target := range memoryListEndpoints {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s with unreadable notes = %d %s, want partial 200", target, rec.Code, rec.Body.String())
+			continue
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, notesDir) || strings.Contains(body, "无法读取已完成任务") {
+			t.Errorf("%s response has a misattributed or absolute error: %s", target, body)
+		}
+		var out memSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.DoneCount != 2 || out.DoneSig == "" {
+			t.Errorf("%s done summary = %d, %q; want two readable tasks", target, out.DoneCount, out.DoneSig)
+		}
+		if findMemFile(out.Files, "instructions.md") == nil || findMemFile(out.Files, "tasks/active.md") == nil {
+			t.Errorf("%s lost readable memory files: %+v", target, out.Files)
+		}
+		if findMemFile(out.Files, "notes/meeting.md") != nil {
+			t.Errorf("%s returned an unreadable note: %+v", target, out.Files)
+		}
+		if i > 0 && findMemFile(out.Files, "tasks/done/archived-a.md") == nil {
+			t.Errorf("%s lost readable completed task bodies: %+v", target, out.Files)
+		}
+		if len(out.ReadErrors) != 1 || out.ReadErrors[0].Path != "notes" ||
+			!strings.Contains(out.ReadErrors[0].Error, "notes") || strings.Contains(out.ReadErrors[0].Error, "permission denied") {
+			t.Errorf("%s read_errors = %+v, want one redacted notes error", target, out.ReadErrors)
+		}
+	}
+}
+
+func TestSuperMemoryMissingDoneDirectoryIsEmpty(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	if err := os.RemoveAll(filepath.Join(sp.memDir(), "tasks", "done")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []string{"/api/super/memory", "/api/super/memory?full=1"} {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s with missing done directory = %d %s, want 200", target, rec.Code, rec.Body.String())
+		}
+		var out memSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.DoneCount != 0 || out.DoneSig != "" {
+			t.Errorf("%s done count=%d sig=%q, want empty", target, out.DoneCount, out.DoneSig)
+		}
+	}
+}
+
+func TestSuperMemoryMissingRootIsEmpty(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	for _, target := range memoryListEndpoints {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s with missing memory root = %d %s, want 200", target, rec.Code, rec.Body.String())
+		}
+		var out memSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Files) != 0 || out.DoneCount != 0 || out.DoneSig != "" {
+			t.Errorf("%s with missing memory root = %+v, want empty", target, out)
+		}
 	}
 }
 
