@@ -46,7 +46,7 @@ async function checkDecisionLayout(page, mobile) {
   assert.deepEqual(layout, { indent: 0, height: mobile ? 44 : 32, overflow: [0, 0, 0] });
 }
 
-async function checkThreadQuestionLayout(page) {
+async function checkThreadQuestionLayout(page, mobile) {
   const layout = await page.evaluate(() => {
     const thread = document.createElement("div");
     const longToken = "long_option_without_breaks_".repeat(12);
@@ -60,7 +60,7 @@ async function checkThreadQuestionLayout(page) {
     </div><div class="ask-card">
       <div class="opts"><span class="opt">${longToken}</span></div>
       <div class="answer">${longToken}</div>
-    </div><div class="ask-card open"><div class="opts"><button class="btn small">Short option</button></div></div>`;
+    </div><div class="ask-card open"><div class="opts"><button class="btn small">A</button></div></div>`;
     document.body.append(thread);
     try {
       const buttons = [...thread.querySelectorAll(".opts .btn")];
@@ -68,13 +68,17 @@ async function checkThreadQuestionLayout(page) {
         overflow: Math.max(...[thread, ...thread.querySelectorAll(".ask-card, .opts, .opt, .btn")]
           .map(node => node.scrollWidth - node.clientWidth)),
         shortOptionHeight: buttons.at(-1).offsetHeight,
+        shortOptionWidth: buttons.at(-1).offsetWidth,
         longOptionsWrap: buttons.slice(0, -1).every(button => button.offsetHeight > buttons.at(-1).offsetHeight),
       };
     } finally {
       thread.remove();
     }
   });
-  assert.deepEqual(layout, { overflow: 0, shortOptionHeight: 32, longOptionsWrap: true });
+  assert.equal(layout.overflow, 0);
+  assert.equal(layout.shortOptionHeight, mobile ? 44 : 32);
+  if (mobile) assert.ok(layout.shortOptionWidth >= 44);
+  assert.equal(layout.longOptionsWrap, true);
 }
 
 async function checkHeatmapLayout(page, mobile) {
@@ -154,7 +158,7 @@ try {
         await updated.waitFor({ timeout: 10000 });
         const mobile = label === "mobile";
         await checkDecisionLayout(page, mobile);
-        await checkThreadQuestionLayout(page);
+        await checkThreadQuestionLayout(page, mobile);
         await checkHeatmapLayout(page, mobile);
         assert.deepEqual(errors, []);
         console.log(`${label}: REST/SSE replay, decision cards, and heatmap layout passed`);
