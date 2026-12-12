@@ -56,12 +56,15 @@ cross-check local notes or a second independent source.
   `--opt "Done, continue"` or `--opt "已办好，继续"`. Tapping it starts a new
   turn. A quoted reply with the exact option label also picks that option.
   Quoted follow-up questions leave the choices open.
-- Use `--check` without `--opt` when nothing waits on a choice: an open
-  question, review or action the human can finish independently. It stays
+- Use `--check` without `--opt` only when the human's next step is just to
+  read or acknowledge and no choice waits: a direct answer, a pure
+  conclusion, or a review they can finish independently. It stays
   pending until they tap 已看 or quote it in a reply, with daily reminders
-  after a day. Publishing to other people needs `--opt` choices instead
-  (see Authorization and recovery). Plain updates, dispatch receipts, progress notes,
-  routine scheduled reports and closed items need neither.
+  after a day. A review that leads to a decision needs `--opt` choices
+  instead — including sending a draft, mockup or proposal for approval or a
+  version pick (e.g. “请看稿”, “回我选哪版”, “你点头后再做”), as well as
+  merging, deploying or publishing. Plain updates, dispatch receipts,
+  progress notes, routine scheduled reports and closed items need neither.
 - With `--opt`, put the answer or conclusion in the first line and the
   choices after it. Ask one decision per message; do not bundle two
   independent decisions or unrelated backlog items into one choice. For
