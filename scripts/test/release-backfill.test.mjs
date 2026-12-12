@@ -13,14 +13,14 @@ const current = "v2026.1212.3";
 const install = "Install the desktop apps.";
 const marker = "<!-- duomu-release:ci-install-only -->";
 
-function fixture(t, { review = "approve", edited = false } = {}) {
+function fixture(t, { review = "approve", edited = false, pendingRelease = true, legacy = false } = {}) {
   const temp = makeTempRoot(t, "duomu-notes-");
   const repo = path.join(temp, "checkout");
   const scriptsDir = path.join(repo, "scripts");
   const bin = path.join(temp, "bin");
   fs.mkdirSync(scriptsDir, { recursive: true });
   fs.mkdirSync(bin);
-  for (const name of ["release-backfill.mjs", "release-copy.mjs", "release-notes.mjs"]) {
+  for (const name of ["release-backfill.mjs", "release-copy.mjs", "release-notes.mjs", "release-notes.sh"]) {
     fs.copyFileSync(path.join(scripts, name), path.join(scriptsDir, name));
   }
 
@@ -36,8 +36,12 @@ function fixture(t, { review = "approve", edited = false } = {}) {
   git(["remote", "add", "origin", bare], repo);
   git(["push", "origin", "HEAD:main", "--tags"], repo);
 
+  const legacyNotes = spawnSync("sh", [path.join(scriptsDir, "release-notes.sh")], {
+    encoding: "utf8", env: { ...process.env, COLLIE_RELEASE_INSTALL_NOTES_ONLY: "1" },
+  }).stdout.slice(marker.length).trim();
   const pending = {
-    tag_name: current, id: 2, author: { login: "github-actions[bot]" }, body: marker + "\n\n" + install,
+    tag_name: current, id: 2, author: { login: legacy ? "maintainer" : "github-actions[bot]" },
+    body: legacy ? legacyNotes : marker + "\n\n" + install,
   };
   const bodyLog = path.join(temp, "edited");
   const hookLog = path.join(temp, "hook");
@@ -49,7 +53,7 @@ function fixture(t, { review = "approve", edited = false } = {}) {
     const fs = require("node:fs");
     const args = process.argv.slice(2);
     if (args.includes("--paginate")) {
-      console.log(JSON.stringify([[{tag_name: ${JSON.stringify(released)}, id: 1}, ${JSON.stringify(pending)}]]));
+      console.log(JSON.stringify([[{tag_name: ${JSON.stringify(released)}, id: 1}, ...${JSON.stringify(pendingRelease ? [pending] : [])}]]));
     } else if (args[0] === "api") {
       console.log(JSON.stringify(${JSON.stringify(edited ? { ...pending, body: "Written by a maintainer" } : pending)}));
     } else if (args[0] === "release" && args[1] === "edit" && args[2] === ${JSON.stringify(current)}) {
@@ -61,6 +65,11 @@ function fixture(t, { review = "approve", edited = false } = {}) {
   stub("claude", `
     const fs = require("node:fs");
     const args = process.argv.slice(2);
+    if (args[0] === "auth" && args[1] === "status") {
+      const loggedIn = process.env.TEST_CLAUDE_LOGGED_IN === "true";
+      console.log(JSON.stringify({loggedIn}));
+      process.exit(loggedIn ? 0 : 1);
+    }
     const schema = JSON.parse(args[args.indexOf("--json-schema") + 1]);
     const input = fs.readFileSync(0, "utf8");
     if (schema.properties.approved) {
@@ -76,20 +85,22 @@ function fixture(t, { review = "approve", edited = false } = {}) {
   stub("collie", `
     const fs = require("node:fs");
     const args = process.argv.slice(2);
-    if (JSON.stringify(args) !== JSON.stringify(["say", "--client-id", "release-notes:TaoSama/duomu:2", "-"])) process.exit(1);
+    if (args[0] !== "say" || args[1] !== "--client-id" || args[3] !== "-" ||
+      !(args[2] === "release-notes:TaoSama/duomu:2" || args[2]?.startsWith("release-notes-auth:"))) process.exit(1);
     fs.appendFileSync(${JSON.stringify(hookLog)}, fs.readFileSync(0, "utf8") + "\\n");
     console.log('{"ok":true,"entry":"e1"}');
   `);
-  function run() {
-    return spawnSync(process.execPath, ["scripts/release-backfill.mjs", "--state-dir", temp], {
+  function run(loggedIn = true, ...args) {
+    return spawnSync(process.execPath, ["scripts/release-backfill.mjs", "--state-dir", temp, ...args], {
       cwd: repo, encoding: "utf8", env: {
         ...process.env, PATH: bin + path.delimiter + process.env.PATH,
+        TEST_CLAUDE_LOGGED_IN: String(loggedIn),
         COLLIE_RELEASE_CLAUDE_BIN: path.join(bin, "claude"),
         COLLIE_RELEASE_NOTES_REPORTER: path.join(bin, "collie"),
       },
     });
   }
-  return { run, bodyLog, hookLog, promptLog };
+  return { run, bodyLog, hookLog, promptLog, legacyNotes };
 }
 
 test("backfill reviews the actual published range and edits with bilingual notes", t => {
@@ -123,4 +134,32 @@ test("backfill preserves notes edited by a maintainer during review", t => {
   const result = fx.run();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.existsSync(fx.bodyLog), false);
+});
+
+
+test("missing Claude auth fails with no releases and reports once per outage", t => {
+  const fx = fixture(t, { pendingRelease: false });
+  for (let i = 0; i < 2; i++) {
+    const result = fx.run(false);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Claude authentication is unavailable/);
+  }
+  assert.equal(fx.run().status, 0);
+  assert.equal(fx.run(false).status, 1);
+  const reports = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n");
+  assert.equal(reports.length, 2);
+  assert.ok(reports.every(report => report.includes("BLOCKED")));
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+});
+
+test("an explicit install-only published release is backfilled and retains its installation notes", t => {
+  const fx = fixture(t, { legacy: true });
+  assert.equal(fx.run().status, 0);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+  const result = fx.run(true, "--release", current);
+  assert.equal(result.status, 0, result.stderr);
+  const body = fs.readFileSync(fx.bodyLog, "utf8");
+  assert.match(body, /duomu-release:zh/);
+  assert.match(body, /duomu-release:en/);
+  assert.ok(body.endsWith(fx.legacyNotes));
 });

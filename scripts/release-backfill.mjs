@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,8 +60,7 @@ function previous(releases, release, target) {
   throw new Error("no preceding released desktop tag is an ancestor of this release");
 }
 
-async function reviewedNotes(release, base, target) {
-  const install = release.body.slice(marker.length).trimStart();
+async function reviewedNotes(release, base, target, install) {
   const env = { ...process.env, COLLIE_RELEASE_COPY_SKIP_SCAN: "0" };
   const summary = run(process.execPath, [
     join(root, "scripts/release-copy.mjs"), "--from", base, "--to", target,
@@ -107,10 +107,11 @@ async function main() {
   const { values } = parseArgs({ options: {
     repo: { type: "string", default: defaultRepo },
     "state-dir": { type: "string", default: process.env.STATE_DIRECTORY },
+    release: { type: "string" },
     help: { type: "boolean", short: "h" },
   } });
   if (values.help) {
-    console.log("usage: node scripts/release-backfill.mjs [--repo OWNER/REPO] --state-dir DIRECTORY");
+    console.log("usage: node scripts/release-backfill.mjs [--repo OWNER/REPO] --state-dir DIRECTORY [--release INSTALL_ONLY_TAG]");
     return;
   }
   if (!values["state-dir"] || !/^[\w.-]+\/[\w.-]+$/.test(values.repo)) {
@@ -118,16 +119,66 @@ async function main() {
   }
 
   const repo = values.repo;
+  if (values.release && !isDateReleaseTag(values.release)) throw new Error("invalid desktop release tag");
   const stateFile = join(values["state-dir"], "rejected.json");
   const failures = readFailures(stateFile);
   const save = () => {
     writeFileSync(stateFile + ".new", JSON.stringify(failures) + "\n", { mode: 0o600 });
     renameSync(stateFile + ".new", stateFile);
   };
+  function report(clientID, message) {
+    const response = run(process.env.COLLIE_RELEASE_NOTES_REPORTER || "collie", [
+      "say", "--client-id", clientID, "-",
+    ], { input: message });
+    const receipt = JSON.parse(response);
+    if (typeof receipt.entry !== "string" || !receipt.entry) {
+      throw new Error("Collie did not acknowledge the release notes report");
+    }
+    console.log(`Collie acknowledged release notes report: ${receipt.entry}`);
+  }
+  function authBlocked() {
+    if (!failures.claudeAuth) {
+      failures.claudeAuth = { id: randomUUID() };
+      save();
+    }
+    if (!failures.claudeAuth.reported) {
+      report(`release-notes-auth:${failures.claudeAuth.id}`,
+        "BLOCKED: 发布说明服务缺少有效的 Claude 认证。请核对 devbox 用户服务的 Claude 配置和网关环境。");
+      failures.claudeAuth.reported = true;
+      save();
+    }
+    throw new Error("Claude authentication is unavailable in the release notes service");
+  }
+  let authenticated = false;
+  try {
+    const status = run(process.env.COLLIE_RELEASE_CLAUDE_BIN || "claude", ["auth", "status", "--json"], {
+      timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
+    });
+    authenticated = JSON.parse(status).loggedIn === true;
+  } catch {
+    // Auth status exits non-zero when logged out. Keep CLI diagnostics and
+    // provider details out of the main conversation.
+  }
+  if (!authenticated) authBlocked();
+  if (failures.claudeAuth) {
+    delete failures.claudeAuth;
+    save();
+  }
+
   const gh = (args, options) => run("gh", args, options);
   const pages = JSON.parse(gh(["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`]));
   const desktop = pages.flat().filter(releasedDesktop).sort(compareTags);
-  const pending = desktop.filter(pendingCopy);
+  let pending = desktop.filter(pendingCopy);
+  if (values.release) {
+    const selected = desktop.find(item => item.tag_name === values.release);
+    const defaultNotes = run("sh", ["scripts/release-notes.sh"], {
+      env: { ...process.env, COLLIE_RELEASE_INSTALL_NOTES_ONLY: "1" },
+    }).slice(marker.length).trim();
+    if (!selected || (!pendingCopy(selected) && selected.body?.trim() !== defaultNotes)) {
+      throw new Error(`${values.release} is not a published install-only desktop release`);
+    }
+    pending = [selected];
+  }
   if (!pending.length) return;
   if (pending.some(release => failures[release.id] === undefined)) {
     run("git", ["fetch", "--tags", "origin", "refs/heads/main:refs/remotes/origin/main"]);
@@ -141,8 +192,10 @@ async function main() {
         const target = commit(tag);
         if (!ancestor(target, "origin/main")) throw new Error(`${tag} is outside origin/main`);
         const base = previous(desktop, release, target);
-        notes = await reviewedNotes(release, base, target);
+        const install = pendingCopy(release) ? release.body.slice(marker.length).trimStart() : release.body.trim();
+        notes = await reviewedNotes(release, base, target, install);
       } catch (error) {
+        if (/not logged in|authentication_error|(?:HTTP|API Error:) 401/i.test(error.message)) authBlocked();
         console.error(error.message);
         failures[release.id] = false;
         save();
@@ -150,14 +203,8 @@ async function main() {
     }
 
     if (failures[release.id] === false) {
-      const response = run(process.env.COLLIE_RELEASE_NOTES_REPORTER || "collie", [
-        "say", "--client-id", `release-notes:${repo}:${release.id}`, "-",
-      ], { input: `BLOCKED: ${tag} 发布说明生成或语义核对失败，发布页保留原安装说明。请查看 devbox 的 duomu-release-notes 服务日志。` });
-      const receipt = JSON.parse(response);
-      if (typeof receipt.entry !== "string" || !receipt.entry) {
-        throw new Error("Collie did not acknowledge the release notes report");
-      }
-      console.log(response.trim());
+      report(`release-notes:${repo}:${release.id}`,
+        `BLOCKED: ${tag} 发布说明生成或语义核对失败，发布页保留原安装说明。请查看 devbox 的 duomu-release-notes 服务日志。`);
       failures[release.id] = true;
       save();
       process.exitCode = 1;

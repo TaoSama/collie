@@ -4,7 +4,10 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+Environment=HOME=%h
 EnvironmentFile=%h/.config/duomu/release-notes.env
+# Optional for OAuth configured under HOME. Required for a shell-configured gateway.
+EnvironmentFile=-%h/.config/duomu/release-notes-claude.env
 StateDirectory=duomu-release-notes
 StateDirectoryMode=0700
 UMask=0077
