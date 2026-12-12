@@ -13,6 +13,39 @@ const last = events.at(-1);
 assert.equal(last.event, "super");
 const frame = ({ event, payload }) => `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
 const subscribers = new Set();
+
+async function checkDecisionLayout(page, mobile) {
+  const layout = await page.evaluate(() => {
+    const fixture = document.createElement("section");
+    const longToken = "long_option_without_breaks_".repeat(12);
+    fixture.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,600px)";
+    fixture.innerHTML = `<section class="ask"><div class="ask-q">
+      <div class="q">${longToken}</div>
+      <section class="approval-context expanded">
+        <div class="approval-context-text">${longToken}</div>
+        <div class="approval-context-actions"><a class="btn small ghost approval-context-source" href="#/collie">View source message</a></div>
+      </section></div>
+      <div class="choices"><button class="choice"><span class="n">1</span><span class="l">${longToken}</span></button></div>
+    </section>`;
+    document.body.append(fixture);
+    try {
+      const source = fixture.querySelector(".approval-context-source");
+      const text = fixture.querySelector(".approval-context-text");
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      return {
+        indent: range.getBoundingClientRect().x - text.getBoundingClientRect().x,
+        height: source.offsetHeight,
+        overflow: [...fixture.querySelectorAll(".q, .approval-context-text, .choice .l")]
+          .map(node => node.scrollWidth - node.clientWidth),
+      };
+    } finally {
+      fixture.remove();
+    }
+  });
+  assert.deepEqual(layout, { indent: 0, height: mobile ? 44 : 32, overflow: [0, 0, 0] });
+}
+
 const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/api/events?workers=summary") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
@@ -66,8 +99,9 @@ try {
         assert.ok(subscribers.size > 0);
         for (const stream of subscribers) stream.write(frame(last));
         await updated.waitFor({ timeout: 10000 });
+        await checkDecisionLayout(page, label === "mobile");
         assert.deepEqual(errors, []);
-        console.log(`${label}: initial REST snapshot and recorded SSE update rendered`);
+        console.log(`${label}: REST/SSE replay and decision layout passed`);
       } finally {
         for (const stream of subscribers) stream.end();
         await context.close();
