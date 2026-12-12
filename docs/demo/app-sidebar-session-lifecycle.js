@@ -208,8 +208,8 @@ collieApp.register(function* (shared) {
       ];
     }
     const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
-    // A project is its folder's name on one computer: a repository and its
-    // worktrees (wherever they live) are one project.
+    // A project is its full repository root on one computer: a repository and
+    // its worktrees (wherever they live) are one project.
     const by = new Map();
     for (const r of rows) {
       if (r.bucket === "attn" || r.pinned) continue;

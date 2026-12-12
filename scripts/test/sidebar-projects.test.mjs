@@ -87,8 +87,8 @@ test("project keys, labels and derived detection follow the worktree repository"
   assert.equal(api.isDerivedRow(root), false);
   assert.equal(api.isDerivedRow(derived), true);
   assert.equal(api.projectLabelOf(derived), "repo");
-  assert.equal(api.rowProjectKey(derived), "host-a\nrepo");
-  assert.equal(api.rowProjectKey(root), "host-a\nrepo");
+  assert.equal(api.rowProjectKey(derived), "host-a\n/work/repo");
+  assert.equal(api.rowProjectKey(root), "host-a\n/work/repo");
 });
 
 test("project pin persists as the only local project preference", () => {
@@ -111,11 +111,30 @@ test("project archive submits every session with the same machine and repository
     { machine: "host-b", cwd: "/work/repo", key: "remote", session: "s-remote", name: "remote" },
   ];
   const { api, saved, projectArchives } = loadModule({}, rows);
-  await api.archiveProject("host-a\nrepo");
+  await api.archiveProject(api.rowProjectKey(rows[0]));
   assert.equal(projectArchives.length, 1);
   assert.equal(projectArchives[0].name, "repo");
   assert.deepEqual(projectArchives[0].rows.map((r) => r.key), ["root", "derived", "pinned"]);
   assert.equal(saved.sideProjects, undefined, "project archive must not write a project archive flag");
+});
+
+test("C12-01: same machine and basename under different roots archive only the targeted root", async () => {
+  const rows = [
+    { machine: "host-a", cwd: "/work/alpha/repo", key: "alpha-root", session: "s-alpha-root", name: "alpha-root", kind: "codex", src: "pane" },
+    { machine: "host-a", cwd: "/work/alpha/repo/.claude/worktrees/topic", key: "alpha-wt", session: "s-alpha-wt", name: "alpha-wt" },
+    { machine: "host-a", cwd: "/work/beta/repo", key: "beta-root", session: "s-beta-root", name: "beta-root", kind: "codex", src: "pane" },
+    { machine: "host-a", cwd: "/work/beta/repo/.claude/worktrees/topic", key: "beta-wt", session: "s-beta-wt", name: "beta-wt" },
+  ];
+  const { api, projectArchives } = loadModule({}, rows);
+  const alphaKey = api.rowProjectKey(rows[0]);
+  await api.archiveProject(alphaKey);
+  assert.equal(projectArchives.length, 1);
+  assert.deepEqual(projectArchives[0].rows.map((r) => r.key).sort(), ["alpha-root", "alpha-wt"]);
+
+  assert.notEqual(api.rowProjectKey(rows[0]), api.rowProjectKey(rows[2]), "the full repository root must scope the project key");
+  assert.equal(api.rowProjectKey(rows[1]), alphaKey, "worktrees fold into their own repository root");
+  await api.archiveProject(api.rowProjectKey(rows[2]));
+  assert.deepEqual(projectArchives[1].rows.map((r) => r.key).sort(), ["beta-root", "beta-wt"]);
 });
 
 test("derived groups stay collapsed until explicitly opened, per project key", () => {
@@ -250,8 +269,8 @@ test("P1-3: the renderer keeps a collapse/show-less entry whenever history overf
 test("P1-4: a folded project is forced open during a search when it still has matches", () => {
   const { api } = loadModule();
   const rows = [{ id: "r1", html: "<a></a>", machine: "", cwd: "/repo" }];
-  const g = { key: "\nrepo", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: false };
-  const folded = { "p:\nrepo": true };
+  const g = { key: "\n/repo", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: false };
+  const folded = { "p:\n/repo": true };
   const closed = api.renderProjectGroup(g, { query: "", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
   assert.doesNotMatch(closed, /\bopen\b/);
   const searched = api.renderProjectGroup(g, { query: "repo", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });

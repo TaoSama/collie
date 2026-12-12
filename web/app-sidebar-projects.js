@@ -52,11 +52,16 @@ collieApp.register(function* (shared) {
     return out;
   }
 
+  // Equal basenames on one machine still belong to distinct repository roots.
+  const projectRootOf = (row) => {
+    const path = String(row.projectDir || row.cwd || "").replace(/\/+$/, "");
+    return path ? shared.repoOf(path) : "";
+  };
   const projectLabelOf = (row) => {
-    const path = shared.repoOf(row.projectDir || row.cwd);
+    const path = projectRootOf(row);
     return path ? (0, shared.base)(path) : t("side.grp.other", "其他");
   };
-  const rowProjectKey = (row) => (row.machine || "") + "\n" + projectLabelOf(row);
+  const rowProjectKey = (row) => (row.machine || "") + "\n" + (projectRootOf(row) || t("side.grp.other", "其他"));
   // A worktree session lives below its repository and folds under it.
   const isDerivedRow = (row) => {
     const cwd = String(row.cwd || "").replace(/\/+$/, "");
