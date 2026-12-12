@@ -472,6 +472,10 @@ require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
 verify_assets yes "$@"
 
+if [ "${COLLIE_RELEASE_INSTALL_NOTES_ONLY:-0}" = 1 ]; then
+  exec node scripts/release-ci.mjs --revision "$revision" --publish "$version" --notes "$release_notes"
+fi
+
 if git show-ref --verify --quiet "$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || fail "tag $version points to a different commit"
 else

@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { parseArgs } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { isDateReleaseTag } from "./release-notes.mjs";
+
+const assets = [
+  "collie-darwin-amd64", "collie-darwin-arm64", "collie-linux-amd64",
+  "collie-linux-arm64", "LICENSE", "checksums.txt",
+];
+const manifest = assets.at(-1);
+const repo = process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
+
+function command(program, args, absent404 = false) {
+  const result = spawnSync(program, args, { encoding: "utf8", timeout: 180_000 });
+  if (result.error) throw result.error;
+  if (result.status === 0) return result.stdout;
+  if (absent404 && /^HTTP\/\S+ 404\b/.test(result.stdout)) return null;
+  throw new Error(`${program} ${args.slice(0, 2).join(" ")}: ${result.stderr.trim() || result.signal || result.status}`);
+}
+
+function release(tag) {
+  const output = command("gh", ["api", "--include", `repos/${repo}/releases/tags/${tag}`], true);
+  if (output === null) {
+    // The tag endpoint can omit drafts. List including drafts with the write token.
+    const pages = command("gh", ["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`]);
+    return JSON.parse(pages).flat().find(item => item.tag_name === tag);
+  }
+  return JSON.parse(output.slice(output.match(/\r?\n\r?\n/).index).trim());
+}
+
+function complete(item) {
+  return !!item && !item.draft && !item.prerelease &&
+    assets.every(name => item.assets.some(a => a.name === name && a.state === "uploaded" && a.size > 0));
+}
+
+function releaseDay() {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date()).replace(
+    /^(\d{4})-(\d{2})-(\d{2})$/, "$1.$2$3",
+  );
+}
+
+function select(revision) {
+  const refs = new Map();
+  const remote = command("git", ["ls-remote", "--tags", "origin", "refs/tags/v????.????.*"]);
+  for (const line of remote.trim().split("\n").filter(Boolean)) {
+    const [sha, ref] = line.split("\t");
+    const [tag, peeled] = ref.slice("refs/tags/".length).split("^{}");
+    if (isDateReleaseTag(tag) && (peeled !== undefined || !refs.has(tag))) refs.set(tag, sha);
+  }
+  const matching = [...refs].filter(([, sha]) => sha === revision).map(([tag]) => tag);
+  const candidates = matching.map(tag => ({ tag, item: release(tag) }));
+  const done = candidates.find(({ item }) => complete(item));
+  if (done) return { ...done, done: true };
+  if (candidates.length > 1) throw new Error(`multiple unfinished tags for this commit: ${matching.join(", ")}`);
+  if (candidates.length === 1) return candidates[0];
+
+  const latestDay = [...refs.keys()].map(tag => tag.slice(1, 10)).sort().at(-1);
+  const day = [releaseDay(), latestDay].filter(Boolean).sort().at(-1);
+  const prefix = `v${day}.`;
+  const next = Math.max(0, ...[...refs.keys()].filter(tag => tag.startsWith(prefix))
+    .map(tag => Number(tag.slice(prefix.length)))) + 1;
+  return { tag: prefix + next };
+}
+
+async function digest(name) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(`dist/${name}`)) hash.update(chunk);
+  return "sha256:" + hash.digest("hex");
+}
+
+function upload(tag, name) {
+  command("gh", ["release", "upload", tag, `dist/${name}`, "--repo", repo]);
+}
+
+function remove(asset) {
+  command("gh", ["api", "--method", "DELETE", `repos/${repo}/releases/assets/${asset.id}`]);
+}
+
+async function publish(tag, revision, notes) {
+  const current = select(revision);
+  if (current.done) return;
+  if (current.tag !== tag) throw new Error(`remote selected ${current.tag}; rerun to build that version`);
+
+  // Push without force. The remote rejects a conflicting tag even after selection.
+  const ref = `refs/tags/${tag}`;
+  const refs = command("git", ["ls-remote", "--tags", "origin", ref, ref + "^{}"]).trim().split("\n").filter(Boolean);
+  if (refs.length) {
+    const peeled = refs.find(line => line.endsWith("^{}")) ?? refs[0];
+    if (peeled.split("\t")[0] !== revision) throw new Error(`${tag} now points to another commit`);
+  } else {
+    command("git", ["tag", "-a", tag, revision, "-m", `Duomu ${tag}`]);
+    command("git", ["push", "origin", ref]);
+  }
+
+  const hashes = new Map();
+  for (const name of assets) hashes.set(name, await digest(name));
+
+  // Re-read after an ambiguous create, upload, or publish response. A rerun
+  // uses the same tag and keeps the assets already uploaded by this build.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      let item = release(tag);
+      if (complete(item)) return;
+      if (!item) {
+        command("gh", ["release", "create", tag, "--draft", "--verify-tag", "--repo", repo,
+          "--title", `Duomu ${tag}`, "--notes", notes]);
+        item = release(tag);
+        if (!item) throw new Error("draft is not visible yet");
+      }
+      if (item.prerelease) throw new Error(`refusing to replace prerelease ${tag}`);
+      const present = new Map(item.assets.map(asset => [asset.name, asset]));
+      const needsUpload = name => {
+        const asset = present.get(name);
+        return !asset || asset.state !== "uploaded" || asset.digest !== hashes.get(name);
+      };
+      // Remove the manifest before repair so an interrupted published repair
+      // cannot look complete. Restore it after all payloads match this build.
+      if (assets.some(needsUpload)) {
+        if (present.has(manifest)) remove(present.get(manifest));
+        for (const name of assets.slice(0, -1).filter(needsUpload)) {
+          if (present.has(name)) remove(present.get(name));
+          upload(tag, name);
+        }
+        upload(tag, manifest);
+      }
+      if (item.draft) command("gh", ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo]);
+      if (!complete(release(tag))) throw new Error(`release ${tag} still has missing assets`);
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+      console.error(`retrying ${tag}: ${error.message}`);
+      await delay(1000);
+    }
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({ options: {
+    revision: { type: "string" },
+    publish: { type: "string" },
+    notes: { type: "string" },
+    help: { type: "boolean", short: "h" },
+  } });
+  if (values.help) {
+    console.log("usage: node scripts/release-ci.mjs --revision SHA [--publish VERSION --notes TEXT]");
+    return;
+  }
+  if (!repo || !/^[0-9a-f]{40}$/.test(values.revision || "")) throw new Error("repository and full commit SHA required");
+  if (values.publish) {
+    if (!isDateReleaseTag(values.publish) || !values.notes) throw new Error("valid version and notes required");
+    await publish(values.publish, values.revision, values.notes);
+  } else {
+    const result = select(values.revision);
+    if (!result.done) console.log(result.tag);
+  }
+}
+
+main().catch(error => {
+  console.error(`release-ci: ${error.message}`);
+  process.exitCode = 1;
+});

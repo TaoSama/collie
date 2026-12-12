@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { git, initRepo, makeCommit, makeTempRoot } from "./release-publish-harness.mjs";
+
+const entry = fileURLToPath(new URL("../release-ci.mjs", import.meta.url));
+const names = ["collie-darwin-amd64", "collie-darwin-arm64", "collie-linux-amd64",
+  "collie-linux-arm64", "LICENSE", "checksums.txt"];
+const version = "v2026.0101.4";
+const asset = (name, index) => ({
+  id: index + 1, name, size: name.length, state: "uploaded",
+  digest: "sha256:" + createHash("sha256").update(name).digest("hex"),
+});
+
+function fixture(t, { item = null, createFailure = null, tagged = true } = {}) {
+  const temp = makeTempRoot(t, "duomu-release-ci-");
+  const checkout = path.join(temp, "checkout");
+  const bare = path.join(temp, "origin");
+  initRepo(checkout);
+  initRepo(bare);
+  git(["remote", "add", "origin", bare], checkout);
+  makeCommit(checkout, "fix: exercise release workflow");
+  if (tagged) git(["tag", "-a", version, "-m", version], checkout);
+  git(["push", "origin", "HEAD:main", "--tags"], checkout);
+  fs.mkdirSync(path.join(checkout, "dist"));
+  for (const name of names) fs.writeFileSync(path.join(checkout, "dist", name), name);
+  const statePath = path.join(temp, "release.json");
+  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, writes: [] }));
+  fs.writeFileSync(path.join(temp, "gh"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const path = require("node:path");
+const file = process.env.TEST_RELEASE_STATE;
+const state = JSON.parse(fs.readFileSync(file));
+const args = process.argv.slice(2);
+function save() { fs.writeFileSync(file, JSON.stringify(state)); }
+function fail(message) { console.error(message); process.exit(1); }
+if (args[0] === "api" && args.includes("--include")) {
+  if (!state.item || state.item.draft || !args.at(-1).endsWith("/" + state.item.tag_name)) {
+    console.log("HTTP/2.0 404 Not Found\\r\\n\\r\\n{}");
+    fail("HTTP 404");
+  }
+  console.log("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n" + JSON.stringify(state.item));
+} else if (args[0] === "api" && args.includes("--slurp")) {
+  console.log(JSON.stringify([state.item ? [state.item] : []]));
+} else if (args[0] === "api" && args.includes("DELETE")) {
+  const id = Number(args.at(-1).split("/").at(-1));
+  state.item.assets = state.item.assets.filter(asset => asset.id !== id);
+  state.writes.push("delete:" + id);
+  save();
+} else if (args[0] === "release" && args[1] === "create") {
+  if (state.item || !args.includes("--verify-tag") || !args.includes("--draft")) fail("invalid create");
+  state.writes.push("create:" + args[2]);
+  if (state.createFailure !== "before") state.item = { tag_name: args[2], draft: true, assets: [] };
+  const failure = state.createFailure;
+  state.createFailure = null;
+  save();
+  if (failure) fail("HTTP 500");
+} else if (args[0] === "release" && args[1] === "upload") {
+  if (args[2] !== state.item.tag_name) fail("wrong release");
+  const name = path.basename(args[3]);
+  if (state.item.assets.some(asset => asset.name === name)) fail("duplicate upload");
+  const data = fs.readFileSync(args[3]);
+  state.writes.push("upload:" + name);
+  state.item.assets.push({ name, size: data.length, state: "uploaded",
+    digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
+  save();
+} else if (args[0] === "release" && args[1] === "edit") {
+  if (args[2] !== state.item.tag_name || state.item.assets.length !== 6) fail("incomplete draft");
+  state.writes.push("publish:" + args[2]);
+  state.item.draft = false;
+  save();
+} else {
+  fail("unexpected gh call: " + JSON.stringify(args));
+}
+`, { mode: 0o755 });
+
+  const revision = git(["rev-parse", "HEAD"], checkout).trim();
+  const run = (...args) => spawnSync(process.execPath, [entry, "--revision", revision, ...args], {
+    cwd: checkout, encoding: "utf8", env: {
+      ...process.env, PATH: temp + path.delimiter + process.env.PATH,
+      COLLIE_RELEASE_REPO: "example/fixture", TEST_RELEASE_STATE: statePath,
+    },
+  });
+  function selected() {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+  return { checkout, selected, run, state: () => JSON.parse(fs.readFileSync(statePath)) };
+}
+
+for (const [label, createFailure] of [["tag only", null], ["500 before draft", "before"], ["500 after draft", "after"]]) {
+  test(`publication recovers ${label} under the same tag`, t => {
+    const fx = fixture(t, { createFailure });
+    assert.equal(fx.selected(), version);
+    const result = fx.run("--publish", version, "--notes", "Install");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fx.state().item.draft, false);
+    assert.deepEqual(fx.state().item.assets.map(row => row.name), names);
+    assert.equal(fx.selected(), "");
+    assert.equal(fx.state().writes.filter(row => row === "create:" + version).length, createFailure === "before" ? 2 : 1);
+    assert.equal(git(["tag", "-l"], fx.checkout).trim(), version);
+  });
+}
+
+for (const draft of [true, false]) {
+  test(`publication repairs ${draft ? "draft" : "public"} assets and preserves matching bytes`, t => {
+    const fx = fixture(t, { item: { tag_name: version, draft, assets: [
+      asset(names[0], 0), { ...asset(names[1], 1), state: "starter" }, asset(names.at(-1), 5),
+    ] } });
+    assert.equal(fx.selected(), version);
+    const result = fx.run("--publish", version, "--notes", "Install");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fx.selected(), "");
+    assert.deepEqual(fx.state().writes, [
+      "delete:6", "delete:2", ...names.slice(1).map(name => "upload:" + name),
+      ...(draft ? ["publish:" + version] : []),
+    ]);
+  });
+}
+
+test("publication rechecks same-commit tags after building", t => {
+  const fx = fixture(t, { tagged: false });
+  const planned = fx.selected();
+  git(["tag", "-a", version, "-m", version], fx.checkout);
+  git(["push", "origin", "refs/tags/" + version], fx.checkout);
+  const result = fx.run("--publish", planned, "--notes", "Install");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /remote selected/);
+  assert.deepEqual(fx.state().writes, []);
+  assert.equal(fx.selected(), version);
+});
+
+test("new version cannot sort before an existing release day", t => {
+  const fx = fixture(t, { tagged: false });
+  makeCommit(fx.checkout, "fix: one more change");
+  git(["tag", "v2099.0101.12"], fx.checkout);
+  git(["push", "origin", "refs/tags/v2099.0101.12"], fx.checkout);
+  assert.equal(fx.selected(), "v2099.0101.13");
+});

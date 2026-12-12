@@ -3,7 +3,7 @@ name: Release candidate
 on:
   push:
     branches: ['**']
-    paths: ['scripts/release*.sh', 'scripts/test/release-*.mjs', 'docs/install.sh', 'scripts/deploy*', 'scripts/test/deploy_test.py', '.github/workflows/release.yml']
+    paths: ['scripts/release*.sh', 'scripts/release-ci.mjs', '.github/workflows/publish-release.yml', 'scripts/test/release-*.mjs', 'docs/install.sh', 'scripts/deploy*', 'scripts/test/deploy_test.py', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,9 @@ jobs:
       - name: Check deployment against a simulated fleet
         if: runner.os == 'Linux' && hashFiles('scripts/test/deploy_test.py') != ''
         run: python3 scripts/test/deploy_test.py
+      - name: Test desktop publication recovery
+        if: runner.os == 'Linux'
+        run: node --test scripts/test/release-ci.test.mjs
       - name: Build candidate
         id: candidate
         run: |
