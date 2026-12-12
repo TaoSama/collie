@@ -49,6 +49,8 @@ elif name == "curl":
     elif url.path == "/api/state":
         print(json.dumps({"ok": True}))
     elif url.path == "/api/super":
+        # The compact response omits both the Router and its queue.
+        assert parse_qs(url.query) == {"workers": ["summary"], "startup": ["1"]}
         print(json.dumps({"queued_router": 0, "router": {"status": "idle", "alive": True,
                           "machine": "router", "pane_id": "fixture-router-pane"}}))
     elif url.path == "/api/update":

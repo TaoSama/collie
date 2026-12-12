@@ -3,6 +3,7 @@
 set -euo pipefail
 version=$1 addr=$2 public_url=$3 dry_run=$4
 service=collie-hub
+router_path='/api/super?workers=summary&startup=1'
 home_dir=${COLLIE_HOME:-"$HOME/.collie"}
 fail() {
   local code=$1
@@ -27,7 +28,7 @@ ready_router() {
 wait_router() {
   local state deadline=$((SECONDS + 600))
   while (( SECONDS < deadline )); do
-    state=$(api '/api/super?entries=0') || fail 20 'cannot read Router state'
+    state=$(api "$router_path") || fail 20 'cannot read Router state'
     if ready_router <<<"$state"; then printf '%s\n' "$state"; return; fi
     sleep 5
   done
@@ -35,7 +36,7 @@ wait_router() {
 }
 pid() { systemctl --user show "$service" -p MainPID --value; }
 router_same() {
-  api '/api/super?entries=0' | jq -e --arg pane "$pane" --arg machine "$router_machine" '
+  api "$router_path" | jq -e --arg pane "$pane" --arg machine "$router_machine" '
     .router.alive == true and .router.pane_id == $pane and (.router.machine // "") == $machine
   ' >/dev/null
 }
