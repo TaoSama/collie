@@ -65,8 +65,15 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 	for _, a := range st.Agents {
 		seenNow[a.PaneID] = true
 		// The managed workspace label covers a Router still starting up.
-		if a.IsRouter || a.WorkspaceLabel == routerLabel || a.Name == dreamName || a.WorkspaceLabel == dreamLabel || a.Session == "" {
+		if a.IsRouter || a.WorkspaceLabel == routerLabel || a.Name == dreamName || a.WorkspaceLabel == dreamLabel {
 			delete(watch.prev, a.PaneID)
+			continue
+		}
+		if a.Session == "" {
+			// Session metadata can be missing for one sample. Let the miss
+			// accounting below confirm closure instead of deleting the last
+			// snapshot immediately.
+			delete(seenNow, a.PaneID)
 			continue
 		}
 		kind := a.Kind
