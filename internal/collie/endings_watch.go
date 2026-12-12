@@ -59,6 +59,10 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 		}
 	}
 	seenNow := map[string]bool{}
+	// liveSessions holds the full session keys still represented by at least one
+	// pane in this sample. A pane whose session also lives in another pane cannot
+	// own the session's closure, even when its own snapshot goes stale.
+	liveSessions := map[string]bool{}
 	for _, a := range st.Agents {
 		seenNow[a.PaneID] = true
 		// The managed workspace label covers a Router still starting up.
@@ -71,6 +75,7 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 			kind = "agy"
 		}
 		key := endingSessionKey(a.Machine, kind, a.Session)
+		liveSessions[key] = true
 		previousPane := watch.prev[a.PaneID]
 		if previousPane == nil || previousPane.Session != a.Session {
 			// A (re)appearing session starts a new generation and clears its
@@ -101,6 +106,11 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 			continue
 		}
 		delete(watch.prev, id)
+		// Another pane of the same session is still sampled this round: this
+		// pane's absence is a pane replacement, not a session closure.
+		if liveSessions[endingSessionKey(p.Machine, p.Kind, p.Session)] {
+			continue
+		}
 		// The session resumed in another pane after this snapshot was taken:
 		// this stale pane owns no closure and must not re-stop the live session.
 		if watch.liveGen[endingSessionKey(p.Machine, p.Kind, p.Session)] != p.generation {
@@ -109,5 +119,20 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 		e := p.Ended
 		e.Ended = at
 		s.remember(&e)
+	}
+	watch.reclaimGenerations()
+}
+
+// reclaimGenerations drops generation keys no longer referenced by any tracked
+// pane, so a long-running hub does not keep one counter per past session.
+func (w *endingsWatch) reclaimGenerations() {
+	referenced := make(map[string]bool, len(w.prev))
+	for _, p := range w.prev {
+		referenced[endingSessionKey(p.Machine, p.Kind, p.Session)] = true
+	}
+	for key := range w.liveGen {
+		if !referenced[key] {
+			delete(w.liveGen, key)
+		}
 	}
 }

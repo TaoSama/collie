@@ -1,6 +1,8 @@
 package collie
 
 import (
+	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
@@ -206,5 +208,90 @@ func TestProcessEndingsTickKeepsHibernatedClosure(t *testing.T) {
 	history.Unlock()
 	if got == nil || got.StopReason != "hibernated" || !got.Ended.Equal(hibernatedAt) {
 		t.Fatalf("history lost the hibernation closure: %+v", got)
+	}
+}
+
+// stoppedMillis reads the stopped stamp without failing when the row is absent.
+func stoppedMillis(t *testing.T, s *Server, machine, kind, session string) (stopped int64, exists bool) {
+	t.Helper()
+	err := s.sup.db.QueryRow(
+		`SELECT stopped FROM session_lifecycle WHERE key=?`,
+		sessionKey(machine, kind, session),
+	).Scan(&stopped)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false
+	}
+	if err != nil {
+		t.Fatalf("load stopped stamp: %v", err)
+	}
+	return stopped, true
+}
+
+// Review R1 P1: while the resumed pane p2 is still sampled, the old pane p1
+// finishes its two misses. The monitor must not stop a session that still has a
+// live pane, and the later real closure of p2 must record its own time instead
+// of keeping the stale write. Sample sequence:
+// 0s:p1 -> 3s:p1+p2 -> 6s:p1+p2 -> 9s:p2 -> 12s:p2 -> 15s:empty -> 18s:empty
+func TestProcessEndingsTickOverlappingPanesKeepLiveSessionAndRealCloseTime(t *testing.T) {
+	s := lifecycleFixture(t)
+	s.sup.st = &State{Workers: map[string]*Worker{}}
+	resetGlobalHistory(t)
+	const machine, session = "node-a", "sess-6"
+	watch := newEndingsWatch()
+	base := time.Unix(1_000_000, 0)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p1", machine, session)), at(0))
+	s.processEndingsTick(watch, endingPaneState(machine,
+		endingAgentView("p1", machine, session), endingAgentView("p2", machine, session)), at(3))
+	s.processEndingsTick(watch, endingPaneState(machine,
+		endingAgentView("p1", machine, session), endingAgentView("p2", machine, session)), at(6))
+	// p1 drops out while p2 stays live: p1 now accumulates its two misses.
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, session)), at(9))
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, session)), at(12))
+
+	// p1's second miss lands here, but p2 is still active: no stopped stamp.
+	if stopped, exists := stoppedMillis(t, s, machine, "codex", session); exists && stopped != 0 {
+		t.Fatalf("live session with an active pane was marked stopped at 12s: stopped=%d", stopped)
+	}
+	history.Lock()
+	for _, e := range history.list {
+		if e.Session == session && e.Machine == machine {
+			t.Fatalf("live session got a history entry while a pane stayed active: %+v", e)
+		}
+	}
+	history.Unlock()
+
+	// p2 then genuinely closes: its real closure time (18s) must be recorded.
+	s.processEndingsTick(watch, endingPaneState(machine), at(15))
+	s.processEndingsTick(watch, endingPaneState(machine), at(18))
+	stopped, exists := stoppedMillis(t, s, machine, "codex", session)
+	if !exists {
+		t.Fatal("real closure of the resumed pane was not recorded")
+	}
+	if stopped != at(18).UnixMilli() {
+		t.Fatalf("stopped time locked to the stale pane write: got %d want %d", stopped, at(18).UnixMilli())
+	}
+}
+
+// Review R1 P2: once no pane snapshot references a session generation anymore,
+// its liveGen entry is reclaimed instead of living for the whole hub process.
+func TestEndingsWatchReclaimsUnreferencedGenerationKeys(t *testing.T) {
+	s := lifecycleFixture(t)
+	s.sup.st = &State{Workers: map[string]*Worker{}}
+	resetGlobalHistory(t)
+	const machine, session = "node-a", "sess-7"
+	watch := newEndingsWatch()
+	key := endingSessionKey(machine, "codex", session)
+	base := time.Unix(2_000_000, 0)
+
+	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p1", machine, session)), base)
+	if _, ok := watch.liveGen[key]; !ok {
+		t.Fatal("generation key must exist while a pane is tracked")
+	}
+	s.processEndingsTick(watch, endingPaneState(machine), base.Add(3*time.Second))
+	s.processEndingsTick(watch, endingPaneState(machine), base.Add(6*time.Second))
+	if _, ok := watch.liveGen[key]; ok {
+		t.Fatal("generation key leaked after every pane snapshot was removed")
 	}
 }
