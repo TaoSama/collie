@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -77,6 +78,116 @@ func TestDraftTokenCallerGetsPollContract(t *testing.T) {
 	}
 	if outs := h.store.outs("conv = ?", d.Conv); len(outs) != 0 {
 		t.Fatalf("draft automatically sent: %+v", outs)
+	}
+}
+
+func TestDraftCLIWithoutManagedPaneUsesPoll(t *testing.T) {
+	sp, _, _ := newDraftRouterTest(t)
+	sp.s.auths = newAuth(sp.db, "test-master")
+	code, _ := sp.s.auths.newCode("machine")
+	_, token, err := sp.s.auths.redeem(code, "machine", "test-node", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	sp.s.extRoutes(mux)
+	for _, tc := range []struct{ name, query, token string }{
+		{"machine", "", token},
+		{"unknown-pane", "?pane=unmanaged-pane", "test-master"},
+		{"unknown-machine-pane", "?pane=stale-pane", token},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := func(body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", "/api/super/ext/larkx/do"+tc.query, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				return rec
+			}
+			d := decodeDraftAction(t, call(`{"action":"draft_message","args":{"chat":"chat"}}`))
+			if d.Status != "pending" || d.WaitFor != "poll" {
+				t.Fatalf("want poll contract, got %+v", d)
+			}
+			fillRouterDraft(t, sp, d.ID, "Completed", 200)
+			got := decodeDraftAction(t, call(`{"action":"get_draft","args":{"id":"`+d.ID+`"}}`))
+			if got.Status != "done" || got.Draft != "Completed" || len(draftReceipts(t, sp, d.ID)) != 0 {
+				t.Fatalf("poll caller did not get its completed draft: %+v", got)
+			}
+			rec := call(`{"action":"draft_message","args":{"chat":"chat"},"re":"t999"}`)
+			if rec.Code != 400 || !strings.Contains(rec.Body.String(), "--re") {
+				t.Fatalf("unowned --re returned %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestDraftPollRetentionStartsAfterLongWriteFailure(t *testing.T) {
+	sp, h := draftActionTestHost(t)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	start := func() inboxDraft {
+		return decodeDraftAction(t, callDraftAction(t, sp, "", `{"action":"draft_message","args":{"chat":"chat"}}`, time.Second))
+	}
+	old := start()
+	fillRouterDraft(t, sp, old.ID, "Old draft", 200)
+	if _, err := sp.db.Exec(`UPDATE inbox_drafts SET data=json_remove(data,'$.settled_at') WHERE id=?`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	d := start()
+	if _, err := sp.db.Exec(`
+		CREATE TRIGGER reject_draft_update BEFORE UPDATE ON inbox_drafts
+		BEGIN SELECT RAISE(FAIL, 'test: result write unavailable'); END;
+		CREATE TRIGGER reject_draft_delete BEFORE DELETE ON inbox_drafts
+		BEGIN SELECT RAISE(FAIL, 'test: draft delete unavailable'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	fillRouterDraft(t, sp, d.ID, "Accepted draft", 503)
+	now = now.Add(draftKeep + time.Minute)
+	h.advanceActionDrafts(now)
+	if got := pollActionDraft(t, sp, d.ID); got.Status != "pending" {
+		t.Fatalf("uncommitted result = %+v, want pending", got)
+	}
+	if _, err := sp.db.Exec(`DROP TRIGGER reject_draft_update; DROP TRIGGER reject_draft_delete`); err != nil {
+		t.Fatal(err)
+	}
+	h.advanceActionDrafts(now) // retry and prune in the same tick
+	if got := pollActionDraft(t, sp, d.ID); got.Status != "done" || got.Draft != "Accepted draft" {
+		t.Fatalf("recovered result = %+v", got)
+	}
+	if got, err := h.lookupDraft(old.ID); err != nil || got != nil {
+		t.Fatalf("old committed draft should have been pruned, got %+v, %v", got, err)
+	}
+	now = now.Add(draftKeep - time.Second)
+	reopened := reopenDraftHub(t, sp)
+	reopened.s.ext.advanceActionDrafts(now)
+	if got := pollActionDraft(t, reopened, d.ID); got.Draft != "Accepted draft" {
+		t.Fatalf("draft was lost during the polling window: %+v", got)
+	}
+	now = now.Add(2 * time.Second)
+	h.advanceActionDrafts(now)
+	if got, err := h.lookupDraft(d.ID); err != nil || got != nil {
+		t.Fatalf("expired poll draft should be pruned, got %+v, %v", got, err)
+	}
+}
+
+func TestInboxDraftWaitConcurrentSettlement(t *testing.T) {
+	sp, h := draftActionTestHost(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 40 {
+		d, err := h.newDraft("larkx:chat", "Collie")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := d.ID
+		finished := make(chan bool, 1)
+		go func() { finished <- h.completeDraft(id, "Draft", "") }()
+		snapshot, _, err := sp.s.waitInboxDraft(ctx, d)
+		completed := <-finished
+		if err != nil || snapshot == nil || snapshot.ID != id || !completed {
+			t.Fatalf("wait and settlement failed: %+v, %v", snapshot, err)
+		}
 	}
 }
 
@@ -282,6 +393,8 @@ func TestDraftRetryWinsOverTimeoutAndSurvivesHubRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	fillRouterDraft(t, sp, d.ID, "Already accepted", 503)
+	fillRouterDraft(t, sp, d.ID, " Already accepted ", 503)
+	fillRouterDraft(t, sp, d.ID, "Different result", 409)
 	if len(draftReceipts(t, sp, d.ID)) != 0 {
 		t.Fatal("failed transaction leaked a receipt")
 	}

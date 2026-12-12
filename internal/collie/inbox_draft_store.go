@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -15,9 +16,15 @@ const (
 	draftExpired           = "AI 起草超时，请重试"
 )
 
+var (
+	errDraftResultPending  = errors.New("draft result is pending persistence")
+	errDraftResultConflict = errors.New("草稿已有待落库的结果")
+)
+
 type storedInboxDraft struct {
 	inboxDraft
 	CreatedAt    time.Time          `json:"created_at"`
+	SettledAt    int64              `json:"settled_at,omitempty"`
 	Trigger      string             `json:"trigger"`
 	Continuation *draftContinuation `json:"continuation,omitempty"`
 }
@@ -58,11 +65,6 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 }
 
 func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, receipt string) error {
-	data, err := json.Marshal(storedInboxDraft{inboxDraft: *d, CreatedAt: d.CreatedAt,
-		Trigger: d.triggerID, Continuation: d.continuation})
-	if err != nil {
-		return err
-	}
 	var canceled *Trigger
 	if d.Status == "error" && d.Error == draftExpired {
 		generation, err := sp.deliveryTriggerLocked(d.triggerID)
@@ -78,6 +80,15 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 		return err
 	}
 	defer tx.Rollback()
+	stored := storedInboxDraft{inboxDraft: *d, CreatedAt: d.CreatedAt,
+		Trigger: d.triggerID, Continuation: d.continuation}
+	if d.Status != "pending" {
+		stored.SettledAt = sp.now().Unix()
+	}
+	data, err := json.Marshal(stored)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO inbox_drafts(id,created_at,status,receipt,data) VALUES(?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET status=excluded.status,receipt=excluded.receipt,data=excluded.data`,
 		d.ID, d.CreatedAt.Unix(), d.Status, receipt, string(data)); err != nil {
@@ -126,8 +137,14 @@ func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
 	h.draftMu.Lock()
 	defer h.draftMu.Unlock()
 	d, err := h.loadDraftLocked(id)
-	if err != nil || d == nil || d.Status != "pending" || d.staged != nil {
+	if err != nil || d == nil || d.Status != "pending" {
 		return false, err
+	}
+	if d.staged != nil {
+		if d.staged.Error == errMsg && (errMsg != "" || d.staged.Draft == strings.TrimSpace(text)) {
+			return true, errDraftResultPending
+		}
+		return false, errDraftResultConflict
 	}
 	now := h.sp.now()
 	if !d.persisted {
@@ -169,7 +186,8 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 		}
 		delete(h.drafts, d.ID)
 	}
-	*d = *next
+	d.Status, d.Draft, d.Error, d.WaitFor = next.Status, next.Draft, next.Error, next.WaitFor
+	d.staged = nil
 	close(d.done)
 	return nil
 }
@@ -204,7 +222,9 @@ func (h *extHost) advanceActionDrafts(now time.Time) {
 		}
 	}
 	if now.Sub(h.draftPrunedAt) >= draftKeep {
-		_, err := h.store.db.Exec(`DELETE FROM inbox_drafts WHERE status<>'pending' AND created_at < ?
+		// Older terminal rows use their original retention deadline.
+		_, err := h.store.db.Exec(`DELETE FROM inbox_drafts WHERE status<>'pending'
+			AND COALESCE(data->>'settled_at', created_at) < ?
 			AND NOT EXISTS (SELECT 1 FROM triggers WHERE id=inbox_drafts.receipt)`, now.Add(-draftKeep).Unix())
 		if err != nil {
 			log.Printf("prune inbox drafts: %v", err)

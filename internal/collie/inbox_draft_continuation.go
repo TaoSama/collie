@@ -19,10 +19,14 @@ type draftContinuation struct {
 }
 
 func (sp *Super) draftContinuationForCaller(who, re string) (*draftContinuation, error) {
-	if who == wbHuman {
+	re = strings.TrimSpace(re)
+	if who == wbHuman || who == "" {
+		if re != "" {
+			return nil, fmt.Errorf("--re 必须指向当前受管 Agent 回合的事件")
+		}
 		return nil, nil
 	}
-	re = strings.TrimPrefix(strings.TrimSpace(re), "#")
+	re = strings.TrimPrefix(re, "#")
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var candidates []string
