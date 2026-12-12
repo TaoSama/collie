@@ -57,13 +57,14 @@ function setupFixture(t, opts = {}) {
   fs.mkdirSync(tmpDir, { recursive: true });
   fs.mkdirSync(realHome, { recursive: true });
   fs.copyFileSync(releaseScriptSrc, path.join(repo, 'scripts/release.sh'));
+  fs.copyFileSync(path.join(repoRoot, "scripts/release-verify.sh"), path.join(repo, "scripts/release-verify.sh"));
   fs.chmodSync(path.join(repo, 'scripts/release.sh'), 0o755);
   fs.writeFileSync(path.join(repo, '.gitignore'), 'dist/\n');
 
   execFileSync('git', ['init', '-q'], { cwd: repo });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
-  execFileSync('git', ['add', '.gitignore', 'scripts/release.sh'], { cwd: repo });
+  execFileSync('git', ['add', '.gitignore', 'scripts/release.sh', 'scripts/release-verify.sh'], { cwd: repo });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
   const rev = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 

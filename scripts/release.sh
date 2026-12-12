@@ -32,8 +32,10 @@ if [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:+x}" ]; then
 fi
 
 usage() {
-  echo 'usage: scripts/release.sh VERSION [--dry|--publish]'
+  echo 'usage: scripts/release.sh VERSION [--dry|--verify|--sign|--publish]'
   echo '  --dry      build only (into dist/); signs darwin binaries when signing env is set'
+  echo '  --verify   check unsigned candidate manifests, checksums and build metadata'
+  echo '  --sign     sign and verify an existing candidate on macOS'
   echo '  --publish  publish the verified, signed dist/ assets without rebuilding'
   echo '  default    build, sign, and publish'
 }
@@ -55,13 +57,17 @@ shift
 case "${1:-}" in
   --dry) set -- -d ;;
   --publish) set -- -p ;;
+  --verify) set -- -v ;;
+  --sign) set -- -s ;;
   --help) set -- -h ;;
 esac
 mode=release
-if getopts ':dph' option; then
+if getopts ':dpsvh' option; then
   case "$option" in
     d) mode=dry ;;
     p) mode=publish ;;
+    v) mode=verify ;;
+    s) mode=sign ;;
     h) usage; exit 0 ;;
     *) usage_error ;;
   esac
@@ -404,6 +410,8 @@ verify_darwin_codesign() {
   fi
 }
 
+. ./scripts/release-verify.sh
+
 build_assets() {
   sign_darwin=0
   if should_sign_darwin; then
@@ -429,80 +437,40 @@ build_assets() {
     echo 'note: darwin binaries were not signed (unsigned --dry build; cannot be published)' >&2
   fi
   [ -f LICENSE ] && cp LICENSE dist/LICENSE
-  (cd dist && shasum -a 256 "$@" > checksums.txt)
+  write_checksums "$@"
   printf '%s\n%s\n' "$version" "$revision" > dist/release.txt
   cat dist/checksums.txt
-}
-
-verify_assets() {
-  if ! printf '%s\n%s\n' "$version" "$revision" | cmp -s - dist/release.txt; then
-    fail "dist/ is missing a build for $version at $revision; build it with --dry first"
-  fi
-  checksums=$(cd dist && shasum -a 256 "$@")
-  if ! printf '%s\n' "$checksums" | cmp -s - dist/checksums.txt; then
-    fail 'dist/ assets no longer match checksums.txt'
-  fi
-
-  for asset do
-    target=${asset#collie-}
-    os=${target%-*} arch=${target##*-}
-    if ! go version -m "dist/$asset" | awk -v rev="$revision" -v os="$os" -v arch="$arch" '
-      $1 == "build" && $2 == "vcs.revision=" rev { revision_matches = 1 }
-      $1 == "build" && $2 == "vcs.modified=false" { clean = 1 }
-      $1 == "build" && $2 == "GOOS=" os { os_matches = 1 }
-      $1 == "build" && $2 == "GOARCH=" arch { arch_matches = 1 }
-      END { exit !(revision_matches && clean && os_matches && arch_matches) }
-    '; then
-      fail "dist/$asset was not built for $os/$arch from the clean commit $revision"
-    fi
-    if [ "$os" = darwin ]; then
-      verify_darwin_codesign "dist/$asset"
-    fi
-  done
-  [ -f LICENSE ] && cmp -s LICENSE dist/LICENSE || fail 'dist/LICENSE is missing or does not match LICENSE'
 }
 
 if [ "$mode" != dry ]; then
   require_clean_tree
 fi
-if [ "$mode" != publish ]; then
+if [ "$mode" = release ] || [ "$mode" = dry ]; then
   build_assets "$@"
 fi
 [ "$mode" = dry ] && exit 0
 
-# Resolve the previous date tag BEFORE creating $version: a re-run must not pick
-# the current tag and empty previous..HEAD. The bilingual, user-facing copy is
-# generated from that range and placed before the install notes; its duomu-release
-# marker block is the only structured Release data source for the changelog page.
-install_notes='安装：`curl -fsSL https://collie.taoai.site/install.sh | sh`（做 hub 加 `-s -- hub`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。'
-release_notes=$install_notes
-notes_dir=$(dirname -- "$0")
-notes_generator=$notes_dir/release-notes.mjs
-copy_generator=$notes_dir/release-copy.mjs
-[ -f "$notes_generator" ] || fail "release notes generator is missing: $notes_generator"
-[ -f "$copy_generator" ] || fail "release copy generator is missing: $copy_generator"
-git fetch origin --tags --quiet || fail 'failed to synchronize release tags from origin'
-# A shallow clone truncates the previous..revision range: the generators would
-# see only the tip commit (often a merge subject with no feat/fix entries) and
-# silently publish install-only notes. Complete the history before resolving
-# the range, and refuse if the previous tag cannot be reached from HEAD.
-if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
-  git fetch origin --unshallow --tags --quiet || fail 'shallow clone could not be completed; run git fetch --unshallow before releasing'
+if [ "$mode" = verify ]; then
+  verify_assets no "$@"
+  exit 0
 fi
-previous_tag=$(node "$notes_generator" --resolve-previous --current "$version") || fail "failed to resolve the previous date release tag before tagging $version"
-git merge-base --is-ancestor "$previous_tag" "$revision" || fail "previous release tag $previous_tag is not an ancestor of $revision; complete the clone history before releasing"
-# merge-base treats A==B as an ancestor, so an empty range (the previous tag
-# already sits on HEAD) passes above. Refuse it: an empty range can only
-# produce install-only notes, never a real release.
-[ "$(git rev-parse "$previous_tag^{commit}")" != "$revision" ] || fail "empty release range: $previous_tag already points at $revision, nothing new to release"
-summary=$(node "$copy_generator" --from "$previous_tag" --to "$revision") || fail "failed to generate bilingual release copy for $previous_tag..$revision"
-if [ -n "$summary" ]; then release_notes=$(printf '%s\n\n%s' "$summary" "$install_notes"); fi
+if [ "$mode" = sign ]; then
+  verify_assets no "$@"
+  require_darwin_codesign_env
+  sign_darwin_assets "$@"
+  write_checksums "$@"
+  verify_assets yes "$@"
+  exit 0
+fi
+
+verify_assets yes "$@"
+release_notes=$(sh scripts/release-notes.sh "$version" "$revision")
 
 # Copy generation can take minutes. Recheck the source and the exact upload set
 # after it so a concurrent build cannot replace verified assets before tagging.
 require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
-verify_assets "$@"
+verify_assets yes "$@"
 
 if git show-ref --verify --quiet "$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || fail "tag $version points to a different commit"
@@ -511,6 +479,6 @@ else
 fi
 git push origin "$tag"
 release_repo=${COLLIE_RELEASE_REPO:-TaoSama/duomu}
-(cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" \
+(cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" --verify-tag \
   --title "Duomu $version" \
   --notes "$release_notes")

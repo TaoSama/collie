@@ -31,6 +31,8 @@ test('release.sh stages MIT LICENSE in --dry and verifies/uploads it on --publis
   fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
   fs.copyFileSync(releaseScriptSrc, path.join(repo, 'scripts/release.sh'));
+  fs.copyFileSync(path.join(repoRoot, "scripts/release-verify.sh"), path.join(repo, "scripts/release-verify.sh"));
+  fs.copyFileSync(path.join(repoRoot, "scripts/release-notes.sh"), path.join(repo, "scripts/release-notes.sh"));
   fs.copyFileSync(releaseNotesSrc, path.join(repo, 'scripts/release-notes.mjs'));
   fs.copyFileSync(releaseCopySrc, path.join(repo, 'scripts/release-copy.mjs'));
   fs.chmodSync(path.join(repo, 'scripts/release.sh'), 0o755);
@@ -42,7 +44,7 @@ test('release.sh stages MIT LICENSE in --dry and verifies/uploads it on --publis
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
   execFileSync('git', ['remote', 'add', 'origin', originBare], { cwd: repo });
-  execFileSync('git', ['add', '.gitignore', 'LICENSE', 'scripts/release.sh', 'scripts/release-notes.mjs', 'scripts/release-copy.mjs'], { cwd: repo });
+  execFileSync('git', ['add', '.gitignore', 'LICENSE', 'scripts/release.sh', 'scripts/release-notes.mjs', 'scripts/release-copy.mjs', 'scripts/release-notes.sh', 'scripts/release-verify.sh'], { cwd: repo });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
   execFileSync('git', ['tag', 'v2026.1208.14'], { cwd: repo });
   // A non-feat/fix commit keeps the previous-tag..HEAD range non-empty (the
@@ -144,7 +146,7 @@ exit 9
   assert.equal(okPub.status, 0, okPub.stderr);
   assert.equal(fs.existsSync(ghLog), true, 'gh release create must be invoked');
   const ghArgs = fs.readFileSync(ghLog, 'utf8').trimEnd().split('\n');
-  assert.deepEqual(ghArgs.slice(0, 12), [
+  assert.deepEqual(ghArgs.slice(0, 13), [
     'release',
     'create',
     'v2026.1208.15',
@@ -156,7 +158,7 @@ exit 9
     'checksums.txt',
     '--repo',
     'TaoSama/duomu',
-    '--title',
+    '--verify-tag', '--title',
   ]);
   assert.equal(ghArgs[12], 'Duomu v2026.1208.15');
   assert.equal(ghArgs[13], '--notes');

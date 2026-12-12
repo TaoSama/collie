@@ -253,7 +253,8 @@ test("isMainEntry matches the real file and paths reached through symlinks", (t)
 });
 
 test("release.sh statically resolves previous tag before tagging and feeds gh notes", () => {
-  const src = fs.readFileSync(releaseSh, "utf8");
+  const script = fs.readFileSync(releaseSh, "utf8");
+  const src = fs.readFileSync(path.join(path.dirname(releaseSh), "release-notes.sh"), "utf8");
   assert.match(src, /release-notes\.mjs/);
   assert.match(src, /release-copy\.mjs/);
   assert.match(src, /--resolve-previous --current "\$version"/);
@@ -274,17 +275,14 @@ test("release.sh statically resolves previous tag before tagging and feeds gh no
   // The bilingual copy generator receives the same real git range.
   assert.match(src, /copy_generator=\$notes_dir\/release-copy\.mjs/);
   assert.match(src, /node "\$copy_generator" --from "\$previous_tag" --to "\$revision"/);
-  // The previous-tag resolution must precede creation of the current tag.
-  assert.ok(src.indexOf("previous_tag=$(node") < src.indexOf("git tag -a"));
-  const summaryAt = src.indexOf("summary=$(node");
-  const finalCleanAt = src.indexOf("\nrequire_clean_tree\n", summaryAt);
-  const verifyAt = src.indexOf('\nverify_assets "$@"', summaryAt);
-  assert.ok(finalCleanAt > summaryAt, "clean/HEAD checks must follow slow copy generation");
-  assert.ok(verifyAt > summaryAt, "asset verification must follow slow copy generation");
-  assert.ok(verifyAt < src.indexOf("git tag -a"), "the exact upload set is verified before tagging");
-  assert.ok(src.indexOf("notes_generator=") > src.indexOf('[ "$mode" = dry ] && exit 0'));
-  // gh still receives the composed notes through --notes and keeps the install line.
-  assert.match(src, /--notes "\$release_notes"/);
+  const notesAt = script.indexOf('release_notes=$(sh scripts/release-notes.sh');
+  const finalCleanAt = script.indexOf("\nrequire_clean_tree\n", notesAt);
+  const verifyAt = script.indexOf('\nverify_assets yes "$@"', notesAt);
+  assert.ok(notesAt > script.indexOf('[ "$mode" = dry ] && exit 0'));
+  assert.ok(finalCleanAt > notesAt, "clean/HEAD checks must follow slow copy generation");
+  assert.ok(verifyAt > finalCleanAt, "asset verification must follow slow copy generation");
+  assert.ok(verifyAt < script.indexOf("git tag -a"), "the exact upload set is verified before tagging");
+  assert.match(script, /--notes "\$release_notes"/);
   assert.match(src, /https:\/\/collie\.taoai\.site\/install\.sh/);
   // Generator failures must abort the release, not degrade into an empty summary.
   assert.match(src, /\|\| fail "failed to resolve the previous date release tag/);

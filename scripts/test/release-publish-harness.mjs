@@ -126,6 +126,8 @@ export function setupReleasePublish(t, options = {}) {
   fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
   fs.copyFileSync(releaseShPath, path.join(repo, "scripts/release.sh"));
+  fs.copyFileSync(path.join(repoRoot, "scripts/release-verify.sh"), path.join(repo, "scripts/release-verify.sh"));
+  fs.copyFileSync(path.join(repoRoot, "scripts/release-notes.sh"), path.join(repo, "scripts/release-notes.sh"));
   if (withGenerator) fs.copyFileSync(releaseNotesCliPath, path.join(repo, "scripts/release-notes.mjs"));
   if (includeCopy) fs.copyFileSync(releaseCopyCliPath, path.join(repo, "scripts/release-copy.mjs"));
   fs.writeFileSync(path.join(repo, ".gitignore"), "dist/\n");
