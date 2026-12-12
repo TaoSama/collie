@@ -121,6 +121,9 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		log.Printf("worker %s: read draft %s: %v", w.Name, t.Ref, err)
 		return
 	}
+	if snapshot.Ended && d != nil && !d.persisted {
+		return // inbox UI drafts keep their existing polling timeout after pane loss
+	}
 	if d == nil || d.Status != "pending" {
 		sp.mu.Lock()
 		sp.releaseDraftTurnLocked(w, triggerID)
