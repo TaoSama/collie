@@ -74,7 +74,10 @@ function fixture(t, { review = "approve", edited = false, pendingRelease = true,
     const input = fs.readFileSync(0, "utf8");
     if (schema.properties.approved) {
       fs.writeFileSync(${JSON.stringify(promptLog)}, input);
-      const approved = ${JSON.stringify(review)} === "approve";
+      const mode = ${JSON.stringify(review)};
+      const count = fs.existsSync(${JSON.stringify(promptLog)} + ".count") ? 2 : 1;
+      fs.writeFileSync(${JSON.stringify(promptLog)} + ".count", String(count));
+      const approved = mode === "approve" || (mode === "revise" && count === 2);
       console.log(JSON.stringify({structured_output: {approved, issues: approved ? [] : ["wrong platform"]}}));
     } else {
       const zh = [{kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。"}];
@@ -126,7 +129,7 @@ test("semantic refusal keeps install notes and reports once", t => {
   assert.equal(fx.run().status, 0);
   const reports = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n");
   assert.equal(reports.length, 1);
-  assert.match(reports[0], /BLOCKED.*v2026\.1212\.3/);
+  assert.match(reports[0], /发布说明补写失败.*v2026\.1212\.3.*语义审核未通过/);
 });
 
 test("backfill preserves notes edited by a maintainer during review", t => {
@@ -148,7 +151,7 @@ test("missing Claude auth fails with no releases and reports once per outage", t
   assert.equal(fx.run(false).status, 1);
   const reports = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n");
   assert.equal(reports.length, 2);
-  assert.ok(reports.every(report => report.includes("BLOCKED")));
+  assert.ok(reports.every(report => report.includes("发布说明补写失败") && report.includes("认证不可用")));
   assert.equal(fs.existsSync(fx.bodyLog), false);
 });
 
@@ -162,4 +165,14 @@ test("an explicit install-only published release is backfilled and retains its i
   assert.match(body, /duomu-release:zh/);
   assert.match(body, /duomu-release:en/);
   assert.ok(body.endsWith(fx.legacyNotes));
+});
+
+
+test("backfill rewrites once after reviewer feedback and reviews the replacement", t => {
+  const fx = fixture(t, { review: "revise" });
+  const result = fx.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), "2");
+  assert.match(fs.readFileSync(fx.bodyLog, "utf8"), /duomu-release:en/);
+  assert.equal(fs.existsSync(fx.hookLog), false);
 });
