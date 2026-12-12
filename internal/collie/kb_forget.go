@@ -179,6 +179,46 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Receipt ownership is the authoritative set of aggregates that may still
+	// contain this source's lines. It includes the merge primary itself: a
+	// manifest snapshots only the folded shell's rows, so forgetting the
+	// primary source never reaches it through mergeGenerationsForSource.
+	receiptObjectRows, err := db.Query(`SELECT DISTINCT object_id FROM kb_receipts WHERE source=?`, source)
+	if err != nil {
+		return nil, err
+	}
+	var receiptObjects []string
+	for receiptObjectRows.Next() {
+		var id string
+		if err := receiptObjectRows.Scan(&id); err != nil {
+			receiptObjectRows.Close()
+			return nil, err
+		}
+		receiptObjects = append(receiptObjects, id)
+	}
+	receiptObjectRows.Close()
+	if err := receiptObjectRows.Err(); err != nil {
+		return nil, err
+	}
+	// Every object whose aggregate index or materialized file must be rebuilt
+	// after the receipts disappear: current receipt owners plus merge primaries
+	// named by manifests touching this source. Objects removed as orphans or
+	// shells in the transaction are skipped by the rebuild lookup.
+	rebuildSeen := map[string]bool{}
+	var rebuildIDs []string
+	addRebuildID := func(id string) {
+		if id == "" || rebuildSeen[id] {
+			return
+		}
+		rebuildSeen[id] = true
+		rebuildIDs = append(rebuildIDs, id)
+	}
+	for _, id := range receiptObjects {
+		addRebuildID(id)
+	}
+	for _, id := range primaries {
+		addRebuildID(id)
+	}
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -242,9 +282,11 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	if _, err := tx.Exec(`DELETE FROM kb_outbox WHERE source=?`, source); err != nil {
 		return nil, err
 	}
-	// Rebuild surviving aggregates from the receipts left after source removal.
-	for _, primaryID := range primaries {
-		primary, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, primaryID))
+	// Rebuild every surviving affected aggregate from the receipts left after
+	// source removal. This covers both the merge primaries from manifests and
+	// the source's own receipt owners (the primary source itself).
+	for _, objectID := range rebuildIDs {
+		primary, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, objectID))
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -287,12 +329,13 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 			fileErrs = append(fileErrs, manifestPath+": "+err.Error())
 		}
 	}
-	// Re-render the surviving primaries from their remaining stored
+	// Re-render every surviving affected object from its remaining stored
 	// generations so forgotten lines cannot linger in a merged materialized
-	// file.
-	for _, primaryID := range primaries {
-		if err := sp.kb.ingest.rebuildObjectFileForObject(primaryID); err != nil {
-			fileErrs = append(fileErrs, primaryID+": "+err.Error())
+	// file. Vanished objects (orphans/shells removed above) no-op because
+	// renderObjectFileForObject finds no path row.
+	for _, objectID := range rebuildIDs {
+		if err := sp.kb.ingest.rebuildObjectFileForObject(objectID); err != nil {
+			fileErrs = append(fileErrs, objectID+": "+err.Error())
 		}
 	}
 	op := map[string]any{
