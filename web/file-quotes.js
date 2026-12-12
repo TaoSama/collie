@@ -67,7 +67,8 @@
         const src = splitSource(h[1]);
         const lineMatch = /^第 (\d+)(?:–(\d+))? 行$/.exec(h[2]);
         const cite = ` data-cite-node="${esc(src.node)}" data-cite-path="${esc(src.path)}" data-cite-version="${esc(h[3])}"`
-          + (lineMatch ? ` data-cite-a="${lineMatch[1]}" data-cite-b="${lineMatch[2] || lineMatch[1]}"` : "");
+          + (lineMatch ? ` data-cite-a="${lineMatch[1]}" data-cite-b="${lineMatch[2] || lineMatch[1]}"` : "")
+          + ` data-cite-excerpt="${esc(snippet).replace(/\n/g, "&#10;")}"`;
         source = `<a class="re-who" href="#"${cite}>${esc(h[1].split("/").pop())} · ${esc(locLabel(h[2]))}</a>`;
       }
       const preview = `<span class="q-t">${source}<span class="q-excerpt">${esc(snippet.replace(/\s+/g, " "))}</span></span>`;

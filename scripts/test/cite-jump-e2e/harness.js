@@ -52,12 +52,15 @@
       machines: [
         { id: "", name: "hub", local: true, online: true, hub: true },
         { id: "devnode", name: "devnode", local: false, online: false, hub: false },
+        { id: "dup-one", name: "dup", local: false, online: true, hub: false },
+        { id: "dup-two", name: "dup", local: false, online: true, hub: false },
       ],
       shells: [], ok: true,
     };
   }
   // Citation e2e file scenarios, switched via __e2e.setFileScenario.
   let fileScenario = "match";
+  let fileCalls = 0, directoryCalls = 0;
   const FILE_LINES = [
     "package main",
     "",
@@ -72,11 +75,11 @@
     "\treturn \"ok\"",
     "}",
   ];
-  const fileResponse = (version) => {
+  const fileResponse = (version, kind = "text") => {
     const text = FILE_LINES.join("\n") + "\n";
     return new Response(text, { status: 200, headers: {
       "content-type": "text/plain",
-      "X-File-Kind": "text",
+      "X-File-Kind": kind,
       "X-File-Version": version,
       "X-File-Size": String(new Blob([text]).size),
       "X-File-Path": "/tmp/cite-sample.go",
@@ -149,9 +152,13 @@
     if (p === "/api/super/seen" || p === "/api/super/typing" || p === "/api/super/pin" ||
         p === "/api/super/dismiss" || p === "/api/super/decide") return json({ ok: true });
     if (p === "/api/ext/header-status") return json({ slots: [] });
+    if (p === "/api/file/directory") { directoryCalls++; return json({ entries: [] }); }
     if (p === "/api/file") {
+      fileCalls++;
       if (fileScenario === "lost") return json({ error: "在这台电脑上都没找到这个文件。" }, 404);
       if (fileScenario === "offline") return Promise.reject(new TypeError("Failed to fetch"));
+      if (fileScenario === "directory") return Promise.resolve(fileResponse("3f9a1c2", "directory"));
+      if (fileScenario === "binary") return Promise.resolve(fileResponse("3f9a1c2", "download"));
       return Promise.resolve(fileResponse(fileScenario === "updated" ? "8ab44d0" : "3f9a1c2"));
     }
     if (method === "POST") return json({ ok: true });
@@ -261,7 +268,8 @@
     grow,
     dom,
     raw: state,
-    setFileScenario: (name) => { fileScenario = name; },
+    setFileScenario: (name) => { fileScenario = name; fileCalls = 0; directoryCalls = 0; },
+    fileCounters: () => ({ fileCalls, directoryCalls }),
     // A quote header exactly like file-quotes.js format() emits on send.
     quoteText(node = "hub") {
       return `[引用 1] ${node}:/tmp/cite-sample.go · 第 4–6 行 · 版本 3f9a1c2（12:00 读取）\n> fmt.Println("line 4")\n> fmt.Println("line 5")\n> fmt.Println("line 6")\n意见：核对这三行`;

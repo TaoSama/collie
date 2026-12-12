@@ -41,6 +41,8 @@ test("a batch keeps source, version, raw lines and remarks in plain text and ren
   assert.match(rendered.html, /data-cite-version="3f9a1c2"/);
   assert.match(rendered.html, /data-cite-a="9" data-cite-b="12"/);
   assert.doesNotMatch(rendered.html, /<span class="re-who">/);
+  // The full multi-line excerpt rides on the link so the stale view can rebuild line breaks.
+  assert.match(rendered.html, /data-cite-excerpt="line 9&#10;&#10;附件：&#10;&lt;script&gt;"/);
   // A section quote (no line range) links without line attributes.
   assert.doesNotMatch(rendered.html, /data-cite-a="0"/);
   assert.equal(format([], "  original\n"), "  original\n");

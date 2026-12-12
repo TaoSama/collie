@@ -35,26 +35,36 @@ const seedQuote = (page, node = "hub") => page.evaluate((n) => {
   const e = window.__e2e;
   e.setEntries([e.talkEntry("user", e.quoteText(n), { ago: 2 }), e.talkEntry("collie", "收到，这就看。", { ago: 1 })]);
 }, node);
+const seedBareHeader = (page) => page.evaluate(() => {
+  const e = window.__e2e;
+  e.setEntries([e.talkEntry("user", e.quoteText("hub").replace("[引用 1] hub:", "[引用 1] "), { ago: 2 })]);
+});
 const nextFrame = (page) => page.evaluate(() => window.__e2e.nextFrame());
 
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const executablePath = process.env.COLLIE_TEST_CHROMIUM;
 const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
+const overflows = [];
 
-async function shoot(name, { width, height, touch, scenario, action }) {
+async function shoot(name, { width, height, touch, scenario, node, bare = false, action }) {
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2 });
   const page = await context.newPage();
   await page.goto(origin + "/#/collie", { waitUntil: "load" });
   await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden);
   await page.evaluate((s) => window.__e2e.setFileScenario(s), scenario);
-  await seedQuote(page);
+  if (bare) await seedBareHeader(page); else await seedQuote(page, node);
   await nextFrame(page);
   if (action) await action(page);
   await page.waitForTimeout(400);
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    return { width: doc.clientWidth, scrollWidth: doc.scrollWidth, overflowX: doc.scrollWidth > doc.clientWidth };
+  });
+  if (overflow.overflowX) overflows.push(`${name} @${width}px`);
   await page.screenshot({ path: join(outDir, name) });
   await context.close();
-  console.log("shot", name);
+  console.log("shot", name, JSON.stringify(overflow));
 }
 
 await shoot("impl-before-desktop.png", { width: 1440, height: 900, touch: false, scenario: "match" });
@@ -66,6 +76,18 @@ await shoot("impl-stale-desktop.png", {
   width: 1440, height: 900, touch: false, scenario: "updated",
   action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector(".stale-wrap")),
 });
+await shoot("impl-unresolved-desktop.png", {
+  width: 1440, height: 900, touch: false, scenario: "match", bare: true,
+  action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector(".stale-wrap")),
+});
+await shoot("impl-binary-desktop.png", {
+  width: 1440, height: 900, touch: false, scenario: "binary",
+  action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector(".stale-wrap")),
+});
+await shoot("impl-jump-tablet.png", {
+  width: 834, height: 1112, touch: false, scenario: "match",
+  action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector("#app.has-file .fv-line[data-located-line]")),
+});
 await shoot("impl-lost-mobile.png", {
   width: 390, height: 844, touch: true, scenario: "lost",
   action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector(".stale-wrap")),
@@ -74,7 +96,12 @@ await shoot("impl-jump-mobile.png", {
   width: 390, height: 844, touch: true, scenario: "match",
   action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector("#app.has-file .fv-line[data-located-line]")),
 });
+await shoot("impl-unresolved-mobile.png", {
+  width: 390, height: 844, touch: true, scenario: "match", bare: true,
+  action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector(".stale-wrap")),
+});
 
 await browser.close();
 server.close();
-writeFileSync(join(outDir, "shoot-done.txt"), new Date().toISOString());
+writeFileSync(join(outDir, "shoot-done.txt"), JSON.stringify({ overflows }, null, 2));
+if (overflows.length) { console.error("horizontal overflow:", overflows); process.exit(1); }

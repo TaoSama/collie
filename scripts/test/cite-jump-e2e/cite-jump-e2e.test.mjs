@@ -149,6 +149,7 @@ test("citation jump: lost file keeps the excerpt without a dead action", { skip:
       await page.waitForSelector(".stale-wrap", { timeout: 5000 });
       assert.match(await page.locator(".stale-notice h3").innerText(), /暂时读不到原文/);
       assert.match(await page.locator(".stale-notice p").innerText(), /没找到/);
+      assert.match(await page.locator("#fv-path").innerText(), /^hub · /, "the local machine keeps a name prefix");
       assert.equal(await page.locator(".open-current").count(), 0);
       assert.deepEqual(h.errors, []);
     } finally { await h.close(); }
@@ -184,7 +185,8 @@ test("citation jump: mobile width keeps the link tappable and opens full-screen 
       await seedQuote(page, "hub");
       const link = page.locator("#super-thread a[data-cite-path]").first();
       const box = await link.boundingBox();
-      // The mobile hit area grows beyond the ~18px text line and stays on the link.
+      // The mobile tap target reaches the 44px touch minimum and stays on the link.
+      assert.ok(box.height >= 44, `tap height ${box.height} below 44px`);
       const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("a[data-cite-path]") !== null,
         [box.x + box.width / 2, box.y + box.height / 2]);
       assert.equal(hit, true);
@@ -218,6 +220,108 @@ test("citation jump: chat quote rolls back to the original message and flashes i
       }, undefined, { timeout: 5000 });
       const targetId = await page.evaluate(() => window.__e2e.raw.entries[3].id);
       assert.equal(await flashed.jsonValue(), targetId);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: ambiguous or unknown machines keep the excerpt without reading anything", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      for (const node of ["dup", "ghost", ""]) {
+        await page.evaluate((n) => {
+          const e = window.__e2e;
+          e.setFileScenario("match");
+          const text = n
+            ? e.quoteText(n)
+            // A header without a machine prefix: nothing the reader can resolve.
+            : e.quoteText("hub").replace("[引用 1] hub:", "[引用 1] ");
+          e.setEntries([e.talkEntry("user", text, { ago: 2 })]);
+        }, node);
+        await page.evaluate(() => window.__e2e.nextFrame());
+        await page.locator("#super-thread a[data-cite-path]").first().click();
+        await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+        assert.match(await page.locator(".stale-notice h3").innerText(), /暂时读不到原文/);
+        const counters = await page.evaluate(() => window.__e2e.fileCounters());
+        assert.deepEqual(counters, { fileCalls: 0, directoryCalls: 0 }, `node ${JSON.stringify(node)} must not trigger reads`);
+        const pathText = await page.locator("#fv-path").innerText();
+        if (node) assert.match(pathText, new RegExp(node.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " · /tmp/cite-sample.go"));
+        else assert.equal(pathText, "/tmp/cite-sample.go", "an empty header name gets no fabricated machine prefix");
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#app.has-file", { state: "detached" });
+      }
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: directory and binary results fall back to the excerpt state", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      for (const scenario of ["directory", "binary"]) {
+        await page.evaluate((s) => {
+          const e = window.__e2e;
+          e.setFileScenario(s);
+          e.setEntries([e.talkEntry("user", e.quoteText("hub"), { ago: 2 })]);
+        }, scenario);
+        await page.evaluate(() => window.__e2e.nextFrame());
+        await page.locator("#super-thread a[data-cite-path]").first().click();
+        await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+        assert.match(await page.locator(".stale-notice h3").innerText(), /暂时读不到原文/);
+        const counters = await page.evaluate(() => window.__e2e.fileCounters());
+        assert.equal(counters.directoryCalls, 0, scenario + " must not open the directory view");
+        assert.match(await page.locator("#fv-path").innerText(), /^hub · /);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#app.has-file", { state: "detached" });
+      }
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: the stale excerpt keeps every quoted line break", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("updated"));
+      await seedQuote(page, "hub");
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+      const lines = await page.locator(".stale-excerpt pre").innerText();
+      assert.deepEqual(lines.split("\n"), ['fmt.Println("line 4")', 'fmt.Println("line 5")', 'fmt.Println("line 6")']);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: back and forward restores the citation highlight from history", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("match"));
+      await seedQuote(page, "hub");
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
+      assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3);
+      await page.goBack();
+      await page.waitForSelector("#app.has-file", { state: "detached" });
+      await page.goForward();
+      await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
+      assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3, "cite context survived the history round trip");
       assert.deepEqual(h.errors, []);
     } finally { await h.close(); }
   });

@@ -395,7 +395,10 @@ collieApp.register(function* (shared) {
     body.classList.remove("is-code");
     body.classList.add("plain");
     (0, shared.$)("#fv-name").textContent = baseFileName(path);
-    (0, shared.$)("#fv-path").textContent = (machine ? (0, shared.machineName)(machine) + " · " : "") + path;
+    // The source computer stays visible even for the local machine; an
+    // unresolved quote only proves the raw header name, never a current machine.
+    const machineLabel = variant === "unresolved" ? (cite.node || "") : (0, shared.machineName)(machine || "");
+    (0, shared.$)("#fv-path").textContent = (machineLabel ? machineLabel + " · " : "") + path;
     const t = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? zh;
     const title = variant === "updated" ? t("cite.updatedTitle", "文件已更新") : t("cite.goneTitle", "暂时读不到原文");
     const bodyText = variant === "updated"
@@ -416,10 +419,10 @@ collieApp.register(function* (shared) {
   }
   async function openFile(path, fromHistory = false, options = {}) {
     const { machine, fallback = false, origin, relative = false, inPane = false, scrollTop, imageURL = "", alt = "", line = 0,
-      directory = path.endsWith("/"), directoryRoot, cite = null, offline = false } = options;
+      directory = path.endsWith("/"), directoryRoot, cite = null, offline = false, unresolved = false } = options;
     if (!(0, shared.startReaderFile)(path, options, fromHistory)) return;
     const sameMachine = machine !== undefined;
-    if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
+    if (!cite && !relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
     abortFileLoad();
     fileImageZoom = null;
@@ -437,9 +440,13 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#fv-name").textContent = alt || (directoryRoot ? path.split("/").at(-1) : baseFileName(path));
     (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
-    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot });
-    if (cite && options.unresolved) {
+    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved });
+    if (cite && unresolved) {
       renderCiteStale(path, "", cite, "unresolved");
+      return;
+    }
+    if (cite && directory) {
+      renderCiteStale(path, initMachine, cite, "generic");
       return;
     }
     if (directory && (directoryRoot || (sameMachine && !fallback))) {
@@ -475,6 +482,10 @@ collieApp.register(function* (shared) {
     }
     if (seq !== fileSeq) return;
     if (!f && directory) {
+      if (cite) {
+        renderCiteStale(path, initMachine, cite, "lost");
+        return;
+      }
       (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
       return;
     }
@@ -486,6 +497,10 @@ collieApp.register(function* (shared) {
       syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.CollieI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.CollieI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return;
     }
     if (f.kind === "directory") {
+      if (cite) {
+        renderCiteStale(path, f.machine ?? "", cite, "generic");
+        return;
+      }
       if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
       (0, shared.openFileDirectory)(path, f.machine ?? "", directoryRoot, fromHistory);
       return;
@@ -522,12 +537,20 @@ collieApp.register(function* (shared) {
       return;
     }
     if (f.kind === "image") {
+      if (cite) {
+        renderCiteStale(path, fvCur.machine, cite, "generic");
+        return;
+      }
       syncFileBar("fv", { downloadable: canDl, wideHref: wHref });
       fileUrl = URL.createObjectURL(new Blob([f.blob], { type: (0, shared.imgMime)(path) }));
       (0, shared.showFileImage)(fileUrl, baseFileName(path), (0, shared.imgMime)(path) === "image/svg+xml");
       return;
     }
     if (f.kind !== "text" && !(line && f.kind === "html")) {
+      if (cite) {
+        renderCiteStale(path, fvCur.machine, cite, "generic");
+        return;
+      }
       syncFileBar("fv", { downloadable: canDl });
       const tooBig = f.size > 20 << 20 ? (globalThis.CollieI18n?.t("reader.tooBigPart") ?? "，也太大了") : "";
       const canDlPart = canDl ? (globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
