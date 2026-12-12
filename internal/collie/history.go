@@ -88,9 +88,19 @@ func (s *Server) remember(e *Ended) {
 	s.loadHistory()
 	kept := history.list[:0]
 	for _, x := range history.list {
-		if !(x.Kind == e.Kind && x.Session == e.Session && x.Machine == e.Machine) {
-			kept = append(kept, x)
+		if x.Kind == e.Kind && x.Session == e.Session && x.Machine == e.Machine {
+			// A later detection of the same closure must not overwrite an
+			// authoritative reason (hibernation, runtime error) or the real
+			// close time; the detection timestamp is only fleet sampling lag.
+			if e.StopReason == "" {
+				e.StopReason = x.StopReason
+			}
+			if !x.Ended.IsZero() && x.Ended.Before(e.Ended) {
+				e.Ended = x.Ended
+			}
+			continue
 		}
+		kept = append(kept, x)
 	}
 	e.ID = randomToken()[:10]
 	history.list = append([]*Ended{e}, kept...)
@@ -185,73 +195,6 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 		workerCreatedAt = previous.WorkerCreatedAt
 	}
 	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
-}
-
-// watchEndings polls the fleet and records agents that went away.
-func (s *Server) watchEndings(ctx context.Context) {
-	type seen struct {
-		Ended
-		missed int
-	}
-	prev := map[string]*seen{}
-	tick := time.NewTicker(3 * time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-		c, cancel := context.WithTimeout(ctx, 8*time.Second)
-		st := s.state(c)
-		cancel()
-		if !st.OK {
-			continue
-		}
-		online := map[string]bool{"": true}
-		for _, m := range st.Machines {
-			if m.Online {
-				online[m.ID] = true
-			}
-		}
-		now := map[string]bool{}
-		for _, a := range st.Agents {
-			now[a.PaneID] = true
-			// The managed workspace label covers a Router still starting up.
-			if a.IsRouter || a.WorkspaceLabel == routerLabel || a.Name == dreamName || a.WorkspaceLabel == dreamLabel || a.Session == "" {
-				delete(prev, a.PaneID)
-				continue
-			}
-			kind := a.Kind
-			if kind == "antigravity" {
-				kind = "agy"
-			}
-			var previous *Ended
-			if p := prev[a.PaneID]; p == nil || p.Session != a.Session {
-				s.recordSessionRunning(kind, a.Machine, a.Session)
-			} else {
-				previous = &p.Ended
-			}
-			prev[a.PaneID] = &seen{Ended: s.endedAgent(a, kind, previous)}
-			s.forgetSession(kind, a.Machine, a.Session)
-		}
-		for id, p := range prev {
-			if now[id] {
-				continue
-			}
-			if !online[p.Machine] {
-				continue // the machine went away, not the agent
-			}
-			// Two misses in a row: herdr can briefly drop an agent while it restarts.
-			if p.missed++; p.missed < 2 {
-				continue
-			}
-			delete(prev, id)
-			e := p.Ended
-			e.Ended = time.Now()
-			s.remember(&e)
-		}
-	}
 }
 
 func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
