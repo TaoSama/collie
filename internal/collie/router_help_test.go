@@ -76,6 +76,21 @@ func TestRouterHelpReadsCurrentManualSections(t *testing.T) {
 	if strings.Contains(string(manual), "<!-- help:") {
 		t.Fatal("generated up-front manual retains a help marker")
 	}
+	required := []string{"replies", "timers", "richtext", "cli", "topics", "okr", "ledger", "memory", "tasks", "workers", "external", "authorization"}
+	for _, topic := range required {
+		body, err := readRouterHelp(sp.routerDir(), topic)
+		if err != nil || strings.TrimSpace(body) == "" {
+			t.Fatalf("listed help topic %q is unreadable or empty: %v", topic, err)
+		}
+		if !strings.Contains(string(manual), "`"+topic+"`") {
+			t.Fatalf("up-front manual does not list help topic %q", topic)
+		}
+	}
+	for _, topic := range []string{"kb", "workbench"} {
+		if _, err := readRouterHelp(sp.routerDir(), topic); err != nil {
+			t.Fatalf("conditional help topic %q: %v", topic, err)
+		}
+	}
 	rich, err := readRouterHelp(sp.routerDir(), "richtext")
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +119,59 @@ func TestRouterHelpReadsCurrentManualSections(t *testing.T) {
 	}
 	if _, err := readRouterHelp(t.TempDir(), "cli"); err == nil || !strings.Contains(err.Error(), "Router working directory") {
 		t.Fatalf("missing manual error is not actionable: %v", err)
+	}
+}
+
+func TestRouterSlimWorkflowGuards(t *testing.T) {
+	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "collie", st: &State{}}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual := strings.Join(strings.Fields(string(raw)), " ")
+	for _, want := range []string{
+		"Required topic reads do not count against the optional 1–2",
+		"`collie help tasks` before `collie task start SLUG`",
+		"`collie ledger list --re HUMAN_ENTRY --limit 0`",
+		"read-only restriction scoped to extension actions",
+	} {
+		if !strings.Contains(manual, want) {
+			t.Fatalf("up-front manual lost %q:\n%s", want, manual)
+		}
+	}
+	for _, unwanted := range []string{
+		"No report for about 60 minutes",
+		"Two consecutive checks without activity",
+		"ledger list --limit 0",
+		"Outside conversations are read-only",
+	} {
+		if strings.Contains(manual, unwanted) {
+			t.Fatalf("up-front manual retains conflicting rule %q", unwanted)
+		}
+	}
+	tasks, err := readRouterHelp(sp.routerDir(), "tasks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskText := strings.Join(strings.Fields(tasks), " ")
+	for _, want := range []string{
+		"No report for about 60 minutes",
+		"Two consecutive checks without activity",
+		"A long test or check is liveness, not a stall",
+	} {
+		if !strings.Contains(taskText, want) {
+			t.Fatalf("detailed task ladder lost %q", want)
+		}
+	}
+	ledger, err := readRouterHelp(sp.routerDir(), "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ledger, "ledger list --re HUMAN_ENTRY --limit 0") || strings.Contains(ledger, "ledger list --limit 0") {
+		t.Fatalf("ledger dedup is not complete and scoped by source message:\n%s", ledger)
 	}
 }
 

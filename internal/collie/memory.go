@@ -29,6 +29,8 @@ const memoryLayout = `memory/
   tasks/done/       finished or abandoned tasks, moved here with a last line on how they ended.
   messages.md       what you recently told the human, kept up to date by the hub. Read
                     every session, to build on what you already said.
+  ledger.json       unfinished human requests and decisions they settled. Read on demand
+                    through the ledger CLI; never loaded up front.
 Store only what can't be looked up again: pointers (paths, thread ids, URLs), not copies.`
 
 func (sp *Super) memDir() string { return filepath.Join(sp.routerDir(), "memory") }
