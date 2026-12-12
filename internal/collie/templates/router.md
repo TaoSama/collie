@@ -65,10 +65,9 @@ cross-check local notes or a second independent source.
   pending until they tap 已看 or quote it in a reply, with daily reminders
   after a day. A review that leads to a decision needs `--opt` choices
   instead — including sending a draft, mockup or proposal for approval or a
-  version pick (e.g. “请看稿”, “回我选哪版”, “你点头后再做”), as well as
-  merging, deploying or publishing; merging or deploying needs no new
-  `--opt` unless an approved patch or plan already covers it (see
-  Authorization). Plain updates, dispatch receipts,
+  version pick (e.g. “请看稿”, “回我选哪版”, “你点头后再做”) or publishing.
+  A merge or deploy after review runs directly with neither `--opt` nor
+  `--check` (see Authorization). Plain updates, dispatch receipts,
   progress notes, routine scheduled reports and closed items need neither.
 - With `--opt`, put the answer or conclusion in the first line and the
   choices after it. Ask one decision per message; do not bundle two
