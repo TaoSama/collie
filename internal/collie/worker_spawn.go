@@ -279,14 +279,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	liveNames := sp.spawnLiveTakenNames(m)
 	sp.mu.Lock()
 	takenLocked := func(n string) bool { return sp.nameTakenLocked(n, liveNames) }
-	var resumed *Worker
 	if resume != "" {
 		for _, other := range sp.st.Workers {
 			if other.Session != resume || other.Machine != m.ID || kinds[other.Kind] != kinds[kind] {
 				continue
-			}
-			if resumed == nil || other.CreatedAt.After(resumed.CreatedAt) {
-				resumed = other
 			}
 			if !other.Ended || other.stopping || other.launching || other.launchCleanupPending() || other.BotAgentRetiring {
 				sp.mu.Unlock()
@@ -346,21 +342,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		releaseSession()
 		return nil, nil, launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", dir))
 	}
-	instanceID := ""
-	if resumed != nil {
-		instanceID = resumed.InstanceID
-	}
-	if instanceID == "" {
-		id, err := uuid.NewRandom()
-		if err != nil {
-			sp.mu.Unlock()
-			releaseSession()
-			return nil, nil, launchError("retry", fmt.Errorf("create worker instance: %w", err))
-		}
-		instanceID = id.String()
+	// Every spawn is a new dispatch generation, including a resume of the same
+	// native session. A new instance keeps the old generation's pending reports stale.
+	instanceID, err := uuid.NewRandom()
+	if err != nil {
+		sp.mu.Unlock()
+		releaseSession()
+		return nil, nil, launchError("retry", fmt.Errorf("create worker instance: %w", err))
 	}
 	now := time.Now()
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, InstanceID: instanceID, BusySince: now, Status: "starting", Session: resume, StopSession: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, InstanceID: instanceID.String(), BusySince: now, Status: "starting", Session: resume, StopSession: resume, Topic: cleanTopic(spec.Topic), launching: true}
 	if createdWT != nil {
 		w.WorktreeRepo = createdWT.Repo
 		w.WorktreePath = createdWT.Path

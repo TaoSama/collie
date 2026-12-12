@@ -55,7 +55,7 @@ func cliReportV2(req reportRequest) (retErr error) {
 		return err
 	}
 	accepted, drainErr := sender.drain(context.Background(), true)
-	if ack, ok := accepted[req.RequestID]; ok {
+	if ack, ok := accepted[item.key()]; ok {
 		if drainErr != nil {
 			fmt.Fprintf(os.Stderr, "report outbox scan after acceptance: %v\n", drainErr)
 		}

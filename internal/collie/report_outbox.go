@@ -24,6 +24,15 @@ const (
 
 type reportAck map[string]any
 
+type reportOutboxKey struct {
+	instanceID string
+	reportID   string
+}
+
+func (item reportOutboxItem) key() reportOutboxKey {
+	return reportOutboxKey{instanceID: item.InstanceID, reportID: item.ReportID}
+}
+
 type reportOutboxSender struct {
 	store  *reportOutboxStore
 	base   string
@@ -102,7 +111,7 @@ func (s *reportOutboxSender) backoff(attempts int) time.Duration {
 	return delay/2 + time.Duration(s.jitter()*float64(delay))
 }
 
-func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string, force bool, accepted map[string]reportAck, mu *sync.Mutex) error {
+func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string, force bool, accepted map[reportOutboxKey]reportAck, mu *sync.Mutex) error {
 	for {
 		if err := drainReportOutboxContext(ctx); err != nil {
 			return err
@@ -120,7 +129,7 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 				return err
 			}
 			mu.Lock()
-			accepted[item.ReportID] = ack
+			accepted[item.key()] = ack
 			mu.Unlock()
 			continue
 		}
@@ -136,8 +145,8 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 	}
 }
 
-func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[string]reportAck, error) {
-	accepted := map[string]reportAck{}
+func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportOutboxKey]reportAck, error) {
+	accepted := map[reportOutboxKey]reportAck{}
 	if err := drainReportOutboxContext(ctx); err != nil {
 		return accepted, err
 	}

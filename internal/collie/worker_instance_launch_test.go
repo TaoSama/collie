@@ -1,13 +1,15 @@
 package collie
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-func TestWorkerLaunchEnvironmentCarriesInstance(t *testing.T) {
+func stubLocalWorkerAgents(t *testing.T) {
+	t.Helper()
 	// Spawn consults the process-wide one-minute local agent list before the
 	// binary cache. Keep both deterministic and restore them after the test.
 	localAgentList.Lock()
@@ -31,6 +33,10 @@ func TestWorkerLaunchEnvironmentCarriesInstance(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkerLaunchEnvironmentCarriesInstance(t *testing.T) {
+	stubLocalWorkerAgents(t)
 	for _, kind := range []string{"claude", "codex", "antigravity"} {
 		t.Run(kind, func(t *testing.T) {
 			herdr := newFakeHerdr(t)
@@ -67,6 +73,69 @@ func TestWorkerLaunchEnvironmentCarriesInstance(t *testing.T) {
 				t.Fatalf("durable generation %q, want %q", generation, workerGeneration(worker))
 			}
 		})
+	}
+}
+
+func TestSpawnResumeStartsNewReportInstance(t *testing.T) {
+	stubLocalWorkerAgents(t)
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.s.token = "report-test-token"
+	old := &Worker{Name: "worker-1", Kind: "codex", Cwd: sp.s.home, Thread: "chat:earlier",
+		Status: "done", Ended: true, Session: "native-session", InstanceID: uuid.NewString(), CreatedAt: time.Now().Add(-reportReceiptRetention - time.Hour)}
+	sp.st.Workers[old.Name] = old
+	if err := sp.persistWorkerRegistrationLocked(old); err != nil {
+		t.Fatal(err)
+	}
+	sp.threadLocked(old.Thread)
+	committedID := newReportID(t)
+	status, committed := postV2Report(sp, old.InstanceID, committedID, old.Name, "committed before resume")
+	if status != http.StatusOK {
+		t.Fatalf("committed report: %d %+v", status, committed)
+	}
+	pendingID := newReportID(t)
+
+	resumed, started, err := sp.Spawn(SpawnSpec{Kind: old.Kind, Name: old.Name, Cwd: old.Cwd,
+		Task: "continue in another thread", Thread: "chat:later", Resume: old.Session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker resume did not finish")
+	}
+	status, stale := postV2Report(sp, old.InstanceID, pendingID, old.Name, "pending before resume")
+	if status != http.StatusConflict || stale["code"] != "stale_instance" {
+		t.Fatalf("pending old report was rerouted: %d %+v", status, stale)
+	}
+	var pendingRows int
+	if err := sp.db.QueryRow(`SELECT count(*) FROM report_receipts WHERE principal=? AND request_id=?`, old.InstanceID, pendingID).Scan(&pendingRows); err != nil || pendingRows != 0 {
+		t.Fatalf("stale pending report persisted: rows=%d, %v", pendingRows, err)
+	}
+
+	if resumed.InstanceID == old.InstanceID || !validInstanceID(resumed.InstanceID) {
+		t.Fatalf("resume reused the old dispatch instance: old=%q new=%q", old.InstanceID, resumed.InstanceID)
+	}
+	if err := sp.pruneReportReceipts(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	status, replay := postV2Report(sp, old.InstanceID, committedID, old.Name, "committed before resume")
+	if status != http.StatusOK || replay["replayed"] != true || replay["entry_id"] != committed["entry_id"] {
+		t.Fatalf("committed old receipt did not replay: %d %+v", status, replay)
+	}
+
+	status, current := postV2Report(sp, resumed.InstanceID, newReportID(t), resumed.Name, "new generation report")
+	if status != http.StatusOK || current["replayed"] != false {
+		t.Fatalf("new generation report: %d %+v", status, current)
+	}
+	for entryID, wantThread := range map[any]string{committed["entry_id"]: "chat:earlier", current["entry_id"]: "chat:later"} {
+		var thread string
+		if err := sp.db.QueryRow(`SELECT thread FROM entries WHERE id=?`, entryID).Scan(&thread); err != nil || thread != wantThread {
+			t.Fatalf("entry %v thread=%q, want %q, err=%v", entryID, thread, wantThread, err)
+		}
 	}
 }
 

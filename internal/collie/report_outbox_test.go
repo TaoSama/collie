@@ -75,7 +75,7 @@ func TestReportOutboxLostReplyReplaysCommittedReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if accepted[item.ReportID]["replayed"] != true || len(payloads) != 2 || string(payloads[0]) != string(payloads[1]) {
+	if accepted[item.key()]["replayed"] != true || len(payloads) != 2 || string(payloads[0]) != string(payloads[1]) {
 		t.Fatalf("accepted=%v attempts=%d payloads=%q", accepted, len(payloads), payloads)
 	}
 	if _, err := store.get(item.InstanceID, item.ReportID); !errors.Is(err, sql.ErrNoRows) {
@@ -112,7 +112,7 @@ func TestReportOutboxOfflineRestartResendsOriginalPayload(t *testing.T) {
 		return testReportAck(t, item, false), nil
 	}
 	accepted, err := resender.drain(context.Background(), false)
-	if err != nil || accepted[item.ReportID]["ok"] != true {
+	if err != nil || accepted[item.key()]["ok"] != true {
 		t.Fatalf("restart drain: %v, %v", accepted, err)
 	}
 	if _, err := restarted.get(item.InstanceID, item.ReportID); !errors.Is(err, sql.ErrNoRows) {
@@ -140,7 +140,7 @@ func TestReportOutboxCrashLeaseRecovery(t *testing.T) {
 		t.Fatalf("live lease was stolen: %v, %v", accepted, err)
 	}
 	now = now.Add(reportOutboxLease + time.Second)
-	if accepted, err := sender.drain(t.Context(), false); err != nil || accepted[item.ReportID]["ok"] != true || sends != 1 {
+	if accepted, err := sender.drain(t.Context(), false); err != nil || accepted[item.key()]["ok"] != true || sends != 1 {
 		t.Fatalf("expired lease recovery: %v, %v, sends=%d", accepted, err, sends)
 	}
 }
@@ -291,6 +291,34 @@ func TestReportOutboxDifferentInstancesSendInParallel(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReportOutboxSameReportIDAcrossInstances(t *testing.T) {
+	store := openTestOutbox(t, t.TempDir())
+	now := time.Now()
+	one := enqueueTestReport(t, store, "instance-a", "shared-report", "one", now)
+	two := enqueueTestReport(t, store, "instance-b", "shared-report", "two", now)
+	items := map[string]reportOutboxItem{one.InstanceID: one, two.InstanceID: two}
+	sender := testOutboxSender(store, "owner", &now)
+	sender.send = func(payload []byte) ([]byte, error) {
+		var body map[string]string
+		if err := json.Unmarshal(payload, &body); err != nil {
+			return nil, err
+		}
+		return testReportAck(t, items[body["instance_id"]], false), nil
+	}
+	accepted, err := sender.drain(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, ack := range accepted {
+		instance, _ := ack["instance_id"].(string)
+		seen[instance] = true
+	}
+	if len(accepted) != 2 || !seen[one.InstanceID] || !seen[two.InstanceID] {
+		t.Fatalf("same-ID acknowledgements were conflated: %+v", accepted)
 	}
 }
 

@@ -163,7 +163,8 @@ func (sp *Super) pruneReportReceipts(now time.Time) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM worker_instances WHERE created_at < ? AND NOT EXISTS
-		(SELECT 1 FROM workers WHERE json_extract(workers.data,'$.instance_id')=worker_instances.instance_id)`, cutoff); err != nil {
+		(SELECT 1 FROM workers WHERE json_extract(workers.data,'$.instance_id')=worker_instances.instance_id) AND NOT EXISTS
+		(SELECT 1 FROM report_receipts WHERE protocol=? AND principal=worker_instances.instance_id)`, cutoff, reportV2Protocol); err != nil {
 		return err
 	}
 	return tx.Commit()

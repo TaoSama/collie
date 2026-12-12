@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -113,5 +115,54 @@ func TestCLIReportV2LostReplyCommitsOneEntry(t *testing.T) {
 	defer mu.Unlock()
 	if len(reportIDs) != 2 || reportIDs[0] != report || reportIDs[1] != report {
 		t.Fatalf("request IDs %v", reportIDs)
+	}
+}
+
+func TestCLIReportV2DoesNotAcceptAnotherInstanceAck(t *testing.T) {
+	instanceA, instanceB, report := uuid.NewString(), uuid.NewString(), newReportID(t)
+	var sendsA, sendsB atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		switch body["instance_id"] {
+		case instanceA:
+			sendsA.Add(1)
+			writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instanceA, "report_id": report,
+				"request_id": report, "trigger_id": "t-a", "entry_id": "e-a", "replayed": false})
+		case instanceB:
+			sendsB.Add(1)
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "stale instance", "code": "stale_instance"})
+		default:
+			t.Errorf("unexpected instance %q", body["instance_id"])
+		}
+	}))
+	defer hub.Close()
+	useCLITestHub(t, hub.URL)
+	store := openTestOutbox(t, collieDir())
+	payloadA, err := encodeReportPayload(reportRequest{InstanceID: instanceA, RequestID: report, Worker: "worker-a", Text: "accepted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.enqueue(reportOutboxItem{ReportID: report, InstanceID: instanceA, Hub: hub.URL,
+		Scope: reportOutboxScope("test-token"), Payload: payloadA, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = cliReportV2(reportRequest{InstanceID: instanceB, RequestID: report, Worker: "worker-b", Text: "rejected"})
+	if err == nil || !strings.Contains(err.Error(), "needs review") {
+		t.Fatalf("instance B accepted instance A's acknowledgement: %v", err)
+	}
+	if sendsA.Load() != 1 || sendsB.Load() != 1 {
+		t.Fatalf("send counts: A=%d B=%d", sendsA.Load(), sendsB.Load())
+	}
+	if _, err := store.get(instanceA, report); err == nil {
+		t.Fatal("accepted instance A remains queued")
+	}
+	failed, err := store.get(instanceB, report)
+	if err != nil || failed.State != reportOutboxFailed {
+		t.Fatalf("instance B was not retained as failed: %+v, %v", failed, err)
 	}
 }
