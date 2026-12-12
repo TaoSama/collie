@@ -370,7 +370,7 @@
       .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")) || a.id.localeCompare(b.id));
   }
   const sup = () => ({
-    router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
+    router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 10, used: 100000, window: 1000000, effort: "medium", rotate_at: 150000, machine: "macbook", alias: "ccl5" },
     entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, topics: demoTopics, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,

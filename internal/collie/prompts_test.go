@@ -15,16 +15,17 @@ var updatePrompts = flag.Bool("update-prompts", false, "rewrite testdata/prompts
 // After an intended change: go test ./internal/collie -run TestPromptGolden -update-prompts
 func TestPromptGolden(t *testing.T) {
 	const bin = "/opt/test tools/collie"
+	usage := ctxUsage{Used: 83000, Window: 100000}
 	cmd := shellQuote(bin)
 	cases := map[string]string{
 		"session-start":             sessionStartText(nil, false, 0),
 		"session-start-tasks":       sessionStartText([]string{"alpha.md", "beta.md"}, false, 0),
 		"session-start-over-budget": sessionStartText(nil, false, 3*upFrontBudget),
 		"session-start-legacy":      sessionStartText([]string{"alpha.md"}, true, 3*upFrontBudget),
-		"handover-context-full":     handoverText("context-full", 83, false),
-		"handover-settings-changed": handoverText("settings-changed", 83, false),
-		"handover-restart":          handoverText("restart-requested", 83, false),
-		"handover-legacy":           handoverText("context-full", 83, true),
+		"handover-context-full":     handoverText("context-full", usage, false),
+		"handover-settings-changed": handoverText("settings-changed", usage, false),
+		"handover-restart":          handoverText("restart-requested", usage, false),
+		"handover-legacy":           handoverText("context-full", usage, true),
 		"dream":                     dreamText("2026-01-02-0304", bin, false, false),
 		"dream-workbench":           dreamText("2026-01-02-0304", bin, false, true),
 		"dream-legacy":              dreamText("2026-01-02-0304", bin, true, false),

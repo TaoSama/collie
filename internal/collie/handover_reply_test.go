@@ -70,7 +70,6 @@ func TestFinishHandoverLinksHistory(t *testing.T) {
 			at:      time.Date(2026, 11, 23, 16, 20, 0, 0, time.Local),
 			kind:    "claude",
 			session: "sess-handover-1",
-			pct:     65,
 		},
 		routerUsage: ctxUsage{Used: 130000, Window: 200000},
 	}
