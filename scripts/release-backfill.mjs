@@ -151,11 +151,11 @@ async function main() {
 
     if (failures[release.id] === false) {
       const response = run(process.env.COLLIE_RELEASE_NOTES_REPORTER || "collie", [
-        "hook", "deploy", "--thread", "chat:main", "-",
+        "say", "--client-id", `release-notes:${repo}:${release.id}`, "-",
       ], { input: `BLOCKED: ${tag} 发布说明生成或语义核对失败，发布页保留原安装说明。请查看 devbox 的 duomu-release-notes 服务日志。` });
       const receipt = JSON.parse(response);
-      if (receipt.ok !== true || (!receipt.duplicate && receipt.action !== "respond")) {
-        throw new Error("configure the webhook:deploy source policy to respond");
+      if (typeof receipt.entry !== "string" || !receipt.entry) {
+        throw new Error("Collie did not acknowledge the release notes report");
       }
       console.log(response.trim());
       failures[release.id] = true;

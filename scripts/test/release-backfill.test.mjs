@@ -75,8 +75,10 @@ function fixture(t, { review = "approve", edited = false } = {}) {
   `);
   stub("collie", `
     const fs = require("node:fs");
+    const args = process.argv.slice(2);
+    if (JSON.stringify(args) !== JSON.stringify(["say", "--client-id", "release-notes:TaoSama/duomu:2", "-"])) process.exit(1);
     fs.appendFileSync(${JSON.stringify(hookLog)}, fs.readFileSync(0, "utf8") + "\\n");
-    console.log('{"ok":true,"action":"respond"}');
+    console.log('{"ok":true,"entry":"e1"}');
   `);
   function run() {
     return spawnSync(process.execPath, ["scripts/release-backfill.mjs", "--state-dir", temp], {

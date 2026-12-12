@@ -392,6 +392,7 @@ func cliReply(args []string) error {
 
 func cliSay(args []string) error {
 	fs := flag.NewFlagSet("say", flag.ExitOnError)
+	clientID := fs.String("client-id", "", "deduplicate retries with this message ID")
 	force := cliTextFlags(fs, "say")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -400,7 +401,7 @@ func cliSay(args []string) error {
 	if err != nil {
 		return err
 	}
-	return cliPostResult("/api/super/say", map[string]any{"text": t})
+	return cliPostResult("/api/super/say", map[string]any{"text": t, "client_id": *clientID})
 }
 
 func cliAnswer(args []string) error {
