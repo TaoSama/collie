@@ -207,6 +207,8 @@ collieApp.register(function* (shared) {
         }),
       ];
     }
+    const allProjectRows = shared.sideAllRows?.length ? shared.sideAllRows : rows;
+    shared.migrateProjectPrefs?.(allProjectRows);
     const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
     // A project is its full repository root on one computer: a repository and
     // its worktrees (wherever they live) are one project.
@@ -214,18 +216,21 @@ collieApp.register(function* (shared) {
     for (const r of rows) {
       if (r.bucket === "attn" || r.pinned) continue;
       const path = repoOf(r.projectDir || r.cwd), label = (0, shared.projectLabelOf)(r), key = (0, shared.rowProjectKey)(r);
-      if (!by.has(key)) by.set(key, { key, machine: r.machine, label, paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
+      if (!by.has(key)) by.set(key, { key, machine: r.machine, label, baseLabel: label, paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
       const g = by.get(key);
       if (path) g.paths.add((0, shared.tilde)(path));
       g.rows.push(r); g.last = Math.max(g.last, r.human || 0);
     }
+    const displayLabels = shared.projectDisplayLabels?.(allProjectRows) || new Map();
+    for (const [key, project] of by) project.label = displayLabels.get(key) || project.label;
     // Pinned projects stay on top; the rest keeps its recent-activity order.
     const groups = [...by.values()].sort((x, y) => Number((0, shared.projectPin)(y.key)) - Number((0, shared.projectPin)(x.key))
       || y.last - x.last || x.label.localeCompare(y.label));
     for (const g of groups) {
       g.title = [...g.paths].join("\n");
-      // The same project on another computer says which.
-      if (groups.some((o) => o !== g && o.label === g.label)) g.on = (0, shared.machineName)(g.machine);
+      // Path suffixes disambiguate local roots; another computer using the
+      // original basename still needs its machine label.
+      if (groups.some((o) => o !== g && o.machine !== g.machine && o.baseLabel === g.baseLabel)) g.on = (0, shared.machineName)(g.machine);
       sortRows(g.rows);
       g.pinned = (0, shared.projectPin)(g.key);
       for (const r of g.rows) ((0, shared.isDerivedRow)(r) ? g.derivedRows : g.rootRows).push(r);

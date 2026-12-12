@@ -106,6 +106,9 @@ test("share picker groups a remembered session by its assigned project", () => {
     "({ rememberShareTargets, shareGroups })",
   ].join("\n"), {
     store: { get: (key, fallback) => saved.get(key) || fallback, set: (key, value) => saved.set(key, value) },
+    sideAllRows: rows,
+    migrateProjectPrefs() {},
+    projectDisplayLabels: () => new Map(),
     ext: rows.map(({ id }) => ({ id, can_send: true })),
     state: { machines: [], agents: [], shells: [] },
     hubSuffix: () => "", remote: new Map(), sideByRow: new Map(),

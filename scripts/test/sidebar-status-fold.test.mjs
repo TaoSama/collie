@@ -57,6 +57,8 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     "({ renderSessions, setSideQuery: (q) => { sideQuery = q; }, getState: () => ({ sideView, sideKind, sideFold: { ...sideFold } }) })",
   ].join("\n"), {
     mockRows: rows,
+    migrateProjectPrefs() {},
+    projectDisplayLabels: () => new Map(),
     lifecycle: cold.pages || {},
     lifecycleCounts: cold.counts || { kind: null, counts: {} },
     loads,
@@ -381,6 +383,9 @@ test("project groups use the external session's assigned project with a cwd fall
       { id: "legacy", kind: "codex", cwd: "/work/old", can_send: true },
     ],
     state: { machines: [], agents: [], shells: [] },
+    sideAllRows: [],
+    migrateProjectPrefs() {},
+    projectDisplayLabels: () => new Map(),
     sup: { workers: [] }, hist: [], marks: {},
     KIND_LABEL: { codex: "Codex" },
     markKey: (_machine, _kind, session) => session,
@@ -403,6 +408,40 @@ test("project groups use the external session's assigned project with a cwd fall
   assert.equal(moved.rows[0].cwd, "/work/old");
   assert.equal(legacy?.rows.length, 1);
   assert.equal(legacy.rows[0].id, "legacy");
+});
+
+test("R1 C12-01: path suffixes preserve machine labels for cross-machine basename conflicts", () => {
+  const rows = [
+    { id: "a1", machine: "host-a", cwd: "/x/repo" },
+    { id: "a2", machine: "host-a", cwd: "/y/repo" },
+    { id: "b1", machine: "host-b", cwd: "/h/repo" },
+  ].map((row, i) => ({ ...row, bucket: "done", rank: 3, t: i, human: i, pinned: false }));
+  const labels = new Map([
+    ["host-a\n/x/repo", "x/repo"],
+    ["host-a\n/y/repo", "y/repo"],
+  ]);
+  const groups = vm.runInNewContext([
+    sliceBetween("  function sideGroups(", "  const sessionGroupTitle ="),
+    '() => sideGroups(mockRows, "all").filter((g) => g.project)',
+  ].join("\n"), {
+    mockRows: rows,
+    sideAllRows: rows,
+    projectDisplayLabels: () => labels,
+    migrateProjectPrefs() {},
+    repoOf: (p) => p,
+    projectLabelOf: (r) => r.cwd.split("/").at(-1),
+    rowProjectKey: (r) => r.machine + "\n" + r.cwd,
+    tilde: (p) => p,
+    projectPin: () => false,
+    machineName: (id) => id,
+    isDerivedRow: () => false,
+    groupLabel: (_key, label) => label,
+  })();
+  for (const row of rows) {
+    const group = groups.find((g) => g.key === row.machine + "\n" + row.cwd);
+    assert.equal(group.label, labels.get(group.key) || "repo");
+    assert.equal(group.on, row.machine, "another machine uses the same original basename");
+  }
 });
 
 test("merged idle sessions fold with status:going, drop stale status:idle fold state, and respond to kind filters", () => {
