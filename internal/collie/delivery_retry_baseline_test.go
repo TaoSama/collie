@@ -414,6 +414,15 @@ func TestRejectedRetryLogRotationAndTruncationStayUncertain(t *testing.T) {
 	})
 }
 
+func TestStrictPromptLogReadErrorBreaksCursor(t *testing.T) {
+	mark := promptEventCursor{Generation: "old", Offset: 1, Anchor: "anchor", Nonce: "nonce"}
+	// A directory opens and stats successfully, then fails the header read.
+	res := logPromptEventsWithMode(t.TempDir(), []string{"t1"}, mark, true)
+	if !res.Broken || !res.Strict || len(res.Found) != 0 {
+		t.Fatalf("strict read error = %+v, want a broken cursor without hits", res)
+	}
+}
+
 func TestRecoverDeliveriesReadBackPersistFailurePreservesRetryBaseline(t *testing.T) {
 	for _, target := range []string{"worker-1", routerName} {
 		t.Run(target, func(t *testing.T) {

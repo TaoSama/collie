@@ -294,7 +294,10 @@ func TestWorkerTurnFileSummaryMarksMissingStart(t *testing.T) {
 {"type":"PLANNER_RESPONSE","content":"Done again."}
 `
 	log = strings.Repeat(" ", int(tr.offset)) + log
-	tr.updateFile(strings.NewReader(log), int64(len(log)))
+	_, err := tr.updateFile(strings.NewReader(log), int64(len(log)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, wantPartial := range map[int]bool{1: true, 4: false} {
 		summary := tr.msgs[i].TurnFiles
 		if summary == nil || len(summary.Files) != 1 || summary.Partial != wantPartial {

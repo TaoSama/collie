@@ -178,7 +178,9 @@ func TestTranscriptPlanScanReusesCompleteLines(t *testing.T) {
 		tr := newTranscript(path, "claude")
 		tr.offset = complete
 		r := &planScanReadCounter{ReaderAt: f}
-		must(t, tr.recoverPlan(t.Context(), r, fi, transcriptGeneration(path, f, fi)))
+		generation, err := transcriptGeneration(path, f, fi)
+		must(t, err)
+		must(t, tr.recoverPlan(t.Context(), r, fi, generation))
 		return tr, r.bytes
 	}
 

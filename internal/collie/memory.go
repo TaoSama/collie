@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -103,16 +104,27 @@ func (sp *Super) sessionStart() string {
 	return sessionStartText(sp.openTasks(), sp.legacyMemory(), sp.upFrontSize())
 }
 
+func missingMemRoot(root string, err error) bool {
+	var pathErr *fs.PathError
+	return errors.As(err, &pathErr) && pathErr.Path == root && errors.Is(err, fs.ErrNotExist)
+}
+
 // memFiles lists the memory directory for the web UI (relative paths).
-func (sp *Super) memFiles() []*memFile {
+func (sp *Super) memFiles() ([]*memFile, error) {
 	var out []*memFile
 	root := sp.memDir()
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".md") {
 			return nil
 		}
 		if f := readMemFile(p); f != nil {
-			rel, _ := filepath.Rel(root, p)
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
 			f.Name = filepath.ToSlash(rel)
 			if !isGeneratedTaskIndex(f.Name, f.Text) {
 				out = append(out, f)
@@ -120,13 +132,16 @@ func (sp *Super) memFiles() []*memFile {
 		}
 		return nil
 	})
+	if walkErr != nil && !missingMemRoot(root, walkErr) {
+		return nil, walkErr
+	}
 	for _, name := range []string{"memory.md", "memory-archive.md"} {
 		if f := readMemFile(filepath.Join(sp.routerDir(), name)); f != nil {
 			f.Name, f.Legacy = name, true
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // memoryRules lets Collie (and its dream session, which nobody watches) keep

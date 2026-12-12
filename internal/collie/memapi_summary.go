@@ -140,9 +140,9 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		doneCount = 0
 	}
 	files = []*memFile{}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if d.IsDir() {
 			if !includeDone {
@@ -157,7 +157,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		}
 		relRaw, err := filepath.Rel(root, p)
 		if err != nil {
-			return nil
+			return err
 		}
 		rel := filepath.ToSlash(relRaw)
 		if strings.HasPrefix(rel, "tasks/done/") {
@@ -174,7 +174,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		}
 		fi, err := d.Info()
 		if err != nil {
-			return nil
+			return err
 		}
 		title, preview := sp.memMetaFor(p, fi)
 		files = append(files, &memFile{
@@ -187,6 +187,9 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		})
 		return nil
 	})
+	if walkErr != nil && !missingMemRoot(root, walkErr) {
+		return nil, 0, "", walkErr
+	}
 	// Legacy single-file memory stays part of the working set: keep its body
 	// unless the caller asked for pure metadata.
 	for _, name := range []string{"memory.md", "memory-archive.md"} {
@@ -232,7 +235,7 @@ func doneMemDirDigest(root string) (count int, sig string, err error) {
 		count++
 		fi, err := de.Info()
 		if err != nil {
-			continue
+			return 0, "", err
 		}
 		fmt.Fprintf(h, "%s|%d|%d\n", de.Name(), fi.Size(), fi.ModTime().UnixNano())
 	}

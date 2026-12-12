@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -423,41 +422,6 @@ func (s *Server) streamTranscript(w http.ResponseWriter, r *http.Request, tr *tr
 	}
 	page, _ := tr.publicPage()
 	send(page)
-}
-
-// earlierPage is how many older messages one "load earlier" brings.
-const earlierPage = 120
-
-func queryOffset(r *http.Request) int64 {
-	n, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	return n
-}
-
-func writeEarlier(w http.ResponseWriter, r *http.Request, path, format string, before int64, ordinary bool, cwd ...string) {
-	generation := sourceGeneration(path, format)
-	want := r.URL.Query().Get("generation")
-	changed := func() { writeJSON(w, 409, map[string]string{"error": "会话记录已变化"}) }
-	if want != "" && want != generation {
-		changed()
-		return
-	}
-	if r.URL.Query().Get("queries") == "1" {
-		writeQueryEarlier(w, r, path, format, before, ordinary, generation, cwd...)
-		return
-	}
-	msgs, cursor, err := readEarlier(r.Context(), path, format, before, earlierPage, ordinary, cwd...)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": "读取更早的消息失败"})
-		return
-	}
-	if sourceGeneration(path, format) != generation {
-		changed()
-		return
-	}
-	if msgs == nil {
-		msgs = []*Message{}
-	}
-	writeJSON(w, 200, transcriptPage{Messages: msgs, Earlier: cursor, Generation: generation})
 }
 
 // externalEarlier: older messages of a session running elsewhere on this computer.

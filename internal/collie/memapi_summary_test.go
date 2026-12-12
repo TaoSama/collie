@@ -88,6 +88,28 @@ func findMemFile(files []memFile, name string) *memFile {
 	return nil
 }
 
+var memoryListEndpoints = []string{
+	"/api/super/memory",
+	"/api/super/memory?full=1",
+	"/api/super/memory?include_done=1",
+	"/api/super/memory?meta=1&include_done=1",
+}
+
+func assertMemoryListReadFailures(t *testing.T, sp *Super, leakPath string) {
+	t.Helper()
+	for _, target := range memoryListEndpoints {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%s read failure = %d %s, want 502", target, rec.Code, rec.Body.String())
+			continue
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "无法读取已完成任务，请重试") || strings.Contains(body, leakPath) {
+			t.Errorf("%s error leaks or omits diagnostic: %s", target, body)
+		}
+	}
+}
+
 func TestSuperMemorySummaryModeAnd304(t *testing.T) {
 	sp := newSummaryTestSuper(t)
 	writeMemFixture(t, sp)
@@ -330,22 +352,7 @@ func TestSuperMemoryDoneDirectoryReadErrorFailsRequest(t *testing.T) {
 		}
 	})
 
-	for _, target := range []string{
-		"/api/super/memory",
-		"/api/super/memory?full=1",
-		"/api/super/memory?include_done=1",
-		"/api/super/memory?meta=1&include_done=1",
-	} {
-		rec := memSummaryReq(t, sp, target, nil)
-		if rec.Code != http.StatusBadGateway {
-			t.Errorf("%s with unreadable done directory = %d %s, want 502", target, rec.Code, rec.Body.String())
-			continue
-		}
-		body := rec.Body.String()
-		if !strings.Contains(body, "无法读取已完成任务，请重试") || strings.Contains(body, doneDir) {
-			t.Errorf("%s error leaks or omits diagnostic: %s", target, body)
-		}
-	}
+	assertMemoryListReadFailures(t, sp, doneDir)
 }
 
 func TestSuperMemoryDoneParentReadErrorFailsRequest(t *testing.T) {
@@ -364,22 +371,33 @@ func TestSuperMemoryDoneParentReadErrorFailsRequest(t *testing.T) {
 		}
 	})
 
-	for _, target := range []string{
-		"/api/super/memory",
-		"/api/super/memory?full=1",
-		"/api/super/memory?include_done=1",
-		"/api/super/memory?meta=1&include_done=1",
-	} {
-		rec := memSummaryReq(t, sp, target, nil)
-		if rec.Code != http.StatusBadGateway {
-			t.Errorf("%s with unreadable tasks directory = %d %s, want 502", target, rec.Code, rec.Body.String())
-			continue
-		}
-		body := rec.Body.String()
-		if !strings.Contains(body, "无法读取已完成任务，请重试") || strings.Contains(body, tasksDir) {
-			t.Errorf("%s error leaks or omits diagnostic: %s", target, body)
-		}
+	assertMemoryListReadFailures(t, sp, tasksDir)
+}
+
+func TestSuperMemoryTraverseOnlyTasksDirectoryFailsRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list directories without permission bits")
 	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	tasksDir := filepath.Join(sp.memDir(), "tasks")
+	doneDir := filepath.Join(tasksDir, "done")
+	if err := os.Chmod(tasksDir, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(tasksDir, 0o700); err != nil {
+			t.Errorf("restore tasks directory permissions: %v", err)
+		}
+	})
+	if entries, err := os.ReadDir(doneDir); err != nil || len(entries) != 2 {
+		t.Fatalf("direct done directory read = %d entries, %v; want 2 readable entries", len(entries), err)
+	}
+	if _, err := os.ReadDir(tasksDir); err == nil {
+		t.Fatal("tasks directory is unexpectedly listable")
+	}
+
+	assertMemoryListReadFailures(t, sp, tasksDir)
 }
 
 func TestSuperMemoryMissingDoneDirectoryIsEmpty(t *testing.T) {
@@ -400,6 +418,23 @@ func TestSuperMemoryMissingDoneDirectoryIsEmpty(t *testing.T) {
 		}
 		if out.DoneCount != 0 || out.DoneSig != "" {
 			t.Errorf("%s done count=%d sig=%q, want empty", target, out.DoneCount, out.DoneSig)
+		}
+	}
+}
+
+func TestSuperMemoryMissingRootIsEmpty(t *testing.T) {
+	sp := newSummaryTestSuper(t)
+	for _, target := range memoryListEndpoints {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s with missing memory root = %d %s, want 200", target, rec.Code, rec.Body.String())
+		}
+		var out memSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Files) != 0 || out.DoneCount != 0 || out.DoneSig != "" {
+			t.Errorf("%s with missing memory root = %+v, want empty", target, out)
 		}
 	}
 }

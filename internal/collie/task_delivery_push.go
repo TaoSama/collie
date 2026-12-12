@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -152,11 +153,10 @@ func (s *Server) captureDeliveryCursor(ctx context.Context, req taskDeliveryRequ
 	if err != nil {
 		return nil
 	}
-	generation := transcriptGeneration(path, f, info)
-	if generation == "" {
-		// The first line may still be in flight. Match the open file and
-		// anchor the bytes already written at assignment.
-		generation = "file:" + sha256Hex(transcriptFileKey(path, info))
+	generation, err := promptLogGeneration(path, f, info, "")
+	if err != nil {
+		log.Printf("delivery cursor generation: %v", err)
+		return nil
 	}
 	anchor := deliveryCursorAnchor(f, info.Size())
 	if anchor == "" {
@@ -220,7 +220,11 @@ func (s *Server) scanDeliveryTranscript(ctx context.Context, req taskDeliveryReq
 		return false
 	}
 	if !cursor.FromStart {
-		generation := transcriptGeneration(path, f, fi)
+		generation, err := transcriptGeneration(path, f, fi)
+		if err != nil {
+			log.Printf("delivery scan generation: %v", err)
+			return false
+		}
 		if strings.HasPrefix(cursor.Generation, "file:") {
 			generation = "file:" + sha256Hex(transcriptFileKey(path, fi))
 		}

@@ -134,7 +134,7 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 		// keep comparing one signature regardless of which mode populated it.
 		_, doneSig, err = doneMemDirDigest(sp.memDir())
 		if err == nil {
-			files = sp.memFiles()
+			files, err = sp.memFiles()
 			if files == nil {
 				files = []*memFile{}
 			}

@@ -2,15 +2,12 @@ package collie
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"fmt"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -82,47 +79,6 @@ func resolveTranscriptPath(path, format string) string {
 	return path
 }
 
-// Include the start of the source so rewriting the file in place changes its
-// generation. For a live log, stop at the first newline to keep it stable on append.
-func transcriptGeneration(path string, f *os.File, fi os.FileInfo) string {
-	var prefix [256]byte
-	n, err := f.ReadAt(prefix[:], 0)
-	if err != nil && err != io.EOF {
-		return ""
-	}
-	head := prefix[:n]
-	if !compressedCodex(path, "codex") {
-		if end := bytes.IndexByte(head, '\n'); end >= 0 {
-			head = head[:end+1]
-		} else if n < len(prefix) {
-			return "" // the first record is still being written
-		}
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(append(transcriptFileKey(path, fi), head...)))
-}
-
-func transcriptFileKey(path string, fi os.FileInfo) []byte {
-	st := fi.Sys().(*syscall.Stat_t)
-	return fmt.Appendf(nil, "%s:%d:%d\x00", path, st.Dev, st.Ino)
-}
-
-func sourceGeneration(path, format string) string {
-	return fileGeneration(resolveTranscriptPath(path, format))
-}
-
-func fileGeneration(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer closeCodexFile(f)
-	fi, err := f.Stat()
-	if err != nil {
-		return ""
-	}
-	return transcriptGeneration(path, f, fi)
-}
-
 func newTranscript(path, format string) *transcript {
 	return &transcript{path: path, format: format, tools: map[string]*Message{}}
 }
@@ -176,7 +132,10 @@ func (t *transcript) updateWithError() (changed bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	generation := transcriptGeneration(t.path, f, fi)
+	generation, err := transcriptGeneration(t.path, f, fi)
+	if err != nil {
+		return false, err
+	}
 	replaced := t.generation != "" && t.generation != generation || fi.Size() < t.offset
 	if replaced {
 		t.reset()
@@ -186,33 +145,39 @@ func (t *transcript) updateWithError() (changed bool, err error) {
 	if !replaced && fi.Size() == t.offset {
 		return false, nil
 	}
-	return t.updateFile(f, fi.Size()) || replaced, nil
+	changed, err = t.updateFile(f, fi.Size())
+	return changed || replaced, err
 }
 
-func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
+func (t *transcript) updateFile(f io.ReaderAt, size int64) (changed bool, err error) {
 	r := bufio.NewReaderSize(io.NewSectionReader(f, t.offset, max(0, size-t.offset)), 1<<20)
 	if t.partial {
 		skip, err := r.ReadBytes('\n')
 		if err != nil {
-			return false
+			if errors.Is(err, io.EOF) {
+				return false, nil
+			}
+			return false, err
 		}
 		t.offset += int64(len(skip))
 		t.partial = false
 		t.began = t.offset
 		t.wbTurn = !t.ordinary
 	}
-	changed := false
 	for t.limit == 0 || t.offset < t.limit {
 		line, err := r.ReadBytes('\n')
-		if err != nil { // incomplete trailing line: retry next tick
-			break
+		if err != nil {
+			if errors.Is(err, io.EOF) { // incomplete trailing line: retry next tick
+				break
+			}
+			return changed, err
 		}
 		t.lineAt = t.offset
 		t.offset += int64(len(line))
 		changed = t.line(line) || changed
 	}
 	t.trimTail()
-	return changed
+	return changed, nil
 }
 
 func (t *transcript) trimTail() {
@@ -245,17 +210,19 @@ func (t *transcript) trimTail() {
 // openTail reads only the end of a long log: enough of it to fill the view,
 // growing the window when the last few megabytes hold too few messages. A
 // 40 MB Claude session otherwise takes most of a second to open.
-func (t *transcript) openTailFile(f *os.File, size int64) {
+func (t *transcript) openTailFile(f *os.File, size int64) error {
 	for win := int64(1 << 20); ; win *= 4 {
 		t.reset()
 		if win >= size {
-			t.updateFile(f, size)
-			return
+			_, err := t.updateFile(f, size)
+			return err
 		}
 		t.offset, t.partial = size-win, true
-		t.updateFile(f, size)
+		if _, err := t.updateFile(f, size); err != nil {
+			return err
+		}
 		if len(t.msgs) >= maxMessages/2 && (hasInitialUserTurns(t.msgs) || len(t.msgs) >= maxTailTurnMessages || win >= maxTailTurnBytes) {
-			return
+			return nil
 		}
 	}
 }
@@ -366,10 +333,10 @@ func (t *transcript) earlierCursor() int64 {
 
 // earlierFile returns the last want messages before the byte cursor. It reads
 // past the cursor so a tool call immediately before it can get its output.
-func earlierFile(f *os.File, format string, size, before int64, want int, ordinary bool, cwd ...string) ([]*Message, int64) {
+func earlierFile(f *os.File, format string, size, before int64, want int, ordinary bool, cwd ...string) ([]*Message, int64, error) {
 	before = min(before, size)
 	if before <= 0 {
-		return nil, 0
+		return nil, 0, nil
 	}
 	end := before + min(size-before, 1<<20)
 	for win := int64(4 << 20); ; win *= 4 {
@@ -382,7 +349,9 @@ func earlierFile(f *os.File, format string, size, before int64, want int, ordina
 			t.offset, t.partial = start, true
 		}
 		t.limit = end
-		t.updateFile(f, size)
+		if _, err := t.updateFile(f, size); err != nil {
+			return nil, 0, err
+		}
 		var keep []*Message
 		for _, m := range t.msgs {
 			if !m.wbHidden && m.at < before {
@@ -393,13 +362,13 @@ func earlierFile(f *os.File, format string, size, before int64, want int, ordina
 		top := t.began == 0
 		if len(keep) > want {
 			keep = keep[len(keep)-want:]
-			return keep, keep[0].at
+			return keep, keep[0].at, nil
 		}
 		if top {
 			if t.dropped > 0 && len(keep) > 0 {
-				return keep, keep[0].at
+				return keep, keep[0].at, nil
 			}
-			return keep, 0
+			return keep, 0, nil
 		}
 	}
 }
@@ -420,8 +389,12 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 	t.path = resolveTranscriptPath(t.path, t.format)
 	compressed := compressedCodex(t.path, t.format)
 	var generation string
+	var err error
 	if compressed {
-		generation = fileGeneration(t.path)
+		generation, err = fileGeneration(t.path)
+		if err != nil {
+			return err
+		}
 	}
 	f, release, err := openTranscript(ctx, t.path, t.format, progress)
 	if err != nil {
@@ -433,21 +406,31 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 		return err
 	}
 	if !compressed {
-		generation = transcriptGeneration(t.path, f, fi)
+		generation, err = transcriptGeneration(t.path, f, fi)
+		if err != nil {
+			return err
+		}
 	}
 	if tail {
-		t.openTailFile(f, fi.Size())
+		if err := t.openTailFile(f, fi.Size()); err != nil {
+			return err
+		}
 		if t.began > 0 && !t.planBoundary {
 			planGeneration := generation
 			if compressed {
-				planGeneration = transcriptGeneration(f.Name(), f, fi)
+				planGeneration, err = transcriptGeneration(f.Name(), f, fi)
+				if err != nil {
+					return err
+				}
 			}
 			if err := t.recoverPlan(ctx, f, fi, planGeneration); err != nil {
 				return err
 			}
 		}
 	} else {
-		t.updateFile(f, fi.Size())
+		if _, err := t.updateFile(f, fi.Size()); err != nil {
+			return err
+		}
 	}
 	t.sourceUpdated = fi.ModTime()
 	if compressed {
@@ -475,6 +458,5 @@ func readEarlier(ctx context.Context, path, format string, before int64, want in
 	if err != nil {
 		return nil, 0, err
 	}
-	msgs, cursor := earlierFile(f, format, fi.Size(), before, want, ordinary, cwd...)
-	return msgs, cursor, nil
+	return earlierFile(f, format, fi.Size(), before, want, ordinary, cwd...)
 }

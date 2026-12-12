@@ -46,7 +46,9 @@ func TestTaskIndexFollowsRegistry(t *testing.T) {
 		t.Fatal(audit)
 	}
 	changeTask(t, sp, now, TaskUpdate{Action: "close", Detail: "verified", Force: true})
-	for _, f := range sp.memFiles() {
+	files, err := sp.memFiles()
+	must(t, err)
+	for _, f := range files {
 		if f.Name == taskIndexPath {
 			t.Fatal("generated file listed in editable memory")
 		}

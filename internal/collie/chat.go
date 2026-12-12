@@ -1640,7 +1640,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				log.Printf("collie: read latest message: %v", loadErr)
 				if !screen {
 					writeJSON(w, http.StatusBadGateway, map[string]any{
-						"error": "transcript_read_failed", "detail": loadErr.Error(),
+						"error": "transcript_read_failed",
 					})
 					return
 				}

@@ -71,9 +71,98 @@ func TestLocalTranscriptReadErrorOverridesCachedEmptyTurn(t *testing.T) {
 		t.Fatalf("entries = %+v, want one read error", entries)
 	}
 	text := entries[0].Text
-	if !strings.Contains(text, "读取会话记录失败") || !strings.Contains(text, readErr.Error()) ||
-		strings.Contains(text, "本轮没有答复") || strings.Contains(text, "找不到会话记录") {
-		t.Fatalf("cached read failure notice = %q, want diagnostic %q", text, readErr)
+	if !strings.Contains(text, "读取会话记录失败") || strings.Contains(text, readErr.Error()) ||
+		strings.Contains(text, logPath) || strings.Contains(text, "本轮没有答复") || strings.Contains(text, "找不到会话记录") {
+		t.Fatalf("cached read failure notice = %q, want a generic diagnostic without %q", text, readErr)
+	}
+}
+
+func TestLocalTranscriptReadFailureAfterOpenReachesSettlement(t *testing.T) {
+	oldRetries, oldWait := convReplyRetries, convReplyWait
+	convReplyRetries, convReplyWait = 1, time.Millisecond
+	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
+	sp, h, w, logPath := localTranscriptReadErrorFixture(t)
+
+	sp.lastReply(t.Context(), w, 0, false, w.ConvTrigger)
+	if len(sp.transcripts) != 1 {
+		t.Fatalf("cached transcripts = %d, want 1", len(sp.transcripts))
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(logPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(logPath)
+	if err != nil {
+		t.Fatalf("open transcript directory: %v", err)
+	}
+	if _, err := f.Stat(); err != nil {
+		f.Close()
+		t.Fatalf("stat transcript directory: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(logPath); err == nil {
+		t.Fatal("transcript directory is unexpectedly readable")
+	}
+
+	details := sp.lastReplyDetails(t.Context(), w, 0, false, w.ConvTrigger, time.Time{})
+	if details.readErr == "" || details.noReply || details.text != "" {
+		t.Fatalf("read-after-open reply = %+v, want a read error", details)
+	}
+	sp.workerSettled(t.Context(), w, false)
+	if outs := h.store.outs("conv = ?", w.Conv); len(outs) != 0 {
+		t.Fatalf("read failure leaked %d message(s): %+v", len(outs), outs)
+	}
+	sp.mu.Lock()
+	entries := append([]*Entry(nil), sp.st.Entries...)
+	sp.mu.Unlock()
+	if len(entries) != 1 {
+		t.Fatalf("entries = %+v, want one read error", entries)
+	}
+	text := entries[0].Text
+	if !strings.Contains(text, "读取会话记录失败") || strings.Contains(text, details.readErr) ||
+		strings.Contains(text, logPath) || strings.Contains(text, "本轮没有答复") || strings.Contains(text, "找不到会话记录") {
+		t.Fatalf("read-after-open notice = %q, want a generic read error without %q", text, details.readErr)
+	}
+}
+
+type transcriptErrorReader struct{ err error }
+
+func (r transcriptErrorReader) ReadAt([]byte, int64) (int, error) { return 0, r.err }
+
+func TestTranscriptUpdateReturnsNonEOFReadError(t *testing.T) {
+	readErr := errors.New("transcript read failed")
+	tr := newTranscript("", "claude")
+	if _, err := tr.updateFile(transcriptErrorReader{readErr}, 1); !errors.Is(err, readErr) {
+		t.Fatalf("update error = %v, want %v", err, readErr)
+	}
+}
+
+func TestTranscriptReadErrorKeepsIncompleteTailRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	complete := "{\"type\":\"user\",\"message\":{\"content\":\"one\"}}\n"
+	partial := "{\"type\":\"user\",\"message\":{\"content\":\"two\""
+	if err := os.WriteFile(path, []byte(complete+partial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr := newTranscript(path, "claude")
+	if _, err := tr.updateWithError(); err != nil {
+		t.Fatalf("incomplete trailing line returned an error: %v", err)
+	}
+	if tr.offset != int64(len(complete)) || len(tr.msgs) != 1 {
+		t.Fatalf("incomplete trailing line advanced to %d with %d messages", tr.offset, len(tr.msgs))
+	}
+	if err := os.WriteFile(path, []byte(complete+partial+"}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.updateWithError(); err != nil {
+		t.Fatalf("completed trailing line returned an error: %v", err)
+	}
+	if len(tr.msgs) != 2 || tr.msgs[1].Text != "two" {
+		t.Fatalf("completed trailing line messages = %+v, want one and two", tr.msgs)
 	}
 }
 
@@ -112,8 +201,9 @@ func TestLastMessageReturnsTranscriptReadError(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Error != "transcript_read_failed" || out.Detail == "" || out.NoReply {
-		t.Fatalf("transcript read error response = %+v", out)
+	if out.Error != "transcript_read_failed" || out.Detail != "" || out.NoReply ||
+		strings.Contains(rec.Body.String(), logPath) {
+		t.Fatalf("transcript read error response = %+v, want a redacted error", out)
 	}
 }
 
@@ -167,6 +257,10 @@ func TestRemoteReplyReadErrorsReachSettlement(t *testing.T) {
 				Conv: convID(larkBotID, botDM), ConvTrigger: request.ID, Status: "done"}
 			f.sp.st.Workers[w.Name] = w
 
+			details := f.sp.lastReplyDetails(t.Context(), w, 0, false, w.ConvTrigger, time.Time{})
+			if !strings.Contains(details.readErr, tc.want) {
+				t.Fatalf("remote read error = %q, want diagnostic containing %q", details.readErr, tc.want)
+			}
 			f.sp.workerSettled(t.Context(), w, false)
 			if outs := f.h.store.outs("conv = ?", w.Conv); len(outs) != 0 {
 				t.Fatalf("read failure leaked %d message(s): %+v", len(outs), outs)
@@ -178,9 +272,9 @@ func TestRemoteReplyReadErrorsReachSettlement(t *testing.T) {
 				t.Fatal("read failure produced no error notice")
 			}
 			text := entries[len(entries)-1].Text
-			if !strings.Contains(text, "读取会话记录失败") || !strings.Contains(text, tc.want) ||
+			if !strings.Contains(text, "读取会话记录失败") || strings.Contains(text, tc.want) ||
 				strings.Contains(text, "本轮没有答复") || strings.Contains(text, "找不到会话记录") {
-				t.Fatalf("remote read failure notice = %q, want diagnostic containing %q", text, tc.want)
+				t.Fatalf("remote read failure notice = %q, want a generic diagnostic without %q", text, tc.want)
 			}
 		})
 	}
