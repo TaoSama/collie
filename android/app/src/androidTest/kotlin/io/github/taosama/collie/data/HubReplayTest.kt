@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -30,6 +31,7 @@ class HubReplayTest {
             .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build()
 
         MockWebServer().use { hub ->
+            hub.protocols = listOf(Protocol.HTTP_1_1)
             hub.useHttps(tls.sslSocketFactory(), false)
             hub.start()
             hub.enqueue(
