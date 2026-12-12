@@ -8,7 +8,9 @@ import (
 // endingSeen remembers one pane between fleet samples.
 type endingSeen struct {
 	Ended
-	missed int
+	missed          int
+	emptyVersion    uint64
+	hasEmptyVersion bool
 }
 
 // endingsWatch holds watchEndings' cross-tick memory. liveGen also registers
@@ -65,8 +67,24 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 	for _, a := range st.Agents {
 		seenNow[a.PaneID] = true
 		// The managed workspace label covers a Router still starting up.
-		if a.IsRouter || a.WorkspaceLabel == routerLabel || a.Name == dreamName || a.WorkspaceLabel == dreamLabel || a.Session == "" {
+		if a.IsRouter || a.WorkspaceLabel == routerLabel || a.Name == dreamName || a.WorkspaceLabel == dreamLabel {
 			delete(watch.prev, a.PaneID)
+			continue
+		}
+		if a.Session == "" {
+			// Session metadata can be missing for one sample. Count each
+			// successful refresh once: a 4s title cache can otherwise feed the
+			// same empty result to multiple watch ticks.
+			p := watch.prev[a.PaneID]
+			if p == nil {
+				continue
+			}
+			version := st.titleVersions[a.Machine]
+			if p.hasEmptyVersion && p.emptyVersion == version {
+				continue
+			}
+			p.hasEmptyVersion, p.emptyVersion = true, version
+			delete(seenNow, a.PaneID)
 			continue
 		}
 		kind := a.Kind
