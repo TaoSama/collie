@@ -348,3 +348,61 @@ func TestEndingsWatchReclaimsUnreferencedGenerationKeys(t *testing.T) {
 		t.Fatal("generation key leaked after every pane snapshot was removed")
 	}
 }
+
+// Review R3 P1: p1 reaches its second miss at 12s while p2 is still tracked, so
+// its closure is deferred and its snapshot removed. If p2 then comes back with
+// an empty session id or a different session id, the old session loses its last
+// tracked snapshot without ever being stopped. Draining the sample through
+// 24s must leave a stop row for the original session in both cases.
+// 0s:p1 -> 3s:p1+p2 -> 6s:p1+p2 -> 9s:p2 -> 12s:empty -> 15s:p2 replaced -> 18/21/24s:empty
+func TestProcessEndingsTickLastSiblingIdentityLossStopsOriginalSession(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session string
+	}{
+		{name: "empty session id", session: ""},
+		{name: "new session id", session: "sess-9-new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := lifecycleFixture(t)
+			s.sup.st = &State{Workers: map[string]*Worker{}}
+			resetGlobalHistory(t)
+			const machine, session = "node-a", "sess-9"
+			watch := newEndingsWatch()
+			base := time.Unix(4_000_000, 0)
+			at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+
+			s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p1", machine, session)), at(0))
+			s.processEndingsTick(watch, endingPaneState(machine,
+				endingAgentView("p1", machine, session), endingAgentView("p2", machine, session)), at(3))
+			s.processEndingsTick(watch, endingPaneState(machine,
+				endingAgentView("p1", machine, session), endingAgentView("p2", machine, session)), at(6))
+			s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, session)), at(9))
+			s.processEndingsTick(watch, endingPaneState(machine), at(12))
+			if _, ok := watch.prev["p1"]; ok {
+				t.Fatal("p1 should have exhausted its misses at 12s")
+			}
+			if _, ok := watch.prev["p2"]; !ok {
+				t.Fatal("p2 must remain tracked while its own misses are pending")
+			}
+
+			// The last old-session snapshot is deleted (empty id) or overwritten
+			// (new id) here. Later empty ticks leave no pane or generation key.
+			s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, tc.session)), at(15))
+			for sec := 18; sec <= 24; sec += 3 {
+				s.processEndingsTick(watch, endingPaneState(machine), at(sec))
+			}
+			key := endingSessionKey(machine, "codex", session)
+			if _, ok := watch.liveGen[key]; ok {
+				t.Fatal("test sequence must drain the original generation key")
+			}
+			stopped, exists := stoppedMillis(t, s, machine, "codex", session)
+			if !exists || stopped == 0 {
+				t.Fatalf("original session was never stopped after its last snapshot was lost (exists=%v stopped=%d)", exists, stopped)
+			}
+			if stopped != at(15).UnixMilli() {
+				t.Fatalf("closure time = %d, want last representative removal at %d", stopped, at(15).UnixMilli())
+			}
+		})
+	}
+}
