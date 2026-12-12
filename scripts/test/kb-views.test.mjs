@@ -341,15 +341,13 @@ test("a post-mutation refresh re-runs the active search instead of keeping stale
   assert.equal(calls.length, patched, "without a query the list only repaints, no search request");
 });
 
-test("library settings entries push the KB settings sub-page tagged with source library", () => {
+test("the library reaches the settings sub-page through an internal push, with no shared go-settings export", () => {
   const { shared } = harness();
-  const pushes = [];
-  shared.pushHash = (hash, state) => pushes.push([hash, state]);
-  shared.route = () => {};
-  shared.kbGoSettings();
-  assert.equal(pushes.length, 1);
-  assert.equal(pushes[0][0], "#/auto/kb/settings");
-  assert.equal(pushes[0][1].kbSettingsReturn, "library");
+  assert.equal(shared.kbGoSettings, undefined, "the unused shared export is removed");
+  const src = readWeb("app-kb-library.js");
+  assert.match(src, /function goSettings\(\)/);
+  assert.match(src, /shared\.openKBSettings\?\.\("library"\)/);
+  assert.doesNotMatch(src, /get kbGoSettings/);
 });
 
 test("raw entries with a bare protocol title render a readable label", () => {

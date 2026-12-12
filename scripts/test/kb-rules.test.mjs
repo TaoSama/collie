@@ -25,16 +25,18 @@ function makeEl(id) {
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     setAttribute() {}, getAttribute: () => null,
     addEventListener() {}, append() {}, remove() {}, replaceWith() {},
-    querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null, contains: () => true,
+    querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null,
+    contains: () => true, isConnected: true,
   };
 }
 
 function rulesFixture() {
   const calls = [];
   const hosts = new Map();
+  const listeners = { click: [], change: [], keydown: [] };
   const shared = {
     sup: { kb: true, kb_status: "on" },
-    autoTab: "settings",
+    autoTab: "kb",
     view: "auto",
     esc: String,
     ico: (name) => `<i data-ico="${name}"></i>`,
@@ -47,15 +49,19 @@ function rulesFixture() {
     store: { get: () => null, set() {} },
     toast() {},
     ask: async () => true,
-    location: { hash: "#/auto/settings" },
+    location: { hash: "#/auto/kb/settings" },
     replaceHash() {},
   };
+  const history = { state: {}, back() {} };
   const sandbox = {
     collieApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
-    document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
+    document: {
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      createElement: () => makeEl("dynamic"), body: makeEl("body"),
+    },
     globalThis: {},
-    history: { state: {} },
+    history,
     location: shared.location,
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
@@ -95,7 +101,12 @@ function rulesFixture() {
     }
     return {};
   };
-  return { shared, calls, hosts };
+  const click = (button) => {
+    const b = { setAttribute() {}, getAttribute: () => null, ...button };
+    const ev = { target: { closest: (sel) => (sel === "button" ? b : null) } };
+    for (const fn of listeners.click) fn(ev);
+  };
+  return { shared, calls, hosts, history, click };
 }
 
 test("the rules mount renders every layered rule, retention inputs and the model card", async () => {
@@ -175,10 +186,13 @@ test("override removal renders with the danger button semantics", async () => {
   assert.match(mount.innerHTML, /class="btn small danger" data-kb-override-del="0"/);
 });
 
-test("rule events are delegated from the sub-page container, not the old mount", () => {
+test("rule events are delegated from the sub-page container and redraws stay inside the rules mount", () => {
   const source = readFileSync(new URL("../../web/app-kb-settings.js", import.meta.url), "utf8");
   assert.match(source, /#kb-settings-page/);
-  assert.doesNotMatch(source, /#kb-rules-mount/);
+  // The mount stays as the render target, but no rule action may replace the
+  // whole sub-page shell anymore.
+  assert.match(source, /#kb-rules-mount/);
+  assert.doesNotMatch(source, /root\.innerHTML/);
 });
 
 test("the sub-page shows one status pill in its bar and the general card keeps auto-fade", async () => {
@@ -214,4 +228,65 @@ test("an error state keeps the single pill in the bar and puts only text plus re
   assert.equal((html.match(/class="pill /g) || []).length, 1, "the general card adds no second pill");
   assert.match(html, /engine boom/);
   assert.match(html, /id="kb-retry"/);
+});
+
+test("rule operations repaint only the rules mount and never replace the sub-page shell", async () => {
+  const { shared, click } = rulesFixture();
+  // Use the same host the module resolves through shared.$ so redraws land on
+  // the object under test instead of a detached look-alike.
+  const mount = shared.$("#kb-rules-mount");
+  await shared.hydrateKBRules(mount);
+  const page = shared.$("#kb-settings-page");
+  assert.equal(page.innerHTML, "");
+  const before = mount.innerHTML.length;
+  assert.ok(before > 0, "the initial hydrate painted the rules mount");
+
+  await click({ id: "", dataset: { kbLayer: "doc:0:1" } });
+  assert.notEqual(mount.innerHTML.length, before, "the layer move repainted the rules mount");
+  assert.equal(page.innerHTML, "", "the back bar, banner and general card stay untouched");
+
+  await click({ id: "kb-rules-reload", dataset: {} });
+  assert.equal(page.innerHTML, "", "discarding changes still stays inside the rules mount");
+
+  const orig = shared.api;
+  shared.api = async (path, opts) => {
+    if (path === "/api/super/kb/rules" && opts?.body) return { kb_rules: opts.body.kb_rules };
+    return orig(path, opts);
+  };
+  await click({ id: "kb-rules-save", dataset: {} });
+  assert.equal(page.innerHTML, "", "saving rules also stays inside the rules mount");
+});
+
+test("a dirty draft restores the dirty action bar after a history-driven re-paint", async () => {
+  const { shared, click } = rulesFixture();
+  const mount = shared.$("#kb-rules-mount");
+  await shared.hydrateKBRules(mount);
+  const status = shared.$("#kb-rules-status");
+  let writes = 0;
+  Object.defineProperty(status, "textContent", {
+    get() { return this._t || ""; },
+    set(v) { this._t = v; writes++; },
+    configurable: true,
+  });
+
+  // Re-painting with no draft changes must keep the synced bar.
+  await shared.hydrateKBRules(mount);
+  assert.equal(writes, 0, "a clean draft does not mark the bar dirty");
+
+  // Flip one rule: the bar enters the dirty state through markDirty.
+  await click({ id: "", dataset: { kbRuleSwitch: "chat:group" } });
+  assert.equal(writes, 1);
+  assert.equal(shared.$("#kb-rules-save").disabled, false);
+
+  // Browser back/forward re-hydrates the sub-page while the in-memory draft
+  // still carries the edit; the bar must not claim "synced".
+  await shared.hydrateKBRules(mount);
+  assert.equal(writes, 2, "the re-paint re-derives the dirty state from the draft");
+  assert.match(status.textContent, /Unsaved rule changes/);
+  assert.equal(shared.$("#kb-rules-save").disabled, false);
+
+  // Discarding resets the snapshot; later repaints stay synced.
+  await click({ id: "kb-rules-reload", dataset: {} });
+  await shared.hydrateKBRules(mount);
+  assert.equal(writes, 2, "no dirty marking after the draft is reset");
 });

@@ -7,7 +7,6 @@ collieApp.register(function* (shared) {
     get refreshKBListAfterMutation() { return refreshListAfterMutation; },
     get kbTileHTML() { return tileHTML; },
     get kbEntryBadges() { return entryBadges; },
-    get kbGoSettings() { return goSettings; },
   };
 
   const { esc, ico } = shared;

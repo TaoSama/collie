@@ -330,14 +330,25 @@
   .kb-dialog { width: 100%; }
   .kb-sets-inner { padding: 14px 12px max(40px, env(safe-area-inset-bottom)); }
   .kb-set-actions { flex-wrap: wrap; row-gap: 8px; }
+  /* Narrow screens stack the description above the controls, right-aligned,
+     matching the prototype phone boards instead of squeezing both onto one
+     line. */
+  .kb-exp-row { flex-wrap: wrap; }
+  .kb-exp-acts { width: 100%; justify-content: flex-end; }
+  .kb-set-row { flex-wrap: wrap; }
+  .kb-set-row-info { flex-basis: 100%; }
+  #kb-auto-fade { margin-left: auto; }
   /* Visual sizes stay compact; transparent pseudo-elements extend only the
-     touch hot zone to 44px on phones and coarse pointers. */
+     touch hot zone to a centered 44px box on phones and coarse pointers. */
   .kb-exp-acts .btn.small, .kb-exp-acts .switch,
-  .kb-sets-bar .btn.small, #kb-auto-fade { position: relative; }
+  .kb-sets-bar .btn.small, #kb-auto-fade,
+  .kb-set-actions .btn.small { position: relative; }
   .kb-exp-acts .btn.small::before, .kb-exp-acts .switch::before,
-  .kb-sets-bar .btn.small::before, #kb-auto-fade::before {
-    content: ""; position: absolute; inset: 0;
-    min-width: 44px; min-height: 44px;
-    transform: translate(calc((100% - 44px) / 2), calc((100% - 44px) / 2));
+  .kb-sets-bar .btn.small::before, #kb-auto-fade::before,
+  .kb-set-actions .btn.small::before {
+    content: ""; position: absolute;
+    left: 50%; top: 50%;
+    width: 44px; height: 44px;
+    transform: translate(-50%, -50%);
   }
 }

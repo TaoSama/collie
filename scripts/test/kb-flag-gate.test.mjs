@@ -58,12 +58,13 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     location: { hash: "#/auto/kb" },
     replaceHash() {},
   };
+  const historyBacks = [];
   const sandbox = {
     collieApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
     document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
     globalThis: {},
-    history: { state: {} },
+    history: { state: {}, back() { historyBacks.push(1); } },
     location: shared.location,
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
@@ -81,7 +82,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
     gen.next();
   }
-  return { shared, calls, hosts };
+  return { shared, calls, hosts, history: sandbox.history, historyBacks };
 }
 
 test("KB tab is gated on the strict boolean true from the server frame", () => {
@@ -254,4 +255,141 @@ test("the settings-tab scroll helper is wired through shared, not a bare local",
   assert.match(page, /get scrollToExperimentCard\(\) \{ return scrollToExperimentCard; \}/);
   assert.match(views, /shared\.scrollToExperimentCard\?\.\(\)/);
   assert.doesNotMatch(views, /[^\w.]scrollToExperimentCard\(\)/, "no bare local call to the moved helper");
+});
+
+test("a frame status change repaints the experiment row so its switch leaves the waiting state", () => {
+  const f = harness({ kb: true, kb_status: "starting" });
+  const mount = f.shared.$("#kb-exp-mount");
+  mount.innerHTML = f.shared.kbSettingsCardHTML({ settings: { enabled: true, version: 5 }, status: "starting" });
+  assert.match(mount.innerHTML, /id="kb-switch"[^>]*disabled/);
+
+  // The frame that reports the engine is running unblocks the switch.
+  f.shared.sup.kb_status = "on";
+  f.shared.applyKB();
+  assert.doesNotMatch(mount.innerHTML, /id="kb-switch"[^>]*disabled/);
+  assert.match(mount.innerHTML, /aria-checked="true"/);
+
+  // Frames without a status change must not repaint (no flicker, no focus loss).
+  const html = mount.innerHTML;
+  f.shared.applyKB();
+  assert.equal(mount.innerHTML, html);
+});
+
+test("the experiment row repaints straight from the POST echo instead of waiting for the generic poll", async () => {
+  const f = harness({ kb: true, kb_status: "starting" });
+  const mount = f.shared.$("#kb-exp-mount");
+  f.shared.api = async (path, opts) => {
+    if (path !== "/api/super/kb/settings") return {};
+    return { settings: { ...opts.body, version: (opts.body.version || 0) + 1 }, status: "starting" };
+  };
+  f.shared.kbSettingsCardHTML({ settings: { enabled: false, version: 2, auto_fade: true }, status: "off" });
+  await f.shared.postKBSettings({ enabled: true });
+  f.shared.refreshKBExperimentRow();
+  assert.match(mount.innerHTML, /aria-checked="true"/);
+  assert.match(mount.innerHTML, /data-version="3"/);
+});
+
+test("a conflicted auto-fade save is healed by the light refresh: server value adopted and the switch operable", async () => {
+  const f = harness({ kb: true });
+  f.shared.autoTab = "kb";
+  f.shared.location.hash = "#/auto/kb/settings";
+  await f.shared.renderKBSettingsPage();
+  assert.match(f.shared.$("#auto-body").innerHTML, /id="kb-auto-fade"[^>]*aria-checked="true"/);
+  // Another client wins with auto_fade=false at version 9.
+  f.shared.api = async (path) => {
+    if (path === "/api/super/kb/settings") {
+      return { settings: { enabled: true, auto_fade: false, version: 9 }, status: "on" };
+    }
+    return {};
+  };
+  await f.shared.refreshKBSettingsPage();
+  // The light patch reaches the live sub-element through shared.$.
+  const fade = f.shared.$("#kb-auto-fade");
+  assert.equal(fade["aria-checked"], "false");
+  assert.equal(fade.disabled, false);
+});
+
+test("a settings GET that resolves after navigation is discarded and cannot overwrite the current view", async () => {
+  const f = harness({ kb: true });
+  f.shared.autoTab = "kb";
+  f.shared.location.hash = "#/auto/kb/settings";
+  let resolveSettings;
+  f.shared.api = (path) => {
+    if (path === "/api/super/kb/settings") {
+      return new Promise((resolve) => { resolveSettings = resolve; });
+    }
+    return Promise.resolve({});
+  };
+  const stale = f.shared.renderKBSettingsPage();
+  await Promise.resolve();
+  // The user leaves for another tab before the GET settles.
+  f.shared.location.hash = "#/auto/timers";
+  f.shared.autoTab = "timers";
+  resolveSettings({ settings: { enabled: true, version: 1 }, status: "on" });
+  await stale;
+  assert.equal(f.hosts.get("auto-body").innerHTML, "", "the stale response must not paint the KB sub-page");
+
+  // Coming back renders normally.
+  f.shared.api = async (path) => (path === "/api/super/kb/settings"
+    ? { settings: { enabled: true, auto_fade: true, version: 2 }, status: "on" }
+    : {});
+  f.shared.location.hash = "#/auto/kb/settings";
+  f.shared.autoTab = "kb";
+  await f.shared.renderKBSettingsPage();
+  assert.match(f.hosts.get("auto-body").innerHTML, /id="kb-settings-page"/);
+});
+
+test("the sub-page back pops its own history entry when the parent is below it, else navigates explicitly", () => {
+  const f = harness({ kb: true });
+  f.shared.autoTab = "kb";
+  f.shared.location.hash = "#/auto/kb/settings";
+  f.history.state = { kbSettingsReturn: "settings" };
+  f.shared.prevHistoryHash = () => "#/auto/settings";
+  f.shared.kbSettingsBack();
+  assert.deepEqual(f.historyBacks, [1]);
+  assert.equal(f.shared.kbReturnScroll, true);
+  assert.equal(f.shared.location.hash, "#/auto/kb/settings", "history.back leaves the hash to popstate");
+
+  // No matching parent (deep link / rewritten history): explicit navigation.
+  const g = harness({ kb: true });
+  g.shared.autoTab = "kb";
+  g.shared.location.hash = "#/auto/kb/settings";
+  g.history.state = { kbSettingsReturn: "library" };
+  g.shared.prevHistoryHash = () => "#/auto/timers";
+  g.shared.kbSettingsBack();
+  assert.deepEqual(g.historyBacks, []);
+  assert.equal(g.shared.location.hash, "#/auto/kb");
+});
+
+test("an engine flip while the sub-page is open updates the back label to the reachable target", async () => {
+  const f = harness({ kb: true });
+  f.shared.autoTab = "kb";
+  f.shared.location.hash = "#/auto/kb/settings";
+  f.history.state = { kbSettingsReturn: "library" };
+  await f.shared.renderKBSettingsPage();
+  assert.match(f.shared.$("#auto-body").innerHTML, /id="kb-sets-back-label"[^>]*>Back to library</);
+  f.shared.sup.kb = false;
+  await f.shared.refreshKBSettingsPage();
+  assert.equal(f.shared.$("#kb-sets-back-label").textContent, "Back to settings");
+});
+
+test("the mobile breakpoint stacks the experiment row and gives the rules actions a 44px hot zone", () => {
+  const css = readFileSync(new URL("../../web/app-kb.css", import.meta.url), "utf8");
+  const mediaAt = css.indexOf("@media (max-width: 760px)");
+  const mobile = css.slice(mediaAt);
+  assert.match(mobile, /\.kb-exp-row\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(mobile, /\.kb-exp-acts\s*\{[^}]*width:\s*100%[^}]*justify-content:\s*flex-end/);
+  assert.match(mobile, /\.kb-set-actions \.btn\.small::before/);
+  assert.match(mobile, /width:\s*44px;\s*height:\s*44px/);
+  // No 44px size declaration may live outside the mobile block (padding uses
+  // the token elsewhere but is not a control dimension).
+  assert.doesNotMatch(css.slice(0, mediaAt), /(?:min-)?(?:height|width):\s*44px/);
+});
+
+test("the unused library export and cancelled-entry i18n keys are removed and the general copy drops its self-reference", () => {
+  const lib = readWeb("app-kb-library.js");
+  assert.doesNotMatch(lib, /get kbGoSettings/);
+  const i18n = readWeb("i18n-kb.js");
+  assert.doesNotMatch(i18n, /kb\.openKb|kb\.openMapShort/);
+  assert.doesNotMatch(i18n, /本页不重复放置|duplicated on this page/);
 });

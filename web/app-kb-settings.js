@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
   const h = () => shared.kbHelpers;
   let draft = null;
   let savedVersion = 0;
+  let savedSnapshot = "";
   let settingsData = null;
   let delegated = false;
 
@@ -123,6 +124,24 @@ collieApp.register(function* (shared) {
     const data = await h().api.rules();
     draft = structuredClone(data.kb_rules);
     savedVersion = Number(draft.version) || 0;
+    savedSnapshot = JSON.stringify(draft);
+  }
+
+  // Dirty state is derived from the draft itself, so a history-driven re-paint
+  // (back/forward) restores the correct bar instead of claiming "synced".
+  function isDraftDirty() {
+    return !!draft && JSON.stringify(draft) !== savedSnapshot;
+  }
+
+  // Rule operations redraw only their own mount: the sub-page shell (back bar,
+  // off banner, general card) belongs to the settings page module and must not
+  // be replaced by rules markup.
+  async function redrawRulesMount() {
+    const mount = shared.$("#kb-rules-mount");
+    if (!mount) return;
+    mount.innerHTML = await renderSections();
+    globalThis.CollieI18n?.applyDOM(mount);
+    if (isDraftDirty()) markDirty();
   }
 
   function markDirty() {
@@ -140,6 +159,7 @@ collieApp.register(function* (shared) {
       mount.innerHTML = sections;
       globalThis.CollieI18n?.applyDOM(mount);
       bindDelegated();
+      if (isDraftDirty()) markDirty();
     } catch (err) {
       mount.innerHTML = `<div class="card set-sec"><p class="muted">${esc(err.message)}</p>
         <button type="button" class="btn small" id="kb-rules-retry">${esc(h().tt("kb.retry", "重试"))}</button></div>`;
@@ -230,9 +250,7 @@ collieApp.register(function* (shared) {
         const i = Number(idxStr), j = i + Number(dirStr);
         if (j >= 0 && j < layers.length) {
           [layers[i], layers[j]] = [layers[j], layers[i]];
-          root.innerHTML = await renderSections();
-          globalThis.CollieI18n?.applyDOM(root);
-          markDirty();
+          await redrawRulesMount();
         }
       } else if (b.dataset.kbOverrideDel !== undefined) {
         draft.overrides.splice(Number(b.dataset.kbOverrideDel), 1);
@@ -242,8 +260,7 @@ collieApp.register(function* (shared) {
         await openAddOverride();
       } else if (b.id === "kb-rules-reload") {
         await loadRules();
-        root.innerHTML = await renderSections();
-        globalThis.CollieI18n?.applyDOM(root);
+        await redrawRulesMount();
         shared.toast?.(h().tt("kb.rulesReloaded", "已恢复到上次保存的规则"));
       } else if (b.id === "kb-rules-save") {
         b.disabled = true;
@@ -252,16 +269,15 @@ collieApp.register(function* (shared) {
           const data = await h().api.saveRules(savedVersion, draft);
           draft = structuredClone(data.kb_rules);
           savedVersion = Number(draft.version) || 0;
-          root.innerHTML = await renderSections();
-          globalThis.CollieI18n?.applyDOM(root);
+          savedSnapshot = JSON.stringify(draft);
+          await redrawRulesMount();
           shared.toast?.(h().tt("kb.rulesSaved", "规则已保存"));
         } catch (err) {
           b.disabled = false;
           if (err.status === 409) {
             shared.toast?.(err.message, "attn");
             await loadRules();
-            root.innerHTML = await renderSections();
-            globalThis.CollieI18n?.applyDOM(root);
+            await redrawRulesMount();
           } else shared.toast?.(err.message, "attn");
         }
       }

@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
     get refreshKBSettingsPage() { return refreshKBSettingsPage; },
     get kbTabHighlight() { return kbTabHighlight; },
     get scrollToExperimentCard() { return scrollToExperimentCard; },
+    get kbSettingsBack() { return goBack; },
   };
 
   const { esc, ico } = shared;
@@ -56,7 +57,11 @@ collieApp.register(function* (shared) {
   function goBack() {
     const target = backTarget();
     if (target.hash === "#/auto/settings") shared.kbReturnScroll = true;
-    location.hash = target.hash;
+    // The sub-page always pushes its own history entry. When the entry below
+    // it is the recorded parent, pop it instead of pushing a third entry:
+    // otherwise the system back gesture reopens the just-left sub-page.
+    if (shared.prevHistoryHash?.() === target.hash) history.back();
+    else location.hash = target.hash;
   }
 
   // Consumed by the settings tab after the back navigation paints it.
@@ -96,9 +101,14 @@ collieApp.register(function* (shared) {
     </section>`;
   }
 
+  // Each full render takes a sequence number. A settings GET that resolves
+  // after the user navigated away is discarded instead of overwriting the
+  // now-current view.
+  let renderSeq = 0;
   async function renderKBSettingsPage() {
     const body = shared.$("#auto-body");
     if (!body) return;
+    const seq = ++renderSeq;
     let data;
     try {
       data = await shared.loadKBSettingsCard();
@@ -106,11 +116,13 @@ collieApp.register(function* (shared) {
       if (err.status === 401) throw err;
       data = shared.kbState?.settingsData;
     }
+    if (seq !== renderSeq || !hashWantsSettings() ||
+      shared.view !== "auto" || shared.autoTab !== "kb") return;
     const target = backTarget();
     body.classList.add("kb-full");
     body.innerHTML = `<div class="kb-map-shell kb-sets-shell" id="kb-settings-page">
       <div class="kb-map-bar kb-sets-bar">
-        <button type="button" class="btn small ghost" id="kb-sets-back">${ico("chevron-left")}<span>${esc(target.label)}</span></button>
+        <button type="button" class="btn small ghost" id="kb-sets-back">${ico("chevron-left")}<span id="kb-sets-back-label">${esc(target.label)}</span></button>
         <h2>${esc(tt("kb.settingsTitle", "知识库设置"))}</h2>
         <span style="flex:1"></span>
         ${statusPillHTML(data)}
@@ -129,9 +141,10 @@ collieApp.register(function* (shared) {
   }
 
   // Frame-driven patch while the sub-page stays open: an engine on/off flip
-  // changes only the tab highlight, the off banner and the status pill. The
-  // rules mount (and any unsaved draft) is deliberately left untouched, and the
-  // settings GET reuses the in-flight cache instead of racing the rules doc.
+  // changes only the tab highlight, the off banner, the status pill, the back
+  // label and the auto-fade switch. The rules mount (and any unsaved draft) is
+  // deliberately left untouched, and the settings GET reuses the in-flight
+  // cache instead of racing the rules doc.
   async function refreshKBSettingsPage() {
     const root = shared.$("#kb-settings-page");
     if (!root?.isConnected) return;
@@ -146,6 +159,15 @@ collieApp.register(function* (shared) {
     else if (banner && shared.kbOn()) banner.remove();
     const pill = root.querySelector("#kb-sets-pill");
     if (pill) pill.outerHTML = statusPillHTML(data);
+    const backLabel = shared.$("#kb-sets-back-label");
+    if (backLabel) backLabel.textContent = backTarget().label;
+    // A 409 on the auto-fade save lands here: adopt the server document so the
+    // switch reflects the winning value and becomes operable again.
+    const fade = shared.$("#kb-auto-fade");
+    if (fade && data?.settings) {
+      fade.setAttribute("aria-checked", String(data.settings.auto_fade !== false));
+      fade.disabled = false;
+    }
   }
 
   let delegated = false;

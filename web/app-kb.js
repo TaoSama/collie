@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
     get hydrateKBSettings() { return hydrateKBSettings; },
     get postKBSettings() { return postKBSettings; },
     get hashWantsKBSettings() { return hashWantsSettings; },
+    get refreshKBExperimentRow() { return refreshExperimentRow; },
   };
 
   const { esc } = shared;
@@ -301,17 +302,26 @@ collieApp.register(function* (shared) {
   // Per-frame gate: show the conditional tab only while the engine is on, and
   // fall back to the inbox if the switch flips while library/map is open. The
   // settings sub-page stays mounted with the engine off; there a frame flip
-  // only patches the highlight/banner, never rebuilds the rules draft.
+  // only patches the highlight/banner, never rebuilds the rules draft. Frame
+  // status changes (starting → on, on → stopping …) also drive repaints so
+  // controls cannot stay stuck in a waiting state.
   let lastFrameOn = kbOn();
+  let lastFrameStatus = kbStatus();
   function applyKB() {
     const on = kbOn();
     const flipped = on !== lastFrameOn;
     lastFrameOn = on;
+    const status = kbStatus();
+    const statusChanged = status !== lastFrameStatus;
+    lastFrameStatus = status;
     const btn = shared.$("#auto-tab-kb");
     if (btn) btn.hidden = !on;
-    if (shared.autoTab !== "kb") return;
+    if (shared.autoTab !== "kb") {
+      if (statusChanged) refreshExperimentRow();
+      return;
+    }
     if (hashWantsSettings()) {
-      if (flipped && shared.view === "auto") void shared.refreshKBSettingsPage?.();
+      if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
       return;
     }
     if (on) return;
@@ -385,6 +395,22 @@ collieApp.register(function* (shared) {
     }
   }
 
+  // Repaint just the experiment row from the in-memory document, letting the
+  // live frame status override the last GET echo. The generic settings poll
+  // skips redraws on unchanged signatures, so without this the switch would
+  // stay disabled after its own save until a manual refresh.
+  function refreshExperimentRow() {
+    const mount = shared.$("#kb-exp-mount");
+    if (!mount?.isConnected) return;
+    if (!state.settingsData) {
+      loadKBSettingsCard()
+        .then((data) => { if (mount.isConnected) mount.innerHTML = kbSettingsCardHTML(data); })
+        .catch(() => { if (mount.isConnected) mount.innerHTML = kbSettingsCardHTML(undefined); });
+      return;
+    }
+    mount.innerHTML = kbSettingsCardHTML({ ...state.settingsData, status: kbStatus() });
+  }
+
   // The settings document is replaced whole on the server, so every save
   // echoes the full document and only patches its own field. The engine
   // switch and auto-fade therefore cannot reset each other, and provider/model
@@ -427,12 +453,22 @@ collieApp.register(function* (shared) {
         await postKBSettings({ enabled: next });
         shared.toast?.(next ? tt("kb.statusOn", "运行中") : tt("kb.statusOff", "已关闭"));
         shared.invalidateSuperSettings?.();
+        // Repaint from the POST echo immediately: the generic settings poll
+        // may skip this row entirely when its signature is unchanged.
+        refreshExperimentRow();
         shared.loadAuto?.();
       } catch (err) {
-        button.setAttribute("aria-checked", previous);
-        shared.toast?.(err.message, "attn");
-        if (err.status === 409) shared.loadAuto?.();
-        else button.disabled = false;
+        if (err.status === 409) {
+          shared.toast?.(err.message, "attn");
+          try { await loadKBSettingsCard(); } catch { /* the row keeps its last document */ }
+          refreshExperimentRow();
+          shared.invalidateSuperSettings?.();
+          shared.loadAuto?.();
+        } else {
+          button.setAttribute("aria-checked", previous);
+          shared.toast?.(err.message, "attn");
+          button.disabled = false;
+        }
       }
     });
   }
