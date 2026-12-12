@@ -102,7 +102,7 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 	out := map[string]paneSession{}
 	agents, err := s.herdr.Agents(ctx)
 	if err != nil {
-		return out
+		return nil // a failed refresh must not replace the last good metadata
 	}
 	if panes, err := s.herdr.Panes(ctx); err == nil {
 		alive := map[string]bool{}
@@ -230,6 +230,7 @@ func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
 // refreshes them in the background, so building the state never waits.
 type titleCache struct {
 	at      time.Time
+	version uint64 // increments only when a refresh successfully replaces m
 	m       map[string]paneSession
 	loading bool
 	// archived: those of its ended sessions it says are archived (nil: it didn't say).
@@ -252,6 +253,13 @@ func forgetLocalTitles() {
 }
 
 func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneSession {
+	m, _ := s.titlesForVersion(machine, ctx)
+	return m
+}
+
+// titlesForVersion also returns the successful metadata refresh version that
+// produced m, so consumers can tell a cached copy from a new observation.
+func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[string]paneSession, uint64) {
 	titles.Lock()
 	c := titles.by[machine]
 	if c == nil {
@@ -262,10 +270,10 @@ func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneS
 	if stale {
 		c.loading = true
 	}
-	m := c.m
+	m, version := c.m, c.version
 	titles.Unlock()
 	if !stale {
-		return m
+		return m, version
 	}
 	load := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -317,18 +325,19 @@ func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneS
 		c.loading, c.at = false, time.Now()
 		if got != nil {
 			c.m, c.archived, c.pinned, c.scheduled = got, archived, pinned, scheduled
+			c.version++
 		}
 		titles.Unlock()
 	}
 	if m == nil {
 		load() // first time: worth the wait
 		titles.Lock()
-		m = c.m
+		m, version = c.m, c.version
 		titles.Unlock()
-		return m
+		return m, version
 	}
 	go load()
-	return m
+	return m, version
 }
 
 // freeName picks an unused handle like "claude-2" for an agent the human

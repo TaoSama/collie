@@ -54,6 +54,10 @@ type PaneState struct {
 	Agents   []AgentView `json:"agents"`
 	Shells   []AgentView `json:"shells"`
 	Machines []Machine   `json:"machines"`
+
+	// titleVersions pairs session metadata with its successful refresh. It is
+	// local watch metadata, not part of the state API.
+	titleVersions map[string]uint64
 }
 
 func (s *Server) state(ctx context.Context) PaneState {
@@ -98,10 +102,12 @@ func (s *Server) state(ctx context.Context) PaneState {
 	}
 
 	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
-	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
+	topics := map[string]map[string]paneSession{}
+	st.titleVersions = map[string]uint64{}
+	topics[""], st.titleVersions[""] = s.titlesForVersion("", ctx)
 	for _, m := range machines {
 		if !m.Local && m.Online {
-			topics[m.ID] = s.titlesFor(m.ID, ctx)
+			topics[m.ID], st.titleVersions[m.ID] = s.titlesForVersion(m.ID, ctx)
 		}
 	}
 	s.seen.attachDB(s.supDB())
