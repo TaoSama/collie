@@ -96,7 +96,7 @@
     "chat.busy.blocked": ["Collie 在等你在电脑上确认", "Collie is waiting for your confirmation on the computer"],
     "chat.busy.dreaming": ["Collie 在做梦，整理完记忆会自己醒来", "Collie is dreaming and will wake up after organizing memory"],
     "chat.handoverCtx": ["正在交接记忆…", "Handing over memory…"],
-    "chat.ctxTitleRotate": ["上下文达到 {tokens} token 时，Collie 会把要记住的事写进 memory/，然后换一个新会话", "At {tokens} context tokens, Collie writes key memory to memory/ and rotates to a fresh session"],
+    "chat.ctxTitleRotate": ["用到 {pct}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话", "At {pct}%, Collie writes key memory to memory/ and rotates to a fresh session"],
     "chat.ctxTitleOff": ["自动换会话已关闭（自动化 → 设置）", "Auto session rotation is off (Automation → Settings)"],
     "chat.helloTitle": ["一个入口，管一群 agent", "One inbox for all your agents"],
     "chat.helloDesc": ["把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。", "Tell Collie what you need. It understands context, breaks down work, and dispatches Claude, Codex, or Antigravity in parallel on your machines—speaking up only when it needs your decision or review."],

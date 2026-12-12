@@ -165,7 +165,7 @@ func readRouterHelp(dir, topic string) (string, error) {
 	}
 	manual, err := os.ReadFile(filepath.Join(dir, "ROUTER.md"))
 	if os.IsNotExist(err) {
-		return "", fmt.Errorf("ROUTER.md not found; run collie help from the Router working directory")
+		return "", errRouterDirNotFound
 	}
 	if err != nil {
 		return "", err

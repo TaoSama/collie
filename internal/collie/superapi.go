@@ -339,10 +339,10 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 				ns.DreamAt = fmt.Sprintf("%02d:%02d", h, m)
 			}
 		}
-		if ns.RotatePct < 0 {
-			ns.RotatePct = -1
-		} else {
+		if ns.RotatePct > 95 || (ns.RotatePct > 0 && ns.RotatePct < 20) {
 			ns.RotatePct = 0
+		} else if ns.RotatePct < 0 {
+			ns.RotatePct = -1
 		}
 		if ns.WorkerCompactPct > 95 || (ns.WorkerCompactPct > 0 && ns.WorkerCompactPct < 20) {
 			ns.WorkerCompactPct = 0

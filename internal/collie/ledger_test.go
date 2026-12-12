@@ -316,12 +316,10 @@ func TestLedgerMessageDedupIncludesRecordsBeyondDefaultPage(t *testing.T) {
 }
 
 func TestLedgerSubcommandHelp(t *testing.T) {
-	dir := t.TempDir()
-	for name, fn := range map[string]func(string, []string) error{
-		"add": cliLedgerAdd, "list": cliLedgerList, "done": cliLedgerDone,
-	} {
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"add", "list", "done"} {
 		t.Run(name, func(t *testing.T) {
-			if err := fn(dir, []string{"--help"}); err != nil {
+			if err := cliLedger([]string{name, "--help"}); err != nil {
 				t.Fatalf("--help returned %v", err)
 			}
 		})
@@ -330,6 +328,10 @@ func TestLedgerSubcommandHelp(t *testing.T) {
 
 func TestLedgerSelectionAndValidation(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ROUTER.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
 	at := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
 	for _, tc := range []struct{ kind, re, task, text string }{
 		{"", "e1", "", "missing kind"},
@@ -341,8 +343,8 @@ func TestLedgerSelectionAndValidation(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--re", ""}, {"--re="}, {"--re", "#"}, {"--re", " "}} {
-		if err := cliLedgerList(dir, args); err == nil {
-			t.Fatalf("ledger list accepted empty normalized source with args %q", args)
+		if err := cliLedgerList(args); err == nil || err.Error() != "human message ID is required" {
+			t.Fatalf("ledger list with empty normalized source and args %q returned %v", args, err)
 		}
 	}
 	for _, kind := range []string{"todo", "decision", "todo"} {
@@ -350,7 +352,7 @@ func TestLedgerSelectionAndValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cliLedgerList(dir, nil); err != nil {
+	if err := cliLedgerList(nil); err != nil {
 		t.Fatalf("ledger list without --re failed: %v", err)
 	}
 	ledger, err := loadLedger(dir)

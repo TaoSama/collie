@@ -16,7 +16,10 @@ func cliHelp(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return cliFlagHelpNil(err)
 	}
-	dir, err := os.Getwd()
+	if fs.NArg() > 1 {
+		return errors.New(helpCLIUsage)
+	}
+	dir, err := currentRouterDir()
 	if err != nil {
 		return err
 	}
@@ -27,9 +30,6 @@ func cliHelp(args []string) error {
 		}
 		fmt.Printf("%s\navailable: %s\n", helpCLIUsage, strings.Join(topics, ", "))
 		return nil
-	}
-	if fs.NArg() != 1 {
-		return errors.New(helpCLIUsage)
 	}
 	body, err := readRouterHelp(dir, fs.Arg(0))
 	if err != nil {

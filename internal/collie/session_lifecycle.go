@@ -155,10 +155,12 @@ func writeStopped(ctx context.Context, db lifecycleExec, e *Ended) error {
 	_, err := db.ExecContext(ctx, `INSERT INTO session_lifecycle
 		(key,id,machine,kind,session,name,title,cwd,surface,stopped,owned,stop_reason)
 		VALUES (?,?,?,?,?,?,?,?,'cli',?,?,?)
-		ON CONFLICT(key) DO UPDATE SET stopped=max(stopped,excluded.stopped), name=excluded.name,
+		ON CONFLICT(key) DO UPDATE SET
+			stopped=CASE WHEN stopped>0 THEN min(stopped,excluded.stopped) ELSE excluded.stopped END,
+			name=excluded.name,
 			title=COALESCE(NULLIF(excluded.title,''),title), cwd=COALESCE(NULLIF(excluded.cwd,''),cwd),
 			owned=max(owned,excluded.owned),
-			stop_reason=CASE WHEN excluded.stopped>=stopped THEN excluded.stop_reason ELSE stop_reason END`,
+			stop_reason=COALESCE(NULLIF(excluded.stop_reason,''),stop_reason)`,
 		key, lifecycleID(key), e.Machine, externalKinds[e.Kind], e.Session, e.Name, e.Title, e.Cwd, e.Ended.UnixMilli(), e.WorkerOwned, e.StopReason)
 	return err
 }
@@ -179,7 +181,7 @@ func (s *Server) recordSessionRunning(kind, machine, session string) {
 	if s.sup == nil {
 		return
 	}
-	result, err := s.sup.db.Exec(`UPDATE session_lifecycle SET stopped=0 WHERE key=? AND stopped>0`, sessionKey(machine, kind, session))
+	result, err := s.sup.db.Exec(`UPDATE session_lifecycle SET stopped=0, stop_reason='' WHERE key=? AND stopped>0`, sessionKey(machine, kind, session))
 	if err != nil {
 		log.Printf("record running session: %v", err)
 		return

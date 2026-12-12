@@ -101,6 +101,7 @@ collieApp.register(function* (shared) {
         state: "fired", id,
         choice: String(effective.choice || ""),
         settledAt: effective.settled_at || "",
+        invalidatedAt: effective.invalidated_at || "",
         correction: effective.correction && typeof effective.correction === "object"
           ? { choice: String(effective.correction.choice || ""), at: effective.correction.at || "" }
           : null,
@@ -152,7 +153,8 @@ collieApp.register(function* (shared) {
     const timeText = typeof fmtTime === "function" ? fmtTime(model.settledAt) : "";
     const isOpen = !!trayOpen?.has(`${scope}:${e?.id}`);
     const corrKey = `${scope}:${e?.id}`;
-    const corrOpenState = correctOpen.has(corrKey);
+    const canCorrect = !model.invalidatedAt;
+    const corrOpenState = canCorrect && correctOpen.has(corrKey);
     const showOptsLabel = esc(t("chat.settledShowOpts", "查看全部选项"));
     const hideOptsLabel = esc(t("chat.settledHideOpts", "收起备选"));
     const correctLabel = esc(t("chat.autoPickCorrect", "改选"));
@@ -179,13 +181,13 @@ collieApp.register(function* (shared) {
       + (timeText ? `<span class="settled-time">${esc(timeText)}</span><span class="settled-dot" aria-hidden="true">·</span>` : "")
       + `<span class="auto-by">Collie</span>`
       + `<button type="button" class="settled-opts-toggle" data-settled-toggle="${id}" aria-expanded="${isOpen}"><span>${isOpen ? hideOptsLabel : showOptsLabel}</span>${CHEV_SVG}</button>`
-      + `<button type="button" class="auto-link-btn auto-correct-toggle" data-auto-correct-toggle="${id}" aria-expanded="${corrOpenState}">${correctLabel}</button>`
+      + (canCorrect ? `<button type="button" class="auto-link-btn auto-correct-toggle" data-auto-correct-toggle="${id}" aria-expanded="${corrOpenState}">${correctLabel}</button>` : "")
       + `</span>`
       + `</div>`
       + corrHTML
       + `<div class="settled-tray-wrap" aria-hidden="${!isOpen}"><div class="settled-tray-inner"><div class="settled-tray" aria-label="${esc(t("chat.settledTrayAria", "原全部备选项（只读）"))}"><div class="settled-tray-chips">${chips}</div></div></div></div>`
-      + `<div class="auto-correct-wrap" aria-hidden="${!corrOpenState}"><div class="auto-correct-tray"><div class="auto-correct-title">${esc(t("chat.autoPickCorrectTitle", "选择新的选项，Collie 会按纠正请求处理"))}</div><div class="auto-correct-opts">${correctOpts}</div></div></div>`
-      + `<p class="auto-note">${note}</p>`
+      + (canCorrect ? `<div class="auto-correct-wrap" aria-hidden="${!corrOpenState}"><div class="auto-correct-tray"><div class="auto-correct-title">${esc(t("chat.autoPickCorrectTitle", "选择新的选项，Collie 会按纠正请求处理"))}</div><div class="auto-correct-opts">${correctOpts}</div></div></div>`
+        + `<p class="auto-note">${note}</p>` : "")
       + `</div>`;
   }
 

@@ -19,9 +19,6 @@ import (
 // 3-byte UTF-8 Chinese); messages.md is written by the hub and shown separately.
 const upFrontBudget = 10 << 10
 
-// routerHandoverTokens keeps the conversation short regardless of model window.
-const routerHandoverTokens = 150_000
-
 type handover struct {
 	at         time.Time
 	kind       string
@@ -38,12 +35,16 @@ func (sp *Super) handingOver() bool {
 	return sp.handover != nil
 }
 
-// rotateAtLocked is the absolute token usage that triggers a handover; 0 = never.
+// rotateAtLocked is the usage (percent) that triggers a handover; 0 = never.
 func (sp *Super) rotateAtLocked() int {
-	if sp.st.Settings.RotatePct < 0 {
+	switch pct := sp.st.Settings.RotatePct; {
+	case pct < 0:
 		return 0
+	case pct == 0:
+		return 60
+	default:
+		return pct
 	}
-	return routerHandoverTokens
 }
 
 func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, answered map[string]bool, queued bool) {
@@ -174,7 +175,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	if paused || !idle || ((queued || typing) && target == nil) || unsettled || a.Session == "" {
 		return
 	}
-	if target == nil && (at <= 0 || u.Used < at || time.Since(launched) < 5*time.Minute) {
+	if target == nil && (at <= 0 || u.Pct() < at || time.Since(launched) < 5*time.Minute) {
 		return
 	}
 	why := "context-full"
@@ -184,7 +185,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 			why = "restart-requested"
 		}
 	}
-	prompt := handoverText(why, u, sp.legacyMemory())
+	prompt := handoverText(why, u.Pct(), sp.legacyMemory())
 	// Reserve the handover before prompting, in case a restart is requested
 	// while this tick is reading the session's context.
 	sp.mu.Lock()
@@ -216,7 +217,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		return
 	}
 	sp.mu.Lock()
-	msg := fmt.Sprintf("Collie 的上下文已用 %d token，正在把要记住的事写进记忆，马上换一个新会话", u.Used)
+	msg := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
 	if target != nil && target.restart {
 		msg = "Collie 正在写入记忆，交接后重启"
 	} else if target != nil {

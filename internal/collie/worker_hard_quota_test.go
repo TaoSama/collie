@@ -2,7 +2,9 @@ package collie
 
 import (
 	"context"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -244,5 +246,77 @@ func TestFailWorkerHardQuotaSkipsStoppingWorker(t *testing.T) {
 	}
 	if _, ok := f.panes[pane]; !ok {
 		t.Fatal("stopping worker pane must not be closed by the hard-quota path")
+	}
+}
+
+func TestFailWorkerHardQuotaTailReadCannotConsumeCloseBudget(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	// Exercise the production budget split without a multi-second test wait.
+	sp.hardQuotaTailTimeout = 200 * time.Millisecond
+	pane := f.add("ws1", "label", "wk-quota", "claude", "/tmp/wk")
+	w := &Worker{
+		Name: "wk-quota", Kind: "claude", Thread: mainThread, Status: "working",
+		PaneID: pane, WorkspaceID: "ws1", CreatedAt: time.Now(), Task: "处理配额任务",
+	}
+	sp.st.Workers[w.Name] = w
+
+	// The tail capture is the abort's first herdr call: route that single
+	// connection to a pipe that never answers, while every later call uses the
+	// normal fake. The production context deadline decides when the hung read
+	// is abandoned, without serializing the other calls behind it.
+	var dials atomic.Int32
+	originalDial := sp.s.herdr.local.conn.dial
+	sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		if dials.Add(1) != 1 {
+			return originalDial(ctx)
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			buf := make([]byte, 4096)
+			for {
+				if _, err := server.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+		return client, nil
+	}
+
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		sp.failWorkerHardQuota(context.Background(), w, "API Error: 429 额度已用完")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("abort stalled behind the hung tail read; the close budget was consumed")
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("abort took %s; the tail read must not consume the whole close budget", elapsed)
+	}
+
+	if !w.Ended || w.Status != "error" {
+		t.Fatalf("worker should still end when the tail read hangs: %+v", w)
+	}
+	escAt, closeAt := -1, -1
+	for i, call := range f.calls {
+		switch call {
+		case "pane.send_keys":
+			escAt = i
+		case "pane.close":
+			closeAt = i
+		}
+	}
+	if escAt < 0 || closeAt < 0 || escAt >= closeAt {
+		t.Fatalf("expected esc before pane.close, calls = %v", f.calls)
+	}
+	if _, ok := f.panes[pane]; ok {
+		t.Fatal("pane must close even when the tail read hangs")
 	}
 }

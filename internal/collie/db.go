@@ -58,6 +58,8 @@ CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)
       AND COALESCE(json_extract(data, '$.removed'), 0) = 0
       AND thread != 'workbench:asks'
       AND trim(COALESCE(data->>'text', '')) != '';
+CREATE INDEX IF NOT EXISTS entries_auto_pick_receipts ON entries(data->>'$.auto_pick.receipt_seq')
+    WHERE ` + autoPickFiredWhere + ` AND data->>'$.auto_pick.receipt_seq' IS NOT NULL;
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);
@@ -157,6 +159,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateAutoPickReceipts(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := migrateActivityOnlyTriggers(db); err != nil {
 		db.Close()
 		return nil, err
@@ -182,6 +188,15 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// Legacy clients saved entry.n cursors; entries and triggers share one
+// increasing sequence, so later receipt IDs remain greater than every backfill.
+func migrateAutoPickReceipts(db *sql.DB) error {
+	_, err := db.Exec(`UPDATE entries SET data=json_set(data,'$.auto_pick.receipt_seq',n)
+		WHERE ` + autoPickFiredWhere + `
+		  AND data->>'$.auto_pick.receipt_seq' IS NULL`)
+	return err
 }
 
 func migratePaneSeen(db *sql.DB) error {

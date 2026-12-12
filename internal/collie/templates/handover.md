@@ -8,7 +8,7 @@ Leave private Workbench questions, source data, and answers out of all memory fi
 Keep the up-front files (instructions, notes/index.md, open tasks) under ~{{BUDGET}} KB together.{{MIGRATE}}
 This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.
 <!-- context-full -->
-Your context has reached {{TOKENS}} tokens, so Collie will restart you
+Your context window is {{PCT}}% full, so Collie will restart you
 <!-- settings-changed -->
 The human changed the agent launch settings. Collie will start a new session
 <!-- restart-requested -->
