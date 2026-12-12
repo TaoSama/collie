@@ -13,6 +13,10 @@ func currentRouterDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
 	for {
 		info, err := os.Stat(filepath.Join(dir, "ROUTER.md"))
 		if err == nil && info.Mode().IsRegular() {

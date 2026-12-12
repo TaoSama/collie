@@ -10,15 +10,24 @@ import (
 )
 
 func TestRouterCLIFromRouterTree(t *testing.T) {
-	for _, subdir := range []string{".", "memory", "memory/tasks"} {
-		t.Run(subdir, func(t *testing.T) {
+	for _, tc := range []struct{ name, subdir string }{
+		{"root", "."}, {"memory", "memory"}, {"deep", "memory/tasks"}, {"symlink", "memory/tasks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			if err := os.WriteFile(filepath.Join(root, "ROUTER.md"), []byte("## CLI\nRouter help\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			dir := filepath.Join(root, subdir)
+			dir := filepath.Join(root, tc.subdir)
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "symlink" {
+				alias := filepath.Join(t.TempDir(), "tasks-link")
+				if err := os.Symlink(dir, alias); err != nil {
+					t.Fatal(err)
+				}
+				dir = alias
 			}
 			t.Chdir(dir)
 			if err := cliLedger([]string{"add", "--kind", "todo", "--re", "e1", "shared entry"}); err != nil {
