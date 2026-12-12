@@ -49,6 +49,7 @@ type Super struct {
 	searchSyncBeforeWrite func() // test hook invoked between snapshot and DB write
 	pruneBatchHook        func() // test hook invoked after each prune batch releases sp.mu
 	st                    *State
+	cacheGuard            cacheGuard
 	dirty                 bool
 	deletedTimers         []string
 	subs                  map[chan struct{}]bool

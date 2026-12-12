@@ -30,6 +30,7 @@ const (
 type usageCursor struct {
 	instanceID string
 	seq        int64
+	cacheSeq   int64
 }
 
 // usageHub persists and aggregates cross-machine token usage in metrics.db.
@@ -119,6 +120,10 @@ func (h *usageHub) collectOnce(ctx context.Context) {
 		wg.Wait()
 	}
 
+	if h.s != nil && h.s.sup != nil {
+		h.s.sup.finishCacheGuardPass()
+	}
+
 	h.mu.Lock()
 	needMaintain := h.lastMaintainAt.IsZero() || now.Sub(h.lastMaintainAt) >= usageMaintainEvery
 	if needMaintain {
@@ -155,7 +160,7 @@ func (h *usageHub) syncLocal(ctx context.Context, now time.Time) {
 		return
 	}
 	cur := h.cursor("")
-	resp := h.s.sysmon.meter.bucketsSinceCursor(cur.seq, cur.instanceID, now)
+	resp := h.s.sysmon.meter.bucketsSinceCursor(cur.seq, cur.cacheSeq, cur.instanceID, now)
 	full := cur.seq <= 0 || resp.Full
 	if len(resp.Buckets) > 0 || len(resp.Dirs) > 0 {
 		if err := h.db.upsertLive(ctx, "", resp.Buckets, resp.Dirs, now, full); err != nil {
@@ -163,12 +168,21 @@ func (h *usageHub) syncLocal(ctx context.Context, now time.Time) {
 			return
 		}
 	}
-	next := cur
-	if resp.InstanceID != "" && resp.InstanceID != cur.instanceID {
-		next = usageCursor{instanceID: resp.InstanceID, seq: resp.Seq}
-	} else if resp.Seq > cur.seq || (cur.instanceID == "" && resp.InstanceID != "") {
-		next = usageCursor{instanceID: resp.InstanceID, seq: resp.Seq}
+	// A fresh in-memory cursor follows a Hub restart (or a newly paired node).
+	// Jump over the node's retained cache ring instead of replaying old calls
+	// as a fresh incident. Node restarts have a previous instance ID and are
+	// reset and observed normally.
+	if cur.instanceID != "" {
+		h.s.sup.observeCacheCalls(ctx, "", resp.InstanceID, resp.CacheCalls)
 	}
+	next := cur
+	if resp.InstanceID != "" {
+		next.instanceID = resp.InstanceID
+	}
+	if resp.Seq > cur.seq || resp.InstanceID != cur.instanceID {
+		next.seq = resp.Seq
+	}
+	next.cacheSeq = resp.CacheSeq
 	h.setCursor("", next)
 }
 
@@ -203,7 +217,10 @@ func (h *usageHub) syncRemote(ctx context.Context, machineID string, now time.Ti
 			return
 		}
 	}
-	h.setCursor(machineID, usageCursor{instanceID: resp.InstanceID, seq: resp.Seq})
+	if cur.instanceID != "" {
+		h.s.sup.observeCacheCalls(ctx, machineID, resp.InstanceID, resp.CacheCalls)
+	}
+	h.setCursor(machineID, usageCursor{instanceID: resp.InstanceID, seq: resp.Seq, cacheSeq: resp.CacheSeq})
 }
 
 func (h *usageHub) maybeBackfill(ctx context.Context, machineID string) {
@@ -253,6 +270,7 @@ func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, cur u
 		q.Set("backfill_days", strconv.Itoa(backfillDays))
 	} else {
 		q.Set("since", strconv.FormatInt(cur.seq, 10))
+		q.Set("cache_since", strconv.FormatInt(cur.cacheSeq, 10))
 		if cur.seq > 0 && cur.instanceID != "" {
 			q.Set("instance", cur.instanceID)
 		}
