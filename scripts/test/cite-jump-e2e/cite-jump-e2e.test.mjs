@@ -1,0 +1,248 @@
+// Real-browser verification for citation jump: file references open the
+// reader and highlight the quoted range, stale files keep the excerpt, and
+// the existing chat-source jump still lands with a flash. Serves the real
+// web/ tree with the cite harness injected before boot.
+//
+// Enable with:
+//   COLLIE_TEST_PLAYWRIGHT=/path/to/playwright-core
+//   COLLIE_TEST_CHROMIUM=/path/to/chrome   (optional; else bundled)
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join, normalize, extname } from "node:path";
+import { test } from "node:test";
+
+const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
+const canRunBrowser = !!playwrightPath;
+const webRoot = fileURLToPath(new URL("../../../web/", import.meta.url));
+const harnessScript = readFileSync(fileURLToPath(new URL("./harness.js", import.meta.url)), "utf8");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
+};
+
+function withServer(run) {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://harness");
+    if (url.pathname === "/__e2e/harness.js") {
+      res.setHeader("content-type", MIME[".js"]);
+      return res.end(harnessScript);
+    }
+    const rel = decodeURIComponent(url.pathname.slice(1)) || "index.html";
+    const file = normalize(join(webRoot, rel));
+    if (!file.startsWith(webRoot) || !existsSync(file) || !statSync(file).isFile()) {
+      res.statusCode = 404;
+      return res.end("not found: " + rel);
+    }
+    res.setHeader("content-type", MIME[extname(file)] || "application/octet-stream");
+    let body = readFileSync(file);
+    if (rel === "index.html") {
+      body = body.toString("utf8").replace("<head>", '<head>\n<script src="/__e2e/harness.js"></script>');
+    }
+    res.end(body);
+  });
+  return new Promise((resolve, reject) => {
+    server.listen(0, "127.0.0.1", async () => {
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      try { await run(origin); resolve(); } catch (e) { reject(e); } finally { server.close(); }
+    });
+  });
+}
+
+async function launch(chromium, viewport, touch = false) {
+  const executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
+  const context = await browser.newContext({ locale: "zh-CN", viewport, hasTouch: touch, isMobile: touch });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+  page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
+  return {
+    context, page, errors,
+    async goto(origin) {
+      await page.goto(origin + "/#/collie", { waitUntil: "load" });
+      await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+      await page.evaluate(() => window.__e2e.nextFrame());
+    },
+    close: () => browser.close(),
+  };
+}
+
+async function seedQuote(page, node) {
+  await page.evaluate((n) => {
+    const e = window.__e2e;
+    e.setEntries([e.talkEntry("user", e.quoteText(n), { ago: 2 }), e.talkEntry("collie", "收到，这就看。", { ago: 1 })]);
+  }, node);
+  await page.evaluate(() => window.__e2e.nextFrame());
+}
+
+test("citation jump: same-version open highlights the quoted lines", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("match"));
+      await seedQuote(page, "hub");
+      const link = page.locator("#super-thread a[data-cite-path]").first();
+      await link.waitFor({ timeout: 5000 });
+      assert.match(await link.getAttribute("data-cite-a"), /4/);
+      await link.click();
+      await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
+      const marked = await page.locator("#fv-body .fv-line[data-located-line]").count();
+      assert.equal(marked, 3, "lines 4-6 all highlighted");
+      await page.waitForSelector("#fv-path .fv-ver");
+      assert.match(await page.locator("#fv-path .fv-ver").innerText(), /3f9a1c2/);
+      // The excerpt survives in the message untouched.
+      assert.match(await page.locator("#super-thread .q-excerpt").first().innerText(), /line 4/);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: changed version shows the stale notice and opens current on demand", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("updated"));
+      await seedQuote(page, "hub");
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector(".stale-wrap .stale-notice", { timeout: 5000 });
+      assert.match(await page.locator(".stale-notice h3").innerText(), /文件已更新/);
+      assert.match(await page.locator(".stale-excerpt pre").innerText(), /line 4[\s\S]*line 6/);
+      assert.match(await page.locator(".stale-excerpt .note").innerText(), /核对这三行/);
+      // Original tools retire; only the current-file action remains.
+      assert.equal(await page.locator("#fv-dl").isHidden(), true);
+      assert.equal(await page.locator("#fv-copy-wrap").isHidden(), true);
+      await page.locator(".open-current").click();
+      await page.waitForSelector("#fv-body .fv-line", { timeout: 5000 });
+      assert.equal(await page.locator(".fv-line[data-located-line]").count(), 0, "no stale highlight on current file");
+      assert.match(await page.locator("#fv-path .fv-ver").innerText(), /8ab44d0/);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: lost file keeps the excerpt without a dead action", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("lost"));
+      await seedQuote(page, "hub");
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+      assert.match(await page.locator(".stale-notice h3").innerText(), /暂时读不到原文/);
+      assert.match(await page.locator(".stale-notice p").innerText(), /没找到/);
+      assert.equal(await page.locator(".open-current").count(), 0);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: offline machine states the reason and keeps the excerpt", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("offline"));
+      await seedQuote(page, "devnode");
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+      assert.match(await page.locator(".stale-notice p").innerText(), /devnode 当前不在线/);
+      assert.equal(await page.locator(".open-current").count(), 0);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: mobile width keeps the link tappable and opens full-screen reader", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 390, height: 844 }, true);
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("match"));
+      await seedQuote(page, "hub");
+      const link = page.locator("#super-thread a[data-cite-path]").first();
+      const box = await link.boundingBox();
+      // The mobile hit area grows beyond the ~18px text line and stays on the link.
+      const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("a[data-cite-path]") !== null,
+        [box.x + box.width / 2, box.y + box.height / 2]);
+      assert.equal(hit, true);
+      await link.click();
+      await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
+      assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: chat quote rolls back to the original message and flashes it", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        const e = window.__e2e;
+        const filler = Array.from({ length: 30 }, (_, i) => e.talkEntry(i % 2 ? "collie" : "user", "长消息 " + i + "：" + "占位正文撑高会话。".repeat(3), { ago: 40 - i }));
+        const target = filler[3];
+        const quote = `[引用 1] 聊天消息 ${target.id} · Collie · 12:00\n> 当时的问题`;
+        e.setEntries([...filler, e.talkEntry("user", quote, { ago: 1 })]);
+      });
+      await page.evaluate(() => window.__e2e.nextFrame());
+      await page.locator("#super-thread a[data-chat-source]").first().click();
+      const flashed = await page.waitForFunction(() => {
+        const el = document.querySelector("#super-thread .msg.flash");
+        return el ? el.dataset.id : null;
+      }, undefined, { timeout: 5000 });
+      const targetId = await page.evaluate(() => window.__e2e.raw.entries[3].id);
+      assert.equal(await flashed.jsonValue(), targetId);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("sidebar view filter keeps working next to citation links", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("match"));
+      await seedQuote(page, "hub");
+      const all = page.locator("#side-view [data-view='all']");
+      const status = page.locator("#side-view [data-view='status']");
+      await all.waitFor({ timeout: 5000 });
+      assert.equal(await all.count(), 1);
+      assert.equal(await status.count(), 1);
+      await status.click();
+      assert.equal(await status.evaluate((el) => el.classList.contains("on")), true);
+      assert.equal(await all.evaluate((el) => el.classList.contains("on")), false);
+      await all.click();
+      assert.equal(await all.evaluate((el) => el.classList.contains("on")), true);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});

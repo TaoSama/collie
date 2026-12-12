@@ -33,8 +33,14 @@
   // Read the same plain text the agent sees, before the attachment renderer runs.
   function renderSent(text) {
     const quotes = [];
-    const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\n]+ 读取）\n/;
+    const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 ([0-9a-f]{7})(?:（预览）)?（[^\n]+ 读取）\n/;
     const chatHeader = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · ([^\r\n]+) · ([^\r\n]+)\r?\n/;
+    // Wire header is "<node>:<path>"; machine resolution happens at click time,
+    // the rendered link only carries what the text header can prove.
+    const splitSource = (raw) => {
+      const i = raw.indexOf(":");
+      return i <= 0 ? { node: "", path: raw } : { node: raw.slice(0, i), path: raw.slice(i + 1) };
+    };
     while (text) {
       const chat = chatHeader.exec(text);
       const h = chat || header.exec(text);
@@ -54,9 +60,16 @@
         if (sm) return tx("qt.section", "「{heading}」一节", { heading: sm[1] });
         return raw;
       };
-      const source = chat
-        ? `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: h[2], time: h[3] }))}">${esc(h[2])} · ${esc(h[3])}</a>`
-        : `<span class="re-who">${esc(h[1].split("/").pop())} · ${esc(locLabel(h[2]))}</span>`;
+      let source;
+      if (chat) {
+        source = `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: h[2], time: h[3] }))}">${esc(h[2])} · ${esc(h[3])}</a>`;
+      } else {
+        const src = splitSource(h[1]);
+        const lineMatch = /^第 (\d+)(?:–(\d+))? 行$/.exec(h[2]);
+        const cite = ` data-cite-node="${esc(src.node)}" data-cite-path="${esc(src.path)}" data-cite-version="${esc(h[3])}"`
+          + (lineMatch ? ` data-cite-a="${lineMatch[1]}" data-cite-b="${lineMatch[2] || lineMatch[1]}"` : "");
+        source = `<a class="re-who" href="#"${cite}>${esc(h[1].split("/").pop())} · ${esc(locLabel(h[2]))}</a>`;
+      }
       const preview = `<span class="q-t">${source}<span class="q-excerpt">${esc(snippet.replace(/\s+/g, " "))}</span></span>`;
       quotes.push(`<div class="re${chat ? " chat-quote-sent" : ""}" title="${esc(snippet)}">${preview}${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
     }

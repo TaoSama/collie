@@ -22,6 +22,19 @@ collieApp.register(function* (shared) {
   // new-tab behavior so two views can sit side by side.
   const standaloneAppWindow = () => globalThis.navigator?.standalone === true ||
     (typeof matchMedia === "function" && !!matchMedia("(display-mode: standalone)")?.matches);
+  // A sent quote only proves the display name in its text header. Resolve it
+  // against the current fleet; ambiguous or unknown names stay unresolved so
+  // the reader never opens a same-named file on another computer.
+  function resolveCiteMachine(node) {
+    const machines = shared.state.machines || [];
+    const local = machines.find((m) => m.local);
+    if (!node || node === "hub" || node === "local" || (local && (node === local.id || node === local.name))) {
+      return { machine: "", offline: false };
+    }
+    const hits = machines.filter((m) => m.id === node || m.name === node);
+    if (hits.length !== 1) return null;
+    return { machine: hits[0].id, offline: !(hits[0].local || hits[0].online) };
+  }
   document.addEventListener("click", (e) => {
     const wide = e.target.closest("#fv-wide");
     if (wide && e.button === 0 && !e.defaultPrevented &&
@@ -92,6 +105,25 @@ collieApp.register(function* (shared) {
       }
       const { items, index } = (0, shared.collectGallery)(mb, { url: mb.dataset.imgUrl, alt: mb.dataset.imgAlt || "" });
       (0, shared.openLightbox)(items, index);
+      return;
+    }
+    const citeLink = e.target.closest("a[data-cite-path]");
+    if (citeLink) {
+      e.preventDefault();
+      const d = citeLink.dataset;
+      const card = citeLink.closest(".re");
+      const cite = {
+        node: d.citeNode, path: d.citePath, version: d.citeVersion,
+        a: Number(d.citeA) || 0, b: Number(d.citeB) || 0,
+        excerpt: card?.querySelector(".q-excerpt")?.textContent || "",
+        note: card?.querySelector(".q-r")?.textContent || "",
+      };
+      const resolved = resolveCiteMachine(d.citeNode);
+      if (!resolved) {
+        (0, shared.openFile)(d.citePath, false, { cite, source: citeLink, unresolved: true });
+        return;
+      }
+      (0, shared.openFile)(d.citePath, false, { machine: resolved.machine, offline: resolved.offline, cite, source: citeLink });
       return;
     }
     const a = e.target.closest("a.fpath");

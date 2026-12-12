@@ -263,18 +263,30 @@ test("reader reveals the line selected in a relative file reference", () => {
   const start = app.indexOf("  function locateFileLine"), end = app.indexOf("  async function openFile", start);
   assert.ok(start >= 0 && end > start);
   const locate = vm.runInNewContext(app.slice(start, end) + "\nlocateFileLine");
+  const rangeStart = app.indexOf("  function locateFileRange"), rangeEnd = app.indexOf("  function renderCiteStale", rangeStart);
+  assert.ok(rangeStart >= 0 && rangeEnd > rangeStart);
+  const locateRange = vm.runInNewContext(app.slice(rangeStart, rangeEnd) + "\nlocateFileRange");
   const highlighted = [];
-  const line = {
-    setAttribute: (name) => highlighted.push(name),
+  const makeRow = (n) => ({
+    dataset: { sourceLine: String(n) },
+    setAttribute: (name) => highlighted.push([name, n]),
     getBoundingClientRect: () => ({ top: 540 }),
-  };
+  });
+  const codeRows = [makeRow(1), makeRow(2), makeRow(3)];
   const body = {
-    querySelector: (selector) => selector === '.fv-code .fv-line[data-source-line="2"]' ? line : null,
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector === ".fv-code .fv-line[data-source-line]" ? codeRows : [],
     scrollTop: 0,
     clientHeight: 300,
     getBoundingClientRect: () => ({ top: 40 }),
   };
   locate(body, 2);
-  assert.deepEqual(highlighted, ["data-located-line"]);
+  assert.deepEqual(highlighted, [["data-located-line", 2]]);
+  assert.equal(body.scrollTop, 400);
+  // A quoted span marks every code row in the range and scrolls to its first line.
+  highlighted.length = 0;
+  body.scrollTop = 0;
+  locateRange(body, 2, 3);
+  assert.deepEqual(highlighted, [["data-located-line", 2], ["data-located-line", 3]]);
   assert.equal(body.scrollTop, 400);
 });
