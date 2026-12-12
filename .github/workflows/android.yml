@@ -65,7 +65,7 @@ jobs:
             go test ./internal/collie -run '^TestRecordFixtureHub$' -count=1 -v
           cd android
           ./gradlew --no-daemon assembleDevDebug assembleDevDebugAndroidTest
-      - name: Run installation and Hub replay checks
+      - name: Check APK installation, startup, and HubApi SSE replay
         shell: bash
         env:
           ANDROID_SERIAL: emulator-5554
