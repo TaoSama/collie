@@ -132,7 +132,7 @@
         },
         {
           "name": "draft_message",
-          "description": "根据最近消息用现有 AI 帮回链路起草回复，只生成草稿，不发送。",
+          "description": "根据最近消息用现有 AI 帮回链路起草回复，只生成草稿，不发送。立即返回 status=pending 和草稿 ID，再用 get_draft 轮询状态与正文，不要在本动作里等待结果。",
           "readonly": true,
           "untrusted": true,
           "slow": true,

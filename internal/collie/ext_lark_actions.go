@@ -132,19 +132,9 @@ func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any) (*a
 		}
 		return nil, extproto.Errorf(code, "%v", err)
 	}
-	select {
-	case <-d.done:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("草稿 %s 仍在生成，可用 get_draft 查询: %w", d.ID, ctx.Err())
-	}
-	cur, ok := h.getDraft(d.ID)
-	if !ok {
-		return nil, fmt.Errorf("草稿 %s 不存在或已过期", d.ID)
-	}
-	if cur.Status == "error" {
-		return nil, fmt.Errorf("草稿 %s 生成失败: %s", d.ID, cur.Error)
-	}
-	return larkActionJSON(cur)
+	// Without a dedicated worker the trigger targets the Router executing this
+	// action, so completion can only arrive after this call returns.
+	return larkActionJSON(d)
 }
 
 func (h *extHost) getLarkDraft(args map[string]any) (*actionOut, error) {
