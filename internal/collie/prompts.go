@@ -92,13 +92,13 @@ func sessionStartText(tasks []string, legacy bool, upFront int64) string {
 
 // handoverText asks Collie to bring memory up to date before a fresh
 // session. why is the handover part that says what caused it.
-func handoverText(why string, usage ctxUsage, legacy bool) string {
+func handoverText(why string, pct int, legacy bool) string {
 	migrate := ""
 	if legacy {
 		migrate = "\n" + migrateNote
 	}
 	return fillPrompt(handoverParts["prompt"],
-		"{{WHY}}", fillPrompt(handoverParts[why], "{{PCT}}", fmt.Sprint(usage.Pct()), "{{TOKENS}}", fmt.Sprint(usage.Used)),
+		"{{WHY}}", fillPrompt(handoverParts[why], "{{PCT}}", fmt.Sprint(pct)),
 		"{{BUDGET}}", fmt.Sprint(upFrontBudget/1024), "{{MIGRATE}}", migrate)
 }
 

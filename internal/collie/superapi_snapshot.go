@@ -18,7 +18,7 @@ type routerView struct {
 	Status string `json:"status"`
 	PaneID string `json:"pane_id,omitempty"`
 	Kind   string `json:"kind"`
-	// Context is a percentage; RotateAt is the absolute token handover threshold.
+	// How full its context is (percent), and when it rotates to a fresh session.
 	Context  int    `json:"context,omitempty"`
 	Used     int    `json:"used,omitempty"`   // tokens in its window now
 	Window   int    `json:"window,omitempty"` // of how many
