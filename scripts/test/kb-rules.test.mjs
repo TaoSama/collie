@@ -23,7 +23,9 @@ function makeEl(id) {
   return {
     id, innerHTML: "", hidden: false, value: "", dataset: {},
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    setAttribute() {}, getAttribute: () => null,
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
     addEventListener() {}, append() {}, remove() {}, replaceWith() {},
     querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null,
     contains: () => true, isConnected: true,
@@ -102,9 +104,10 @@ function rulesFixture() {
     return {};
   };
   const click = (button) => {
-    const b = { setAttribute() {}, getAttribute: () => null, ...button };
+    const b = { setAttribute() {}, getAttribute: () => null, dataset: {}, ...button };
     const ev = { target: { closest: (sel) => (sel === "button" ? b : null) } };
     for (const fn of listeners.click) fn(ev);
+    return b;
   };
   return { shared, calls, hosts, history, click };
 }
@@ -289,4 +292,46 @@ test("a dirty draft restores the dirty action bar after a history-driven re-pain
   await click({ id: "kb-rules-reload", dataset: {} });
   await shared.hydrateKBRules(mount);
   assert.equal(writes, 2, "no dirty marking after the draft is reset");
+});
+
+test("a frame patch skips the auto-fade switch while its save is in flight, then adopts the echo", async () => {
+  const { shared, click } = rulesFixture();
+  shared.autoTab = "kb";
+  shared.location.hash = "#/auto/kb/settings";
+  await shared.renderKBSettingsPage();
+  let resolvePost;
+  const orig = shared.api;
+  shared.api = (path, opts) => {
+    if (path === "/api/super/kb/settings" && opts?.body) {
+      return new Promise((resolve) => { resolvePost = resolve; });
+    }
+    if (path === "/api/super/kb/settings") {
+      // A stale pre-POST document still carrying the old auto_fade value.
+      return Promise.resolve({ settings: { enabled: true, auto_fade: true, version: 7 }, status: "on" });
+    }
+    return orig(path, opts);
+  };
+  // Use the same host the light patch writes to: the click wrapper borrows
+  // this element's setAttribute/getAttribute, so both paths are observable.
+  const fadeHost = shared.$("#kb-auto-fade");
+  fadeHost.attrs["aria-checked"] = "true";
+  const fadeBtn = click(fadeHost);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fadeHost.attrs["aria-checked"], "false", "optimistic flip applied");
+  assert.equal(fadeBtn.disabled, true);
+
+  // The frame-driven light patch must not overwrite the in-flight switch.
+  await shared.refreshKBSettingsPage();
+  assert.equal(fadeHost.attrs["aria-checked"], "false");
+  assert.equal(fadeBtn.disabled, true);
+
+  // Resolving with the POST echo settles the switch and releases the guard.
+  resolvePost({ settings: { enabled: true, auto_fade: false, version: 8 }, status: "on" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fadeBtn.disabled, false);
+  assert.equal(fadeHost.attrs["aria-checked"], "false", "echo value written back");
+
+  // Once settled, a later patch adopts fresh server documents again.
+  await shared.refreshKBSettingsPage();
+  assert.equal(fadeHost.attrs["aria-checked"], "true");
 });

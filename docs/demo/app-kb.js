@@ -395,20 +395,17 @@ collieApp.register(function* (shared) {
     }
   }
 
-  // Repaint just the experiment row from the in-memory document, letting the
-  // live frame status override the last GET echo. The generic settings poll
-  // skips redraws on unchanged signatures, so without this the switch would
-  // stay disabled after its own save until a manual refresh.
-  function refreshExperimentRow() {
+  // Repaint just the experiment row. A save passes its POST echo, whose
+  // status is fresher than the last SSE frame (the engine flips to
+  // starting/stopping before answering); otherwise the live frame wins. The
+  // generic settings poll skips redraws on unchanged signatures, so without
+  // this the switch would stay disabled after its own save until a refresh.
+  function refreshExperimentRow(echo) {
     const mount = shared.$("#kb-exp-mount");
     if (!mount?.isConnected) return;
-    if (!state.settingsData) {
-      loadKBSettingsCard()
-        .then((data) => { if (mount.isConnected) mount.innerHTML = kbSettingsCardHTML(data); })
-        .catch(() => { if (mount.isConnected) mount.innerHTML = kbSettingsCardHTML(undefined); });
-      return;
-    }
-    mount.innerHTML = kbSettingsCardHTML({ ...state.settingsData, status: kbStatus() });
+    const data = echo ?? state.settingsData;
+    if (!data) return void hydrateKBSettings();
+    mount.innerHTML = kbSettingsCardHTML({ ...data, status: echo?.status || kbStatus() });
   }
 
   // The settings document is replaced whole on the server, so every save
@@ -450,26 +447,24 @@ collieApp.register(function* (shared) {
       button.setAttribute("aria-checked", String(next));
       button.disabled = true;
       try {
-        await postKBSettings({ enabled: next });
+        const data = await postKBSettings({ enabled: next });
         shared.toast?.(next ? tt("kb.statusOn", "运行中") : tt("kb.statusOff", "已关闭"));
-        shared.invalidateSuperSettings?.();
-        // Repaint from the POST echo immediately: the generic settings poll
-        // may skip this row entirely when its signature is unchanged.
-        refreshExperimentRow();
-        shared.loadAuto?.();
+        // The echo carries the fresh starting/stopping status, so paint it
+        // directly instead of waiting for the next SSE frame.
+        refreshExperimentRow(data);
       } catch (err) {
-        if (err.status === 409) {
-          shared.toast?.(err.message, "attn");
-          try { await loadKBSettingsCard(); } catch { /* the row keeps its last document */ }
-          refreshExperimentRow();
-          shared.invalidateSuperSettings?.();
-          shared.loadAuto?.();
-        } else {
+        if (err.status !== 409) {
           button.setAttribute("aria-checked", previous);
           shared.toast?.(err.message, "attn");
           button.disabled = false;
+          return;
         }
+        shared.toast?.(err.message, "attn");
+        try { await loadKBSettingsCard(); } catch { /* the row keeps its last document */ }
+        refreshExperimentRow();
       }
+      shared.invalidateSuperSettings?.();
+      shared.loadAuto?.();
     });
   }
   bindExperimentRow();

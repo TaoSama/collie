@@ -154,7 +154,12 @@ collieApp.register(function* (shared) {
   async function hydrate(mount) {
     if (!mount) return;
     try {
-      const [settings, sections] = await Promise.all([h().api.settings(), renderSections()]);
+      // The sub-page shell already fetched this document; reuse its in-memory
+      // copy (or the in-flight single-flight) instead of issuing a second GET.
+      const settingsPromise = shared.kbState?.settingsData
+        ? Promise.resolve(shared.kbState.settingsData)
+        : shared.loadKBSettingsCard();
+      const [settings, sections] = await Promise.all([settingsPromise, renderSections()]);
       settingsData = settings;
       mount.innerHTML = sections;
       globalThis.CollieI18n?.applyDOM(mount);

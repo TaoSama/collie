@@ -27,6 +27,7 @@ collieApp.register(function* (shared) {
   }
 
   // Entry always pushes a real history entry carrying its return source.
+  // @param {"settings"|"library"|"direct"} source
   function openKBSettings(source) {
     if (hashWantsSettings()) return;
     const state = { kbSettingsReturn: source || "direct" };
@@ -54,14 +55,20 @@ collieApp.register(function* (shared) {
     return `<span class="pill ${meta.tone}" id="kb-sets-pill">${esc(meta.text)}</span>`;
   }
 
+  let backPending = false;
   function goBack() {
+    if (backPending) return;
     const target = backTarget();
     if (target.hash === "#/auto/settings") shared.kbReturnScroll = true;
     // The sub-page always pushes its own history entry. When the entry below
     // it is the recorded parent, pop it instead of pushing a third entry:
     // otherwise the system back gesture reopens the just-left sub-page.
-    if (shared.prevHistoryHash?.() === target.hash) history.back();
-    else location.hash = target.hash;
+    if (shared.prevHistoryHash?.() === target.hash) {
+      backPending = true;
+      history.back();
+    } else {
+      location.hash = target.hash;
+    }
   }
 
   // Consumed by the settings tab after the back navigation paints it.
@@ -87,7 +94,7 @@ collieApp.register(function* (shared) {
     </div>` : "";
     return `<section class="card set-sec" id="kb-sets-general">
       <header><div><h4>${ico("sliders-horizontal")}${esc(tt("kb.settingsGeneral", "通用"))}</h4>
-        <p>${esc(tt("kb.settingsGeneralDesc", "引擎开关只在「自动化 › 设置 › 实验性功能」一处管理，本页不重复放置。"))}</p></div></header>
+        <p>${esc(tt("kb.settingsGeneralDesc", "引擎开关在「自动化 › 设置 › 实验性功能」统一管理。"))}</p></div></header>
       ${errorRow}
       <div class="kb-set-row">
         <div class="kb-set-row-info">
@@ -108,6 +115,7 @@ collieApp.register(function* (shared) {
   async function renderKBSettingsPage() {
     const body = shared.$("#auto-body");
     if (!body) return;
+    backPending = false;
     const seq = ++renderSeq;
     let data;
     try {
@@ -145,6 +153,9 @@ collieApp.register(function* (shared) {
   // label and the auto-fade switch. The rules mount (and any unsaved draft) is
   // deliberately left untouched, and the settings GET reuses the in-flight
   // cache instead of racing the rules doc.
+  // While an auto-fade save is in flight, a frame-driven patch must not
+  // replace its optimistic value with a pre-POST document or re-enable it.
+  let fadeSaving = false;
   async function refreshKBSettingsPage() {
     const root = shared.$("#kb-settings-page");
     if (!root?.isConnected) return;
@@ -153,6 +164,8 @@ collieApp.register(function* (shared) {
     try {
       data = await shared.loadKBSettingsCard();
     } catch { /* keep the last document; the next visit retries anyway */ }
+    // A full re-render may have swapped the root while the GET was in flight.
+    if (!root.isConnected) return;
     const inner = root.querySelector(".kb-sets-inner");
     const banner = inner?.querySelector("#kb-sets-off");
     if (inner && !shared.kbOn() && !banner) inner.insertAdjacentHTML("afterbegin", offBannerHTML());
@@ -164,7 +177,7 @@ collieApp.register(function* (shared) {
     // A 409 on the auto-fade save lands here: adopt the server document so the
     // switch reflects the winning value and becomes operable again.
     const fade = shared.$("#kb-auto-fade");
-    if (fade && data?.settings) {
+    if (fade && data?.settings && !fadeSaving) {
       fade.setAttribute("aria-checked", String(data.settings.auto_fade !== false));
       fade.disabled = false;
     }
@@ -198,15 +211,23 @@ collieApp.register(function* (shared) {
         const previous = button.getAttribute("aria-checked");
         button.setAttribute("aria-checked", String(next));
         button.disabled = true;
+        fadeSaving = true;
         try {
-          await shared.postKBSettings({ auto_fade: next });
+          const data = await shared.postKBSettings({ auto_fade: next });
+          button.setAttribute("aria-checked", String(data.settings.auto_fade !== false));
           shared.toast?.(tt("kb.saved", "已保存"));
-          button.disabled = false;
         } catch (err) {
           button.setAttribute("aria-checked", previous);
           shared.toast?.(err.message, "attn");
-          if (err.status === 409) shared.refreshKBSettingsPage?.();
-          else button.disabled = false;
+          if (err.status === 409) {
+            // Release the in-flight guard so the light patch can adopt the
+            // freshly fetched server document on this same switch.
+            fadeSaving = false;
+            await shared.refreshKBSettingsPage?.();
+          }
+        } finally {
+          fadeSaving = false;
+          if (button.isConnected) button.disabled = false;
         }
       }
     });

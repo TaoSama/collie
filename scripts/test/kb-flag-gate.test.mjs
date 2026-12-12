@@ -289,6 +289,17 @@ test("the experiment row repaints straight from the POST echo instead of waiting
   assert.match(mount.innerHTML, /data-version="3"/);
 });
 
+test("the POST echo status wins over a stale frame so the switch stays in its busy state", async () => {
+  // Frame still reports the old state while the echo already says starting:
+  // the row must follow the echo and keep the switch disabled.
+  const f = harness({ kb: true, kb_status: "on" });
+  const mount = f.shared.$("#kb-exp-mount");
+  f.shared.kbSettingsCardHTML({ settings: { enabled: true, version: 4, auto_fade: true }, status: "on" });
+  f.shared.refreshKBExperimentRow({ settings: { enabled: true, version: 5, auto_fade: true }, status: "starting" });
+  assert.match(mount.innerHTML, /id="kb-switch"[^>]*disabled/);
+  assert.match(mount.innerHTML, /pill info/);
+});
+
 test("a conflicted auto-fade save is healed by the light refresh: server value adopted and the switch operable", async () => {
   const f = harness({ kb: true });
   f.shared.autoTab = "kb";
@@ -350,6 +361,10 @@ test("the sub-page back pops its own history entry when the parent is below it, 
   assert.equal(f.shared.kbReturnScroll, true);
   assert.equal(f.shared.location.hash, "#/auto/kb/settings", "history.back leaves the hash to popstate");
 
+  // A second press before popstate arrives must not pop another entry.
+  f.shared.kbSettingsBack();
+  assert.deepEqual(f.historyBacks, [1]);
+
   // No matching parent (deep link / rewritten history): explicit navigation.
   const g = harness({ kb: true });
   g.shared.autoTab = "kb";
@@ -359,6 +374,15 @@ test("the sub-page back pops its own history entry when the parent is below it, 
   g.shared.kbSettingsBack();
   assert.deepEqual(g.historyBacks, []);
   assert.equal(g.shared.location.hash, "#/auto/kb");
+});
+
+test("entering the sub-page issues only one settings GET shared by the shell and the rules mount", async () => {
+  const f = harness({ kb: true });
+  f.shared.autoTab = "kb";
+  f.shared.location.hash = "#/auto/kb/settings";
+  await f.shared.renderKBSettingsPage();
+  const settingsGets = f.calls.filter(([p]) => p === "/api/super/kb/settings").length;
+  assert.equal(settingsGets, 1);
 });
 
 test("an engine flip while the sub-page is open updates the back label to the reachable target", async () => {
@@ -392,4 +416,8 @@ test("the unused library export and cancelled-entry i18n keys are removed and th
   const i18n = readWeb("i18n-kb.js");
   assert.doesNotMatch(i18n, /kb\.openKb|kb\.openMapShort/);
   assert.doesNotMatch(i18n, /本页不重复放置|duplicated on this page/);
+  // The inline fallback must carry the trimmed copy too, not just the catalog.
+  const page = readWeb("app-kb-settings-page.js");
+  assert.doesNotMatch(page, /本页不重复放置|duplicated on this page/);
+  assert.match(page, /统一管理/);
 });
