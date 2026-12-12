@@ -62,9 +62,22 @@ case "$(uname -m)" in
 esac
 chmod 755 "$asset"
 [[ "$(./"$asset" version)" == "collie $version" ]] || fail 30 'candidate version mismatch'
-initial=$(api '/api/version?refresh=1') || fail 20 'cannot read hub version'
-jq -e --arg v "$version" '.latest == $v and all(.machines[]; .online == true)' <<<"$initial" >/dev/null ||
-  fail 30 'target must be the latest published release and every machine must be online'
+current_release() {
+  local latest snapshot deadline=$((SECONDS + 65))
+  while (( SECONDS < deadline )); do
+    snapshot=$(api '/api/version?refresh=1') || fail 20 'cannot read hub version'
+    latest=$(jq -er .latest <<<"$snapshot")
+    if [[ "$latest" == "$version" ]]; then printf '%s\n' "$snapshot"; return; fi
+    if [[ -n "$latest" && "$(printf '%s\n' "$latest" "$version" | sort -V | tail -1)" == "$latest" ]]; then
+      fail 30 "target is older than current release $latest"
+    fi
+    sleep 5
+  done
+  fail 20 "hub has not seen release $version"
+}
+initial=$(current_release)
+jq -e 'all(.machines[]; .online == true)' <<<"$initial" >/dev/null ||
+  fail 30 'every machine must be online'
 while IFS= read -r current; do
   [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 30 "unsupported installed version $current"
   [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$version" ]] ||

@@ -1,6 +1,7 @@
 """Deploy a published Duomu desktop release through the hub."""
 import argparse
 import hashlib
+import os
 import re
 import shlex
 import subprocess
@@ -33,7 +34,12 @@ def stage(version, directory):
         output("git", "ls-remote", "--exit-code", "--tags", "origin", tag, tag + "^{}").decode().splitlines()
     )
     revision = refs.get(tag + "^{}", refs[tag])
-    run("git", "merge-base", "--is-ancestor", revision, "origin/main")
+    ancestry = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", revision, "origin/main"], cwd=ROOT,
+    )
+    if ancestry.returncode == 1:
+        raise ValueError(f"tag {version} is outside origin/main")
+    ancestry.check_returncode()
     release = output("gh", "release", "view", version, "--repo", REPO,
                      "--json", "isDraft,isPrerelease", "--jq", ".isDraft or .isPrerelease")
     if release.strip() != b"false":
@@ -67,11 +73,16 @@ def stage(version, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version")
-    parser.add_argument("--ssh", required=True, help="OpenSSH host or alias for the hub")
-    parser.add_argument("--hub-addr", required=True, help="hub loopback address, for example 127.0.0.1:17789")
-    parser.add_argument("--url", required=True, help="public HTTPS origin of the hub")
+    parser.add_argument("--ssh", default=os.getenv("COLLIE_DEPLOY_SSH"),
+                        help="OpenSSH host or alias (defaults to COLLIE_DEPLOY_SSH)")
+    parser.add_argument("--hub-addr", default=os.getenv("COLLIE_DEPLOY_HUB_ADDR"),
+                        help="hub loopback listener (defaults to COLLIE_DEPLOY_HUB_ADDR)")
+    parser.add_argument("--url", default=os.getenv("COLLIE_DEPLOY_URL"),
+                        help="public HTTPS origin (defaults to COLLIE_DEPLOY_URL)")
     parser.add_argument("--dry-run", action="store_true", help="check readiness without restarting or updating")
     args = parser.parse_args()
+    if not (args.ssh and args.hub_addr and args.url):
+        parser.error("configure the hub SSH alias, loopback address and public origin")
     if not VERSION.fullmatch(args.version):
         parser.error("expected a version like v2026.1212.1")
     if not re.fullmatch(r"(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}", args.hub_addr):
