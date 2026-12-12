@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { git, initRepo, makeCommit, makeTempRoot, tag } from "./release-publish-harness.mjs";
+
+const scripts = fileURLToPath(new URL("../", import.meta.url));
+const released = "v2026.1212.1";
+const current = "v2026.1212.3";
+const install = "Install the desktop apps.";
+const marker = "<!-- duomu-release:ci-install-only -->";
+
+function fixture(t, { review = "approve", edited = false } = {}) {
+  const temp = makeTempRoot(t, "duomu-notes-");
+  const repo = path.join(temp, "checkout");
+  const scriptsDir = path.join(repo, "scripts");
+  const bin = path.join(temp, "bin");
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  fs.mkdirSync(bin);
+  for (const name of ["release-backfill.mjs", "release-copy.mjs", "release-notes.mjs"]) {
+    fs.copyFileSync(path.join(scripts, name), path.join(scriptsDir, name));
+  }
+
+  initRepo(repo);
+  makeCommit(repo, "chore: add release tools");
+  tag(repo, released);
+  makeCommit(repo, "fix(web): retain desktop search filters");
+  tag(repo, "v2026.1212.2"); // exists in Git but was never published
+  makeCommit(repo, "fix(web): restore saved desktop search");
+  tag(repo, current);
+  const bare = path.join(temp, "origin.git");
+  initRepo(bare);
+  git(["remote", "add", "origin", bare], repo);
+  git(["push", "origin", "HEAD:main", "--tags"], repo);
+
+  const pending = {
+    tag_name: current, id: 2, author: { login: "github-actions[bot]" }, body: marker + "\n\n" + install,
+  };
+  const bodyLog = path.join(temp, "edited");
+  const hookLog = path.join(temp, "hook");
+  const promptLog = path.join(temp, "review-prompt");
+  function stub(name, code) {
+    fs.writeFileSync(path.join(bin, name), "#!/usr/bin/env node\n" + code, { mode: 0o755 });
+  }
+  stub("gh", `
+    const fs = require("node:fs");
+    const args = process.argv.slice(2);
+    if (args.includes("--paginate")) {
+      console.log(JSON.stringify([[{tag_name: ${JSON.stringify(released)}, id: 1}, ${JSON.stringify(pending)}]]));
+    } else if (args[0] === "api") {
+      console.log(JSON.stringify(${JSON.stringify(edited ? { ...pending, body: "Written by a maintainer" } : pending)}));
+    } else if (args[0] === "release" && args[1] === "edit" && args[2] === ${JSON.stringify(current)}) {
+      fs.writeFileSync(${JSON.stringify(bodyLog)}, fs.readFileSync(0, "utf8"));
+    } else {
+      process.exit(2);
+    }
+  `);
+  stub("claude", `
+    const fs = require("node:fs");
+    const args = process.argv.slice(2);
+    const schema = JSON.parse(args[args.indexOf("--json-schema") + 1]);
+    const input = fs.readFileSync(0, "utf8");
+    if (schema.properties.approved) {
+      fs.writeFileSync(${JSON.stringify(promptLog)}, input);
+      const approved = ${JSON.stringify(review)} === "approve";
+      console.log(JSON.stringify({structured_output: {approved, issues: approved ? [] : ["wrong platform"]}}));
+    } else {
+      const zh = [{kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。"}];
+      const en = [{kind: "fix", title: "Retain search filters", description: "Restore saved desktop searches."}];
+      console.log(JSON.stringify({structured_output: {zh, en}}));
+    }
+  `);
+  stub("collie", `
+    const fs = require("node:fs");
+    fs.appendFileSync(${JSON.stringify(hookLog)}, fs.readFileSync(0, "utf8") + "\\n");
+    console.log('{"ok":true,"action":"respond"}');
+  `);
+  function run() {
+    return spawnSync(process.execPath, ["scripts/release-backfill.mjs", "--state-dir", temp], {
+      cwd: repo, encoding: "utf8", env: {
+        ...process.env, PATH: bin + path.delimiter + process.env.PATH,
+        COLLIE_RELEASE_CLAUDE_BIN: path.join(bin, "claude"),
+        COLLIE_RELEASE_NOTES_REPORTER: path.join(bin, "collie"),
+      },
+    });
+  }
+  return { run, bodyLog, hookLog, promptLog };
+}
+
+test("backfill reviews the actual published range and edits with bilingual notes", t => {
+  const fx = fixture(t);
+  const result = fx.run();
+  assert.equal(result.status, 0, result.stderr);
+  const prompt = fs.readFileSync(fx.promptLog, "utf8");
+  assert.match(prompt, /retain desktop search filters/);
+  assert.match(prompt, /restore saved desktop search/);
+  const body = fs.readFileSync(fx.bodyLog, "utf8");
+  assert.match(body, /duomu-release:zh/);
+  assert.match(body, /duomu-release:en/);
+  assert.ok(body.endsWith(install));
+  assert.equal(fs.existsSync(fx.hookLog), false);
+});
+
+test("semantic refusal keeps install notes and reports once", t => {
+  const fx = fixture(t, { review: "refuse" });
+  const failed = fx.run();
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /wrong platform/);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+  assert.equal(fx.run().status, 0);
+  const reports = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n");
+  assert.equal(reports.length, 1);
+  assert.match(reports[0], /BLOCKED.*v2026\.1212\.3/);
+});
+
+test("backfill preserves notes edited by a maintainer during review", t => {
+  const fx = fixture(t, { edited: true });
+  const result = fx.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+});

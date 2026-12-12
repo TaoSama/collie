@@ -1,0 +1,12 @@
+[Unit]
+Description=Check and backfill Duomu desktop release notes
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/duomu/release-notes.env
+StateDirectory=duomu-release-notes
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=15min
+ExecStart=/usr/bin/env node ${DUOMU_RELEASE_CHECKOUT}/scripts/release-backfill.mjs

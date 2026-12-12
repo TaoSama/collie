@@ -258,7 +258,7 @@ export function parseClaudeOutput(stdout) {
   throw new ReleaseCopyError("Claude CLI 输出缺少 structured_output/result 结构化结果");
 }
 
-export function claudeArgs() {
+export function claudeArgs(schema = COPY_SCHEMA) {
   return [
     "-p",
     "--output-format",
@@ -266,7 +266,7 @@ export function claudeArgs() {
     "--no-session-persistence",
     "--restricted",
     "--json-schema",
-    JSON.stringify(COPY_SCHEMA),
+    JSON.stringify(schema),
   ];
 }
 
@@ -287,7 +287,7 @@ export function invokeClaude(prompt, options = {}) {
     let timedOut = false;
     let overflow = false;
 
-    const child = spawn(bin, claudeArgs(), {
+    const child = spawn(bin, claudeArgs(options.schema), {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });

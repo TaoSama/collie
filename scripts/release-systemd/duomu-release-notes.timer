@@ -1,0 +1,9 @@
+[Unit]
+Description=Poll for Duomu desktop releases that need notes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+
+[Install]
+WantedBy=timers.target
