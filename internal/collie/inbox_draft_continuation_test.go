@@ -190,6 +190,17 @@ func TestDraftRouterYieldsAndResumesOriginalChat(t *testing.T) {
 		strings.Contains(prompt, "Only for review") {
 		t.Fatalf("wrong continuation prompt: %s", prompt)
 	}
+	fake.mu.Lock()
+	fake.panes[pane].status = "idle"
+	fake.mu.Unlock()
+	sp.mu.Lock()
+	sp.routerTurn.LastAt = time.Now().Add(-5 * time.Second) // past the Router settlement grace
+	sp.mu.Unlock()
+	sp.tick(t.Context())
+	delivered, err := triggerByID(sp.db, r.ID)
+	if err != nil || delivered == nil || delivered.Status != "delivered" {
+		t.Fatalf("Router did not receive the continuation: %+v, %v", delivered, err)
+	}
 	e, warning := sp.Reply(mainThread, "Draft ready for review", r.ID, nil)
 	if e == nil || e.Re == nil || e.Re.Entry != entry.ID || warning != "" {
 		t.Fatalf("reply did not quote original chat entry: %+v %q", e, warning)
