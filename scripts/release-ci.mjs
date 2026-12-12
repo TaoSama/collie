@@ -13,21 +13,29 @@ const assets = [
 ];
 const manifest = assets.at(-1);
 const repo = process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
+const releaseFields = "{tag_name,draft,prerelease,assets:[.assets[] | " +
+  `select(.name as $name | ${JSON.stringify(assets)} | index($name) != null) | {id,name,state,size,digest}]}`;
 
-function command(program, args, absent404 = false) {
-  const result = spawnSync(program, args, { encoding: "utf8", timeout: 180_000 });
+function command(program, args, { absent404 = false, write = false } = {}) {
+  const result = spawnSync(program, args, {
+    encoding: "utf8", timeout: 180_000,
+    stdio: write ? ["ignore", "ignore", "inherit"] : "pipe",
+  });
   if (result.error) throw result.error;
   if (result.status === 0) return result.stdout;
   if (absent404 && /^HTTP\/\S+ 404\b/.test(result.stdout)) return null;
-  throw new Error(`${program} ${args.slice(0, 2).join(" ")}: ${result.stderr.trim() || result.signal || result.status}`);
+  throw new Error(`${program} ${args.slice(0, 2).join(" ")}: ${result.stderr?.trim() || result.signal || result.status}`);
 }
 
 function release(tag) {
-  const output = command("gh", ["api", "--include", `repos/${repo}/releases/tags/${tag}`], true);
+  const output = command("gh", ["api", "--include", `repos/${repo}/releases/tags/${tag}`, "--jq", releaseFields],
+    { absent404: true });
   if (output === null) {
     // The tag endpoint can omit drafts. List including drafts with the write token.
-    const pages = command("gh", ["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`]);
-    return JSON.parse(pages).flat().find(item => item.tag_name === tag);
+    // Filter each page in gh so neither gh nor Node accumulates release history.
+    const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | ${releaseFields}`;
+    const match = command("gh", ["api", "--paginate", `repos/${repo}/releases?per_page=100`, "--jq", filter]).trim();
+    return match ? JSON.parse(match) : null;
   }
   return JSON.parse(output.slice(output.match(/\r?\n\r?\n/).index).trim());
 }
@@ -77,11 +85,11 @@ async function digest(name) {
 }
 
 function upload(tag, name) {
-  command("gh", ["release", "upload", tag, `dist/${name}`, "--repo", repo]);
+  command("gh", ["release", "upload", tag, `dist/${name}`, "--repo", repo], { write: true });
 }
 
 function remove(asset) {
-  command("gh", ["api", "--method", "DELETE", `repos/${repo}/releases/assets/${asset.id}`]);
+  command("gh", ["api", "--method", "DELETE", `repos/${repo}/releases/assets/${asset.id}`], { write: true });
 }
 
 async function publish(tag, revision, notes) {
@@ -109,9 +117,12 @@ async function publish(tag, revision, notes) {
     try {
       let item = release(tag);
       if (complete(item, hashes)) return;
+      // A complete manual release can have different signed bytes. Only repair
+      // a complete release when its manifest identifies this candidate.
+      if (complete(item) && item.assets.find(asset => asset.name === manifest).digest !== hashes.get(manifest)) return;
       if (!item) {
         command("gh", ["release", "create", tag, "--draft", "--verify-tag", "--repo", repo,
-          "--title", `Duomu ${tag}`, "--notes", notes]);
+          "--title", `Duomu ${tag}`, "--notes", notes], { write: true });
         item = release(tag);
         if (!item) throw new Error("draft is not visible yet");
       }
@@ -128,7 +139,7 @@ async function publish(tag, revision, notes) {
         }
         upload(tag, manifest);
       }
-      if (item.draft) command("gh", ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo]);
+      if (item.draft) command("gh", ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo], { write: true });
       if (!complete(release(tag), hashes)) throw new Error(`release ${tag} assets do not match the candidate`);
       return;
     } catch (error) {
