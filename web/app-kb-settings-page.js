@@ -47,10 +47,14 @@ collieApp.register(function* (shared) {
     return { hash: "#/auto/kb", label: tt("kb.backToLibrary", "返回档案库") };
   }
 
+  // Steady on carries no colored pill: the engine state is already expressed
+  // by the visible tab and the experiment-row switch, mirroring the row's own
+  // rule. Off/starting/stopping/error keep their single status point here.
+  // The live frame is the authoritative status; the GET document can lag a
+  // frame flip by one poll, so it only fills in when no frame is present.
   function statusPillHTML(data) {
-    // While the engine is on but no settings document has loaded yet, present
-    // the running tone instead of a misleading "off".
-    const status = data?.status || (shared.kbOn() ? "on" : "off");
+    const status = shared.sup?.kb_status || data?.status || "off";
+    if (status === "on") return "";
     const meta = shared.kbHelpers.statusMeta(status);
     return `<span class="pill ${meta.tone}" id="kb-sets-pill">${esc(meta.text)}</span>`;
   }
@@ -66,6 +70,13 @@ collieApp.register(function* (shared) {
     if (shared.prevHistoryHash?.() === target.hash) {
       backPending = true;
       history.back();
+    } else if (shared.replaceHash) {
+      // No matching parent (deep link / rewritten history), or the engine went
+      // off and the gated library can no longer be the target. Replace the
+      // sub-page entry itself rather than pushing over it, so browser back can
+      // never reopen a sub-page that was just taken away by the gate.
+      shared.replaceHash(target.hash);
+      shared.route?.();
     } else {
       location.hash = target.hash;
     }
@@ -133,7 +144,7 @@ collieApp.register(function* (shared) {
         <button type="button" class="btn small ghost" id="kb-sets-back">${ico("chevron-left")}<span id="kb-sets-back-label">${esc(target.label)}</span></button>
         <h2>${esc(tt("kb.settingsTitle", "知识库设置"))}</h2>
         <span style="flex:1"></span>
-        ${statusPillHTML(data)}
+        <span id="kb-sets-pill-slot">${statusPillHTML(data)}</span>
       </div>
       <div class="kb-sets-scroll">
         <div class="kb-sets-inner">
@@ -170,8 +181,8 @@ collieApp.register(function* (shared) {
     const banner = inner?.querySelector("#kb-sets-off");
     if (inner && !shared.kbOn() && !banner) inner.insertAdjacentHTML("afterbegin", offBannerHTML());
     else if (banner && shared.kbOn()) banner.remove();
-    const pill = root.querySelector("#kb-sets-pill");
-    if (pill) pill.outerHTML = statusPillHTML(data);
+    const pillSlot = root.querySelector("#kb-sets-pill-slot");
+    if (pillSlot) pillSlot.innerHTML = statusPillHTML(data);
     const backLabel = shared.$("#kb-sets-back-label");
     if (backLabel) backLabel.textContent = backTarget().label;
     // A 409 on the auto-fade save lands here: adopt the server document so the

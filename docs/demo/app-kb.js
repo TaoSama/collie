@@ -368,6 +368,8 @@ collieApp.register(function* (shared) {
         </div>
         <div class="kb-exp-acts">
           ${pill}
+          ${status === "on" ? `<button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button>
+            <button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button>` : ""}
           <button type="button" class="btn ghost small" id="kb-exp-settings">${esc(tt("kb.expSettings", "设置"))}</button>
           <button type="button" id="kb-switch" class="switch" role="switch"
             aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
@@ -439,6 +441,12 @@ collieApp.register(function* (shared) {
       if (!button) return;
       if (button.id === "kb-exp-settings") {
         shared.openKBSettings?.("settings");
+        return;
+      }
+      if (button.id === "kb-open-tab" || button.id === "kb-open-map") {
+        const target = button.id === "kb-open-map" ? "#/auto/kb/map" : "#/auto/kb";
+        shared.replaceHash?.(target);
+        shared.route?.();
         return;
       }
       if (button.id !== "kb-switch" || button.disabled) return;

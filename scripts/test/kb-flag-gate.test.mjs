@@ -168,6 +168,8 @@ test("the experiment row carries the switch, a settings entry and no inline expa
   assert.doesNotMatch(off, /id="kb-auto-fade"/, "auto-fade lives on the sub-page, not the row");
   assert.doesNotMatch(off, /id="kb-retry"/, "retry lives on the sub-page");
   assert.doesNotMatch(off, /kb-set-status/, "stable state shows no status pill");
+  assert.doesNotMatch(off, /id="kb-open-tab"/, "the library shortcut stays hidden while the engine is off");
+  assert.doesNotMatch(off, /id="kb-open-map"/);
 
   const on = shared.kbSettingsCardHTML({
     settings: { enabled: true, version: 3, auto_fade: false },
@@ -176,6 +178,12 @@ test("the experiment row carries the switch, a settings entry and no inline expa
   assert.match(on, /aria-checked="true"/);
   assert.match(on, /data-version="3"/);
   assert.doesNotMatch(on, /pill/, "the stable on state still shows no pill");
+  // The two main-line quick entries live in their original card and render
+  // only while the engine is on.
+  assert.match(on, /id="kb-open-tab"/);
+  assert.match(on, /id="kb-open-map"/);
+  assert.ok(on.indexOf("kb-open-tab") < on.indexOf("kb-open-map"));
+  assert.ok(on.indexOf("kb-open-map") < on.indexOf("kb-exp-settings"));
 
   const busy = shared.kbSettingsCardHTML({
     settings: { enabled: true, version: 3 },
@@ -183,6 +191,8 @@ test("the experiment row carries the switch, a settings entry and no inline expa
   });
   assert.match(busy, /class="pill info"/);
   assert.match(busy, /id="kb-switch"[^>]*disabled/);
+  // Transient states are not "on": the shortcuts do not show mid-transition.
+  assert.doesNotMatch(busy, /id="kb-open-tab"/);
 });
 
 test("switch and auto-fade saves each post the full document and never reset each other", async () => {
@@ -365,15 +375,89 @@ test("the sub-page back pops its own history entry when the parent is below it, 
   f.shared.kbSettingsBack();
   assert.deepEqual(f.historyBacks, [1]);
 
-  // No matching parent (deep link / rewritten history): explicit navigation.
+  // No matching parent (deep link / rewritten history): the sub-page entry is
+  // replaced in place instead of pushed over, so browser back cannot land on
+  // the just-left sub-page.
   const g = harness({ kb: true });
+  const replaces = [];
+  g.shared.replaceHash = (hash) => replaces.push(hash);
   g.shared.autoTab = "kb";
   g.shared.location.hash = "#/auto/kb/settings";
   g.history.state = { kbSettingsReturn: "library" };
   g.shared.prevHistoryHash = () => "#/auto/timers";
   g.shared.kbSettingsBack();
   assert.deepEqual(g.historyBacks, []);
-  assert.equal(g.shared.location.hash, "#/auto/kb");
+  assert.deepEqual(replaces, ["#/auto/kb"]);
+  assert.equal(g.shared.location.hash, "#/auto/kb/settings", "replaceState, not a hash push");
+});
+
+test("after the engine gate takes the library away, back replaces the sub-page entry so it cannot be reopened", () => {
+  // Entered from the library while on, then the engine flips off. Back must
+  // land on settings by replacing the sub-page entry; pushing a third entry
+  // would let browser back reopen this sub-page.
+  const f = harness({ kb: true });
+  const replaces = [];
+  f.shared.replaceHash = (hash) => replaces.push(hash);
+  let routed = 0;
+  f.shared.route = () => { routed++; };
+  f.shared.autoTab = "kb";
+  f.shared.location.hash = "#/auto/kb/settings";
+  f.history.state = { kbSettingsReturn: "library" };
+  f.shared.prevHistoryHash = () => "#/auto/kb";
+
+  // The frame closes the engine while the sub-page stays mounted.
+  f.shared.sup.kb = false;
+  f.shared.sup.kb_status = "off";
+  assert.equal(f.shared.kbOn(), false);
+  f.shared.kbSettingsBack();
+  assert.deepEqual(f.historyBacks, [], "the gated library entry is not popped");
+  assert.deepEqual(replaces, ["#/auto/settings"], "the sub-page entry is replaced with the settings hash");
+  assert.equal(routed, 1);
+  assert.equal(f.shared.location.hash, "#/auto/kb/settings", "no location.hash push left a back-reachable sub-page");
+  assert.equal(f.shared.kbReturnScroll, true);
+});
+
+test("the sub-page bar shows no steady green pill but keeps off, transitional and error status points", async () => {
+  const on = harness({ kb: true, kb_status: "on" });
+  on.shared.autoTab = "kb";
+  on.shared.location.hash = "#/auto/kb/settings";
+  await on.shared.renderKBSettingsPage();
+  const onHTML = on.hosts.get("auto-body").innerHTML;
+  assert.doesNotMatch(onHTML, /id="kb-sets-pill"/, "steady on renders no green badge");
+  assert.match(onHTML, /id="kb-sets-pill-slot"/, "the status slot stays mounted");
+  assert.match(onHTML, /id="kb-auto-fade"/);
+
+  const off = harness({ kb: false, kb_status: "off" });
+  off.shared.autoTab = "kb";
+  off.shared.location.hash = "#/auto/kb/settings";
+  await off.shared.renderKBSettingsPage();
+  assert.match(off.hosts.get("auto-body").innerHTML, /<span class="pill off" id="kb-sets-pill">/);
+
+  const err = harness({ kb: false, kb_status: "error" });
+  err.shared.api = async (path) => {
+    if (path === "/api/super/kb/settings") {
+      return { settings: { enabled: false, version: 2, auto_fade: true }, status: "error", status_error: "boom" };
+    }
+    return {};
+  };
+  err.shared.autoTab = "kb";
+  err.shared.location.hash = "#/auto/kb/settings";
+  await err.shared.renderKBSettingsPage();
+  assert.match(err.hosts.get("auto-body").innerHTML, /<span class="pill bad" id="kb-sets-pill">/);
+
+  // A later frame can re-insert a pill into the persistent slot.
+  on.shared.api = async (path) => {
+    if (path === "/api/super/kb/settings") {
+      return { settings: { enabled: true, version: 3, auto_fade: true }, status: "error", status_error: "boom" };
+    }
+    return {};
+  };
+  const slot = { innerHTML: "" };
+  on.shared.$("#kb-settings-page").querySelector = (sel) => (sel === "#kb-sets-pill-slot" ? slot : null);
+  on.shared.sup.kb_status = "error";
+  await on.shared.refreshKBSettingsPage();
+  assert.match(slot.innerHTML, /id="kb-sets-pill"/);
+  assert.match(slot.innerHTML, /pill bad/);
 });
 
 test("entering the sub-page issues only one settings GET shared by the shell and the rules mount", async () => {
@@ -405,16 +489,31 @@ test("the mobile breakpoint stacks the experiment row and gives the rules action
   assert.match(mobile, /\.kb-exp-acts\s*\{[^}]*width:\s*100%[^}]*justify-content:\s*flex-end/);
   assert.match(mobile, /\.kb-set-actions \.btn\.small::before/);
   assert.match(mobile, /width:\s*44px;\s*height:\s*44px/);
+  // The save button group keeps its size and right alignment, and
+  // wraps whole instead of squeezing when the narrow bar cannot fit.
+  assert.match(mobile, /\.kb-set-actions\s*>\s*div\s*\{[^}]*flex:\s*none[^}]*margin-left:\s*auto/);
   // No 44px size declaration may live outside the mobile block (padding uses
   // the token elsewhere but is not a control dimension).
   assert.doesNotMatch(css.slice(0, mediaAt), /(?:min-)?(?:height|width):\s*44px/);
 });
 
-test("the unused library export and cancelled-entry i18n keys are removed and the general copy drops its self-reference", () => {
-  const lib = readWeb("app-kb-library.js");
-  assert.doesNotMatch(lib, /get kbGoSettings/);
+test("the restored experiment-card shortcuts keep their main-line navigation contract", () => {
+  const src = readWeb("app-kb.js");
+  assert.match(src, /id="kb-open-tab"/);
+  assert.match(src, /id="kb-open-map"/);
+  assert.match(src, /button\.id === "kb-open-tab" \|\| button\.id === "kb-open-map"/);
+  assert.match(src, /"#\/auto\/kb\/map" : "#\/auto\/kb"/);
+  // The route pipeline owns the tab switch and repaint: no hand-rolled
+  // autoTab mutation next to the standard replaceHash/route pairing.
+  assert.match(src, /shared\.replaceHash\?\.\(target\);\s*\n\s*shared\.route\?\.\(\)/);
+  assert.doesNotMatch(src, /kb-open-tab[\s\S]{0,400}shared\.autoTab = "kb"/);
   const i18n = readWeb("i18n-kb.js");
-  assert.doesNotMatch(i18n, /kb\.openKb|kb\.openMapShort/);
+  assert.match(i18n, /"kb\.openKb":\s*\["打开知识库", "Open knowledge base"\]/);
+  assert.match(i18n, /"kb\.openMapShort":\s*\["打开知识导图", "Open knowledge map"\]/);
+});
+
+test("the general copy keeps its trimmed wording and no self-referential line survives", () => {
+  const i18n = readWeb("i18n-kb.js");
   assert.doesNotMatch(i18n, /本页不重复放置|duplicated on this page/);
   // The inline fallback must carry the trimmed copy too, not just the catalog.
   const page = readWeb("app-kb-settings-page.js");

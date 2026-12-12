@@ -123,6 +123,8 @@
     "kb.experimentTitle": ["知识库", "Knowledge base"],
     "kb.experimentDesc": ["开启后，Collie 按规则从聊天和文档中沉淀项目、主题与人物档案。关闭时不读取新内容、不调用模型，已有档案保留。", "When enabled, Collie distills projects, topics and people from chats and documents under its collection rules. When off, nothing new is read or sent to a model; existing archives are kept."],
     "kb.expSettings": ["设置", "Settings"],
+    "kb.openKb": ["打开知识库", "Open knowledge base"],
+    "kb.openMapShort": ["打开知识导图", "Open knowledge map"],
     "kb.settingsTitle": ["知识库设置", "Knowledge base settings"],
     "kb.settingsGeneral": ["通用", "General"],
     "kb.settingsGeneralDesc": ["引擎开关在「自动化 › 设置 › 实验性功能」统一管理。", "The engine switch is managed under Automation › Settings › Experiments."],

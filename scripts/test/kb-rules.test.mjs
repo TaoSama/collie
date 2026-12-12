@@ -198,12 +198,14 @@ test("rule events are delegated from the sub-page container and redraws stay ins
   assert.doesNotMatch(source, /root\.innerHTML/);
 });
 
-test("the sub-page shows one status pill in its bar and the general card keeps auto-fade", async () => {
+test("the sub-page bar shows no steady-state badge but keeps the auto-fade control", async () => {
   const { shared, hosts } = rulesFixture();
   await shared.renderKBSettingsPage();
   const html = hosts.get("auto-body").innerHTML;
-  assert.match(html, /<span class="pill ok" id="kb-sets-pill">Running<\/span>/, "the running state renders in the top bar");
-  assert.equal((html.match(/class="pill /g) || []).length, 1, "only one status pill on the page");
+  // Steady on carries no green pill; the status slot stays mounted so a later
+  // off/error frame can insert the single status point without a rebuild.
+  assert.doesNotMatch(html, /id="kb-sets-pill"/, "the running state renders no green badge");
+  assert.match(html, /id="kb-sets-pill-slot"/);
   assert.match(html, /id="kb-auto-fade"/);
   assert.match(html, /id="kb-sets-back"/);
   assert.doesNotMatch(html, /id="kb-switch"/, "the engine switch is not duplicated on the sub-page");
@@ -211,6 +213,8 @@ test("the sub-page shows one status pill in its bar and the general card keeps a
 
 test("an error state keeps the single pill in the bar and puts only text plus retry in the card", async () => {
   const f = rulesFixture();
+  // The live frame is the authoritative status source for the bar pill.
+  f.shared.sup.kb_status = "error";
   f.shared.api = async (path) => {
     if (path === "/api/super/kb/settings") {
       return { settings: { enabled: false, version: 2, auto_fade: true }, status: "error", status_error: "engine boom" };
