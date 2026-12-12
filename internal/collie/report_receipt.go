@@ -37,13 +37,16 @@ var (
 )
 
 type reportRequest struct {
-	Protocol  string
-	Principal string
-	RequestID string
-	Worker    string
-	Pane      string
-	Text      string
-	Re        string
+	Protocol         string
+	Principal        string
+	AuthPrincipal    string
+	RequestID        string
+	InstanceID       string
+	Worker           string
+	WorkerGeneration string
+	Pane             string
+	Text             string
+	Re               string
 }
 
 func (r reportRequest) keyed() bool {
@@ -51,12 +54,21 @@ func (r reportRequest) keyed() bool {
 }
 
 func (r reportRequest) digest() string {
-	data, _ := json.Marshal(struct {
+	var value any = struct {
 		Worker string `json:"worker"`
 		Pane   string `json:"pane"`
 		Text   string `json:"text"`
 		Re     string `json:"re"`
-	}{r.Worker, r.Pane, r.Text, r.Re})
+	}{r.Worker, r.Pane, r.Text, r.Re}
+	if r.Protocol == reportV2Protocol {
+		// The worker name is only a consistency check in V2. The authenticated
+		// instance and report ID own the deduplication key.
+		value = [2]string{r.Text, r.Re}
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -65,6 +77,7 @@ type reportReceipt struct {
 	Protocol         string
 	Principal        string
 	RequestID        string
+	InstanceID       string
 	Digest           string
 	WorkerName       string
 	WorkerGeneration string
@@ -74,7 +87,7 @@ type reportReceipt struct {
 }
 
 func (r *reportReceipt) response(replayed bool) map[string]any {
-	return map[string]any{
+	response := map[string]any{
 		"ok":          true,
 		"request_id":  r.RequestID,
 		"trigger_id":  r.TriggerID,
@@ -82,6 +95,11 @@ func (r *reportReceipt) response(replayed bool) map[string]any {
 		"accepted_at": r.AcceptedAt,
 		"replayed":    replayed,
 	}
+	if r.InstanceID != "" {
+		response["instance_id"] = r.InstanceID
+		response["report_id"] = r.RequestID
+	}
+	return response
 }
 
 func reportPrincipal(master bool, d *Device) string {
@@ -114,6 +132,9 @@ func (sp *Super) replayReportLocked(req reportRequest) (*reportReceipt, bool, er
 		return nil, false, err
 	}
 	rec.AcceptedAt = time.Unix(0, accepted)
+	if rec.Protocol == reportV2Protocol {
+		rec.InstanceID = rec.Principal
+	}
 	if rec.Digest != req.digest() {
 		return nil, false, errReportRequestConflict
 	}
@@ -132,12 +153,24 @@ func writeReportReceipt(tx *sql.Tx, rec *reportReceipt) error {
 }
 
 func (sp *Super) pruneReportReceipts(now time.Time) error {
-	_, err := sp.db.Exec(`DELETE FROM report_receipts WHERE accepted_at < ?`, now.Add(-reportReceiptRetention).UnixNano())
-	return err
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cutoff := now.Add(-reportReceiptRetention).UnixNano()
+	if _, err := tx.Exec(`DELETE FROM report_receipts WHERE accepted_at < ?`, cutoff); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM worker_instances WHERE created_at < ? AND NOT EXISTS
+		(SELECT 1 FROM workers WHERE json_extract(workers.data,'$.instance_id')=worker_instances.instance_id)`, cutoff); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Server) superReportCapabilities(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"request_id": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"request_id": true, "report_v2": true})
 }
 
 func reportHTTPError(w http.ResponseWriter, err error) {

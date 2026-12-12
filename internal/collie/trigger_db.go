@@ -50,7 +50,10 @@ func writeWorker(tx *sql.Tx, w *Worker) error {
 	}
 	_, err = tx.Exec(`INSERT INTO workers(name,created_at,data) VALUES(?,?,?)
 		ON CONFLICT(name) DO UPDATE SET data=excluded.data`, w.Name, w.CreatedAt.Unix(), string(data))
-	return err
+	if err != nil {
+		return err
+	}
+	return writeWorkerInstance(tx, w)
 }
 
 func (sp *Super) persistTriggerLocked(tx *sql.Tx, t *Trigger, th *Thread) error {

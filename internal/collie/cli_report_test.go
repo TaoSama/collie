@@ -79,6 +79,13 @@ func TestCLIReportRetriesLostResponseWithSameUUID(t *testing.T) {
 	}
 }
 
+func TestCLIReportDedupSupportedForLeaderCapability(t *testing.T) {
+	t.Setenv(leaderCapabilityEnv, "leader-1.capability")
+	if !cliReportDedupSupported() {
+		t.Fatal("Leader report ID deduplication was not recognized")
+	}
+}
+
 func TestCLIReportDoesNotRetryExplicitRejection(t *testing.T) {
 	var posts, gets int
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

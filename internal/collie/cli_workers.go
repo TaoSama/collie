@@ -132,6 +132,9 @@ func cliReport(args []string) error {
 		}
 		requestID = id.String()
 	}
+	if instance := strings.TrimSpace(os.Getenv(workerInstanceEnv)); instance != "" {
+		return cliReportV2(reportRequest{InstanceID: instance, RequestID: requestID, Worker: *worker, Text: t, Re: *re})
+	}
 	body := map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "request_id": requestID, "re": *re}
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -160,6 +163,11 @@ func cliPostReport(payload []byte, requestID string) error {
 }
 
 func cliReportDedupSupported() bool {
+	if _, scoped := os.LookupEnv(leaderCapabilityEnv); scoped {
+		// The Leader endpoint already deduplicates report IDs. A capability GET
+		// would be rewritten into an empty Leader report and rejected.
+		return true
+	}
 	out, err := cliCall(http.MethodGet, "/api/super/report", nil)
 	if err != nil {
 		return false

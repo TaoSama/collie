@@ -81,6 +81,14 @@ type cliTransportError struct{ err error }
 func (e *cliTransportError) Error() string { return e.err.Error() }
 func (e *cliTransportError) Unwrap() error { return e.err }
 
+type cliHTTPError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *cliHTTPError) Error() string { return e.Message }
+
 // cliDo makes one request to the hub; size is the body's length (-1 unknown).
 func cliDo(method, path string, rd io.Reader, size int64, contentType string, wait time.Duration) ([]byte, error) {
 	var base, tok string
@@ -125,11 +133,17 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 		return nil, &cliTransportError{err}
 	}
 	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		if json.Unmarshal(out, &e) == nil && e.Error != "" {
-			return nil, fmt.Errorf("%s", e.Error)
+		var e struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
-		return nil, fmt.Errorf("%s", strings.TrimSpace(string(out)))
+		httpErr := &cliHTTPError{Status: resp.StatusCode}
+		if json.Unmarshal(out, &e) == nil && e.Error != "" {
+			httpErr.Code, httpErr.Message = e.Code, e.Error
+		} else {
+			httpErr.Message = strings.TrimSpace(string(out))
+		}
+		return nil, httpErr
 	}
 	return out, nil
 }
