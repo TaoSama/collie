@@ -245,6 +245,30 @@ func TestAutoPickTaskWaitRebindInvalidatesFiredDecision(t *testing.T) {
 	}
 }
 
+func TestAutoPickCorrectionRejectsInvalidatedDecision(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	entry := createTestAutoPick(t, sp, "任务改绑后旧代选不能再改选")
+	now := sp.now()
+	changeTask(t, sp, now, TaskUpdate{Action: "start"})
+	changeTask(t, sp, now.Add(time.Second), TaskUpdate{Action: "wait", Decision: entry.ID})
+	if err := fireTestAutoPick(t, sp, entry); err != nil {
+		t.Fatal(err)
+	}
+	changeTask(t, sp, now.Add(2*time.Second), TaskUpdate{Action: "resolve", Detail: "人已确认另一个业务结果"})
+	before := len(sp.st.Triggers)
+	rec := call(http.MethodPost, "/api/super/auto-pick/correct", map[string]string{"id": entry.ID, "choice": "先暂停"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("invalidated correction = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(sp.st.Triggers) != before {
+		t.Fatalf("invalidated correction created a trigger: before=%d after=%d", before, len(sp.st.Triggers))
+	}
+	current, _ := sp.entryLocked(entry.ID)
+	if current.AutoPick.Correction != nil {
+		t.Fatalf("invalidated correction mutated the card: %+v", current.AutoPick.Correction)
+	}
+}
+
 func TestAutoPickBulkDismissAlsoCancels(t *testing.T) {
 	sp, db, _ := newPendingTestEnv(t)
 	entry := createTestAutoPick(t, sp, "批量处理也要取消计时")

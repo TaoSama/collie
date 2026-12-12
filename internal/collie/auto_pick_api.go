@@ -50,7 +50,7 @@ func (s *Server) superCorrectAutoPick(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	entry, _ := sp.entryLocked(strings.TrimSpace(body.ID))
-	if entry == nil || entry.AutoPick == nil || entry.AutoPick.State != autoPickFired || entry.AutoPick.Correction != nil {
+	if entry == nil || entry.AutoPick == nil || entry.AutoPick.State != autoPickFired || entry.AutoPick.Correction != nil || !entry.AutoPick.InvalidatedAt.IsZero() {
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "没有可改选的自动选择"})
 		return
