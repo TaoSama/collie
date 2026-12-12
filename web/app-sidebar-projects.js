@@ -126,7 +126,8 @@ collieApp.register(function* (shared) {
   };
   // Repeat the migration only when the row-to-root mapping changes.
   let prefsMigrationSignature = "";
-  function migrateProjectPrefs(rows) {
+  function migrateProjectPrefs(rows, sourcesReady) {
+    if (!sourcesReady) return;
     const rootsByLegacyKey = projectRootsByLegacyKey(rows);
     const signature = [...rootsByLegacyKey].map(([key, roots]) => key + "\n" + [...roots.keys()].sort().join("\n")).sort().join("|");
     if (signature === prefsMigrationSignature) return;

@@ -57,6 +57,52 @@ test("opening remote hub history routes both hub-local and node transcripts via 
   ]);
 });
 
+test("R2 C12-01: project migration readiness waits for every local and remote source", async () => {
+  const hub = { key: "other" };
+  const remote = new Map([[hub.key, { online: true }]]);
+  const context = vm.createContext({
+    hubs: [hub], remote,
+    localExtReady: false, localHistReady: false, localShareStateReady: false, shareHubsReady: false,
+    tagIds: (row) => row, tagged: (id) => id,
+    api: async () => ({ sessions: [] }),
+  });
+  vm.runInContext(section("  async function fromHubs(", "  // ───────────────────────────── ended sessions"), context);
+  assert.equal(context.projectSourcesReady(), false);
+  Object.assign(context, { localExtReady: true, localHistReady: true, localShareStateReady: true, shareHubsReady: true });
+  assert.equal(context.projectSourcesReady(), false, "remote history has not answered");
+  await context.fromHubs("/api/external", "ext");
+  assert.equal(context.projectSourcesReady(), false, "remote external sessions alone are insufficient");
+  await context.fromHubs("/api/history", "hist");
+  assert.equal(context.projectSourcesReady(), true);
+  remote.get(hub.key).online = false;
+  assert.equal(context.projectSourcesReady(), false, "an offline hub may contain another same-named root");
+  await context.fromHubs("/api/external", "ext");
+  assert.equal(remote.get(hub.key).extReady, false);
+});
+
+test("R2 C12-01: a stale history failure cannot undo a newer ready response", async () => {
+  let rejectOld, fail = true;
+  const context = vm.createContext({
+    sessionListsVersion: 1, localHistReady: false, hist: [],
+    loadMarks() {}, fromHubs: async () => [], renderHist() {}, renderSuper() {}, renderHistHead() {},
+    view: "other", extCur: null,
+    api: async () => {
+      if (!fail) return { sessions: [] };
+      return new Promise((_, reject) => { rejectOld = reject; });
+    },
+  });
+  vm.runInContext(section("  async function loadHistory()", "  const ago ="), context);
+  const oldRequest = context.loadHistory();
+  assert.equal(typeof rejectOld, "function");
+  context.sessionListsVersion++;
+  fail = false;
+  await context.loadHistory();
+  assert.equal(context.localHistReady, true);
+  rejectOld(new Error("stale failure"));
+  await oldRequest;
+  assert.equal(context.localHistReady, true);
+});
+
 test("share groups index live targets once and opening rechecks availability", async () => {
   let externalReads = 0, paneReads = 0;
   const ext = Array.from({ length: 500 }, (_, i) => ({
@@ -108,6 +154,7 @@ test("share picker groups a remembered session by its assigned project", () => {
     store: { get: (key, fallback) => saved.get(key) || fallback, set: (key, value) => saved.set(key, value) },
     sideAllRows: rows,
     migrateProjectPrefs() {},
+    projectSourcesReady: () => true,
     projectDisplayLabels: () => new Map(),
     ext: rows.map(({ id }) => ({ id, can_send: true })),
     state: { machines: [], agents: [], shells: [] },

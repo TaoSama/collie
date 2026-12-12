@@ -208,7 +208,7 @@ collieApp.register(function* (shared) {
       ];
     }
     const allProjectRows = shared.sideAllRows?.length ? shared.sideAllRows : rows;
-    shared.migrateProjectPrefs?.(allProjectRows);
+    shared.migrateProjectPrefs?.(allProjectRows, shared.projectSourcesReady?.() === true);
     const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
     // A project is its full repository root on one computer: a repository and
     // its worktrees (wherever they live) are one project.

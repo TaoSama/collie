@@ -174,7 +174,7 @@ test("R1 C12-01: unique legacy project preferences migrate without overwriting n
     sideDerivedOpen: { [oldKey]: true },
   };
   const { api, saved, sideFold } = loadModule(seed, rows);
-  api.migrateProjectPrefs?.(rows);
+  api.migrateProjectPrefs?.(rows, true);
   assert.deepEqual(saved.sideProjects, { [newKey]: { p: true } });
   assert.deepEqual(saved.sideFold, { ["p:" + newKey]: true });
   assert.deepEqual(saved.sideDerivedOpen, { [newKey]: true });
@@ -186,7 +186,7 @@ test("R1 C12-01: unique legacy project preferences migrate without overwriting n
     sideFold: { ["p:" + oldKey]: true, ["p:" + newKey]: false },
     sideDerivedOpen: { [oldKey]: true, [newKey]: false },
   }, rows);
-  preferred.api.migrateProjectPrefs(rows);
+  preferred.api.migrateProjectPrefs(rows, true);
   assert.deepEqual(preferred.saved.sideProjects, { [newKey]: { p: false } });
   assert.equal(preferred.saved.sideFold["p:" + newKey], false);
   assert.equal(preferred.saved.sideDerivedOpen[newKey], false);
@@ -204,8 +204,33 @@ test("R1 C12-01: ambiguous legacy project preferences stay untouched", () => {
     sideDerivedOpen: { [oldKey]: true },
   };
   const { api, saved } = loadModule(seed, rows);
-  api.migrateProjectPrefs?.(rows);
+  api.migrateProjectPrefs?.(rows, true);
   assert.deepEqual(saved, seed);
+});
+
+test("R2 C12-01: partial project sources never claim an eventually ambiguous legacy key", () => {
+  const alpha = { machine: "host-a", cwd: "/work/alpha/repo" };
+  const beta = { machine: "host-a", cwd: "/work/beta/repo" };
+  const oldKey = "host-a\nrepo";
+  const seed = {
+    sideProjects: { [oldKey]: { p: true } },
+    sideFold: { ["p:" + oldKey]: true },
+    sideDerivedOpen: { [oldKey]: true },
+  };
+  const staged = loadModule(seed, [alpha]);
+  staged.api.migrateProjectPrefs([alpha], false);
+  assert.deepEqual(staged.saved, seed, "the first partial response must not consume the legacy key");
+  staged.api.migrateProjectPrefs([alpha, beta], true);
+  assert.deepEqual(staged.saved, seed, "the completed ambiguous mapping must retain every legacy value");
+
+  const unique = loadModule(seed, [alpha]);
+  unique.api.migrateProjectPrefs([alpha], false);
+  assert.deepEqual(unique.saved, seed, "an incomplete unique mapping also waits");
+  unique.api.migrateProjectPrefs([alpha], true);
+  const newKey = "host-a\n/work/alpha/repo";
+  assert.deepEqual(unique.saved.sideProjects, { [newKey]: { p: true } });
+  assert.deepEqual(unique.saved.sideFold, { ["p:" + newKey]: true });
+  assert.deepEqual(unique.saved.sideDerivedOpen, { [newKey]: true });
 });
 
 test("derived groups stay collapsed until explicitly opened, per project key", () => {
