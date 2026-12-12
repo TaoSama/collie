@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,9 +72,16 @@ type cacheGuard struct {
 	// Node event sequences are only unique within one collector process.
 	instances map[string]string
 	lastSeq   map[string]int64
+	// Unresolved low calls get one ownership retry on the next collection.
+	pending map[string][]cacheCallEvent
 
 	// Test seam for matching a session to its managed Router or worker.
 	owner func(context.Context, string, string) (cacheOwner, bool)
+}
+
+type cacheObservation struct {
+	call   cacheCallEvent
+	replay bool
 }
 
 type cacheRouterList struct {
@@ -86,24 +94,48 @@ type cacheOwnerResolver struct {
 }
 
 func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string, calls []cacheCallEvent) {
-	if sp == nil || len(calls) == 0 {
+	if sp == nil {
 		return
 	}
 	g := &sp.cacheGuard
-	now := sp.now()
-	_, workersBySession := sp.cacheWorkerSnapshot()
-	resolver := &cacheOwnerResolver{routers: map[string]cacheRouterList{}}
-
-	// Resolve ownership before retaining a low-call streak. Unmanaged sessions
-	// never enter the map; a temporarily unlisted Router is retried on later calls.
-	unknown := map[cacheSessionKey]struct{}{}
 	g.mu.Lock()
 	if g.sessions == nil {
 		g.sessions = map[cacheSessionKey]*cacheSessionState{}
 		g.instances = map[string]string{}
 		g.lastSeq = map[string]int64{}
+		g.pending = map[string][]cacheCallEvent{}
+	}
+	if g.pending == nil {
+		g.pending = map[string][]cacheCallEvent{}
+	}
+	previous := g.pending[machine]
+	if instance != "" && g.instances[machine] != instance {
+		previous = nil
+	}
+	delete(g.pending, machine)
+	if len(calls) == 0 && len(previous) == 0 {
+		g.mu.Unlock()
+		return
+	}
+	g.mu.Unlock()
+
+	now := sp.now()
+	_, workersBySession := sp.cacheWorkerSnapshot()
+	resolver := &cacheOwnerResolver{routers: map[string]cacheRouterList{}}
+	observations := make([]cacheObservation, 0, len(calls)+len(previous))
+	for _, call := range previous {
+		observations = append(observations, cacheObservation{call: call, replay: true})
 	}
 	for _, call := range calls {
+		observations = append(observations, cacheObservation{call: call})
+	}
+
+	// Resolve ownership before retaining a low-call streak. Unmanaged sessions
+	// never enter the map; unresolved calls are replayed once next collection.
+	unknown := map[cacheSessionKey]struct{}{}
+	g.mu.Lock()
+	for _, observation := range observations {
+		call := observation.call
 		if cacheCallHitRate(call.Input, call.CacheRead, call.CacheWrite) >= cacheGuardMinHit {
 			continue
 		}
@@ -125,6 +157,7 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 	}
 
 	var candidates []cacheSessionKey
+	nextPending := []cacheCallEvent{}
 	recovered := false
 	reset := map[cacheSessionKey]struct{}{}
 	g.mu.Lock()
@@ -138,12 +171,15 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		}
 	}
 	lastSeq := g.lastSeq[machine]
-	for _, call := range calls {
-		if call.Seq > 0 && call.Seq <= lastSeq {
-			continue
-		}
-		if call.Seq > lastSeq {
-			lastSeq = call.Seq
+	for _, observation := range observations {
+		call := observation.call
+		if !observation.replay {
+			if call.Seq > 0 && call.Seq <= lastSeq {
+				continue
+			}
+			if call.Seq > lastSeq {
+				lastSeq = call.Seq
+			}
 		}
 		hit := cacheCallHitRate(call.Input, call.CacheRead, call.CacheWrite)
 		key := cacheSessionKey{Machine: machine, Session: call.Session}
@@ -154,6 +190,9 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		}
 		st := g.sessions[key]
 		if hit >= cacheGuardMinHit {
+			nextPending = slices.DeleteFunc(nextPending, func(pending cacheCallEvent) bool {
+				return pending.Session == call.Session
+			})
 			if st == nil {
 				continue
 			}
@@ -179,18 +218,22 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 			delete(g.sessions, key)
 			st = nil
 		}
-		if st == nil {
+		if st == nil || st.owner.Role == "" {
 			if !resolved {
+				if st != nil {
+					delete(g.sessions, key)
+				}
+				if !observation.replay && len(nextPending) < cacheEventLimit {
+					nextPending = append(nextPending, call)
+				}
 				continue
 			}
-			st = &cacheSessionState{owner: owner, mutedUntil: mutedUntil}
-			g.sessions[key] = st
-		} else if st.owner.Role == "" {
-			if !resolved {
-				delete(g.sessions, key)
-				continue
+			if st == nil {
+				st = &cacheSessionState{owner: owner, mutedUntil: mutedUntil}
+				g.sessions[key] = st
+			} else {
+				st.owner = owner
 			}
-			st.owner = owner
 		}
 		if hasWorker {
 			st.worker = currentWorker.ptr
@@ -208,6 +251,9 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		if st != nil && !st.alerted && st.lowStreak == 0 && !now.Before(st.mutedUntil) {
 			delete(g.sessions, key)
 		}
+	}
+	if len(nextPending) > 0 {
+		g.pending[machine] = nextPending
 	}
 	g.lastSeq[machine] = lastSeq
 	g.mu.Unlock()
@@ -439,6 +485,7 @@ func (g *cacheGuard) forgetMachine(machine string) {
 	defer g.mu.Unlock()
 	delete(g.instances, machine)
 	delete(g.lastSeq, machine)
+	delete(g.pending, machine)
 	for key := range g.sessions {
 		if key.Machine == machine {
 			delete(g.sessions, key)
