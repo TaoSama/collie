@@ -16,7 +16,7 @@ const asset = (name, index) => ({
   digest: "sha256:" + createHash("sha256").update(name).digest("hex"),
 });
 
-function fixture(t, { item = null, createFailure = null, tagged = true } = {}) {
+function fixture(t, { item = null, createFailure = null, tagged = true, largeHistory = false, loudUpload = false } = {}) {
   const temp = makeTempRoot(t, "duomu-release-ci-");
   const checkout = path.join(temp, "checkout");
   const bare = path.join(temp, "origin");
@@ -29,7 +29,7 @@ function fixture(t, { item = null, createFailure = null, tagged = true } = {}) {
   fs.mkdirSync(path.join(checkout, "dist"));
   for (const name of names) fs.writeFileSync(path.join(checkout, "dist", name), name);
   const statePath = path.join(temp, "release.json");
-  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, writes: [] }));
+  fs.writeFileSync(statePath, JSON.stringify({ item, createFailure, largeHistory, loudUpload, writes: [] }));
   fs.writeFileSync(path.join(temp, "gh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -39,14 +39,32 @@ const state = JSON.parse(fs.readFileSync(file));
 const args = process.argv.slice(2);
 function save() { fs.writeFileSync(file, JSON.stringify(state)); }
 function fail(message) { console.error(message); process.exit(1); }
+function metadata({ tag_name, draft, prerelease, assets }) {
+  return { tag_name, draft, prerelease, assets };
+}
+const query = args.includes("--jq") ? args[args.indexOf("--jq") + 1] : "";
 if (args[0] === "api" && args.includes("--include")) {
   if (!state.item || state.item.draft || !args.at(-1).endsWith("/" + state.item.tag_name)) {
     console.log("HTTP/2.0 404 Not Found\\r\\n\\r\\n{}");
     fail("HTTP 404");
   }
-  console.log("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n" + JSON.stringify(state.item));
-} else if (args[0] === "api" && args.includes("--slurp")) {
-  console.log(JSON.stringify([state.item ? [state.item] : []]));
+  console.log("HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n" +
+    JSON.stringify(query ? metadata(state.item) : state.item));
+} else if (args[0] === "api" && args.includes("--paginate")) {
+  const history = state.largeHistory
+    ? Array.from({ length: 100 }, (_, i) => ({ tag_name: "v2025.0101." + (i + 1), body: "x".repeat(64 * 1024) }))
+    : [];
+  const pages = [history, state.item ? [state.item] : []];
+  if (args.includes("--slurp")) {
+    console.log(JSON.stringify(pages));
+  } else {
+    if (!query.includes('.[] | select(.tag_name == ')) fail("missing tag filter");
+    for (const page of pages) {
+      for (const item of page) {
+        if (query.includes(JSON.stringify(item.tag_name))) console.log(JSON.stringify(metadata(item)));
+      }
+    }
+  }
 } else if (args[0] === "api" && args.includes("DELETE")) {
   const id = Number(args.at(-1).split("/").at(-1));
   state.item.assets = state.item.assets.filter(asset => asset.id !== id);
@@ -69,6 +87,7 @@ if (args[0] === "api" && args.includes("--include")) {
   state.item.assets.push({ name, size: data.length, state: "uploaded",
     digest: "sha256:" + crypto.createHash("sha256").update(data).digest("hex") });
   save();
+  if (state.loudUpload) console.log("x".repeat(2 * 1024 * 1024));
 } else if (args[0] === "release" && args[1] === "edit") {
   if (args[2] !== state.item.tag_name || state.item.assets.length !== 6) fail("incomplete draft");
   state.writes.push("publish:" + args[2]);
@@ -93,6 +112,35 @@ if (args[0] === "api" && args.includes("--include")) {
   }
   return { checkout, selected, run, state: () => JSON.parse(fs.readFileSync(statePath)) };
 }
+
+test("publication finds a draft after a multi-megabyte page of unrelated releases", t => {
+  const fx = fixture(t, {
+    item: { tag_name: version, draft: true, assets: [asset(names[0], 0)] },
+    largeHistory: true,
+  });
+  assert.equal(fx.selected(), version);
+  const result = fx.run("--publish", version, "--notes", "Install");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fx.state().writes, [...names.slice(1).map(name => "upload:" + name), "publish:" + version]);
+  assert.equal(fx.selected(), "");
+});
+
+test("publication drains verbose uploads without hitting the child-process output limit", t => {
+  const fx = fixture(t, { loudUpload: true });
+  const result = fx.run("--publish", version, "--notes", "Install");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.deepEqual(fx.state().writes, ["create:" + version, ...names.map(name => "upload:" + name), "publish:" + version]);
+});
+
+test("publication preserves a complete release from a different signed build of the same tag", t => {
+  const uploaded = names.map((name, index) => ({ ...asset(name, index), digest: asset("signed:" + name, index).digest }));
+  const fx = fixture(t, { item: { tag_name: version, draft: false, assets: uploaded } });
+  assert.equal(fx.selected(), "");
+  const result = fx.run("--publish", version, "--notes", "Install");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fx.state().writes, []);
+});
 
 for (const [label, createFailure] of [["tag only", null], ["500 before draft", "before"], ["500 after draft", "after"]]) {
   test(`publication recovers ${label} under the same tag`, t => {
