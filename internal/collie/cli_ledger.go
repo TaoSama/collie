@@ -66,7 +66,13 @@ func cliLedgerList(dir string, args []string) error {
 		return errors.New("usage: collie ledger list [--kind todo|decision] [--re ENTRY] [--open] [--limit N]")
 	}
 	source := normalizeLedgerMessageID(*re)
-	if *re != "" && source == "" {
+	reProvided := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "re" {
+			reProvided = true
+		}
+	})
+	if reProvided && source == "" {
 		return errors.New("human message ID is required")
 	}
 	ledger, err := loadLedger(dir)

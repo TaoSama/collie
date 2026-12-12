@@ -273,6 +273,48 @@ func TestLedgerSelectsBoundedMessageHistory(t *testing.T) {
 	}
 }
 
+func TestLedgerMessageDedupIncludesRecordsBeyondDefaultPage(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 12, 12, 55, 0, 0, time.Local)
+	for i := 0; i < 51; i++ {
+		if _, err := addLedgerEntry(dir, "todo", "e1", "", fmt.Sprintf("request %d", i), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := resolveLedgerEntry(dir, "l1", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := addLedgerEntry(dir, "decision", "e2", "", "unrelated", at); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := loadLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paged := selectLedgerEntries(ledger, "", "e1", false, 50)
+	if len(paged) != 50 {
+		t.Fatalf("default page contains %d entries, want 50", len(paged))
+	}
+	for _, entry := range paged {
+		if entry.ID == "l1" {
+			t.Fatal("default page unexpectedly contains the oldest record")
+		}
+	}
+	all := selectLedgerEntries(ledger, "", "e1", false, 0)
+	if len(all) != 51 {
+		t.Fatalf("unbounded per-message history contains %d entries, want 51", len(all))
+	}
+	oldest := all[len(all)-1]
+	if oldest.ID != "l1" || oldest.Status != "done" {
+		t.Fatalf("oldest per-message entry = %+v, want done l1", oldest)
+	}
+	for _, entry := range all {
+		if entry.Re != "e1" {
+			t.Fatalf("per-message history included unrelated entry %+v", entry)
+		}
+	}
+}
+
 func TestLedgerSubcommandHelp(t *testing.T) {
 	dir := t.TempDir()
 	for name, fn := range map[string]func(string, []string) error{
@@ -298,15 +340,18 @@ func TestLedgerSelectionAndValidation(t *testing.T) {
 			t.Fatalf("addLedgerEntry(%+v) succeeded", tc)
 		}
 	}
-	for _, re := range []string{"#", " "} {
-		if err := cliLedgerList(dir, []string{"--re", re}); err == nil {
-			t.Fatalf("ledger list accepted empty normalized source %q", re)
+	for _, args := range [][]string{{"--re", ""}, {"--re="}, {"--re", "#"}, {"--re", " "}} {
+		if err := cliLedgerList(dir, args); err == nil {
+			t.Fatalf("ledger list accepted empty normalized source with args %q", args)
 		}
 	}
 	for _, kind := range []string{"todo", "decision", "todo"} {
 		if _, err := addLedgerEntry(dir, kind, "e1", "", kind, at); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := cliLedgerList(dir, nil); err != nil {
+		t.Fatalf("ledger list without --re failed: %v", err)
 	}
 	ledger, err := loadLedger(dir)
 	if err != nil {
