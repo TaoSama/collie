@@ -511,7 +511,7 @@ is missing. Never use `--limit 0` without `--re`.
 Finish the remaining verification.
 EOF
 {{BIN}} ledger add --kind decision --re e124 <<'EOF'
-Use the absolute token threshold; keep automatic handover optional.
+Keep automatic handover optional.
 EOF
 {{BIN}} ledger list --re e124 --kind decision --limit 0
 {{BIN}} ledger list --open
