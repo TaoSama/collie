@@ -132,6 +132,13 @@ func isUpFrontMemPath(rel string) bool {
 // while another is removed) is visible to summary pollers.
 func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string, doneErr error) {
 	root := sp.memDir()
+	doneCount, doneSig, doneErr = doneMemDirDigest(root)
+	if doneErr != nil {
+		return nil, 0, "", doneErr
+	}
+	if includeDone {
+		doneCount = 0
+	}
 	files = []*memFile{}
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -140,7 +147,6 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		if d.IsDir() {
 			if !includeDone {
 				if rel, relErr := filepath.Rel(root, p); relErr == nil && filepath.ToSlash(rel) == "tasks/done" {
-					doneCount, doneSig, doneErr = doneMemDirDigest(root)
 					return filepath.SkipDir
 				}
 			}

@@ -223,6 +223,18 @@ func TestSuperMemoryFullAndMetaModes(t *testing.T) {
 		t.Fatalf("full mode must inline done file bodies: %+v", f)
 	}
 
+	includedRec := memSummaryReq(t, sp, "/api/super/memory?meta=1&include_done=1", nil)
+	if includedRec.Code != http.StatusOK {
+		t.Fatalf("include_done summary = %d %s", includedRec.Code, includedRec.Body.String())
+	}
+	var included memSummaryResponse
+	if err := json.Unmarshal(includedRec.Body.Bytes(), &included); err != nil {
+		t.Fatal(err)
+	}
+	if !included.SummaryMode || !included.MetaMode || included.DoneCount != 2 || included.DoneSig != full.DoneSig {
+		t.Fatalf("include_done summary = %+v, want two tasks and the full digest", included)
+	}
+
 	metaRec := memSummaryReq(t, sp, "/api/super/memory?meta=1", nil)
 	var meta memSummaryResponse
 	if err := json.Unmarshal(metaRec.Body.Bytes(), &meta); err != nil {
@@ -318,10 +330,54 @@ func TestSuperMemoryDoneDirectoryReadErrorFailsRequest(t *testing.T) {
 		}
 	})
 
-	for _, target := range []string{"/api/super/memory", "/api/super/memory?full=1"} {
+	for _, target := range []string{
+		"/api/super/memory",
+		"/api/super/memory?full=1",
+		"/api/super/memory?include_done=1",
+		"/api/super/memory?meta=1&include_done=1",
+	} {
 		rec := memSummaryReq(t, sp, target, nil)
 		if rec.Code != http.StatusBadGateway {
 			t.Errorf("%s with unreadable done directory = %d %s, want 502", target, rec.Code, rec.Body.String())
+			continue
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "无法读取已完成任务，请重试") || strings.Contains(body, doneDir) {
+			t.Errorf("%s error leaks or omits diagnostic: %s", target, body)
+		}
+	}
+}
+
+func TestSuperMemoryDoneParentReadErrorFailsRequest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	tasksDir := filepath.Join(sp.memDir(), "tasks")
+	if err := os.Chmod(tasksDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(tasksDir, 0o700); err != nil {
+			t.Errorf("restore tasks directory permissions: %v", err)
+		}
+	})
+
+	for _, target := range []string{
+		"/api/super/memory",
+		"/api/super/memory?full=1",
+		"/api/super/memory?include_done=1",
+		"/api/super/memory?meta=1&include_done=1",
+	} {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("%s with unreadable tasks directory = %d %s, want 502", target, rec.Code, rec.Body.String())
+			continue
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "无法读取已完成任务，请重试") || strings.Contains(body, tasksDir) {
+			t.Errorf("%s error leaks or omits diagnostic: %s", target, body)
 		}
 	}
 }

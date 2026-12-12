@@ -130,21 +130,24 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 	if summaryMode {
 		files, doneCount, doneSig, err = sp.memSummaryFiles(metaMode, includeDone)
 	} else {
-		files = sp.memFiles()
-		if files == nil {
-			files = []*memFile{}
-		}
-		for _, f := range files {
-			if strings.HasPrefix(f.Name, "tasks/done/") {
-				doneCount++
-			}
-		}
 		// Full responses carry the same digest summaries do, so clients can
 		// keep comparing one signature regardless of which mode populated it.
 		_, doneSig, err = doneMemDirDigest(sp.memDir())
+		if err == nil {
+			files = sp.memFiles()
+			if files == nil {
+				files = []*memFile{}
+			}
+			for _, f := range files {
+				if strings.HasPrefix(f.Name, "tasks/done/") {
+					doneCount++
+				}
+			}
+		}
 	}
 	if err != nil {
-		fail(w, err)
+		log.Printf("collie: read completed tasks: %v", err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "无法读取已完成任务，请重试"})
 		return
 	}
 

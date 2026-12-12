@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -49,6 +50,7 @@ type workerReplyDetails struct {
 	text           string
 	hasTranscript  bool
 	noReply        bool
+	readErr        string
 	postReportWork bool
 }
 
@@ -94,10 +96,25 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 					Text    string          `json:"text"`
 					Trigger json.RawMessage `json:"trigger"`
 					NoReply bool            `json:"no_reply"`
+					Error   string          `json:"error"`
+					Detail  string          `json:"detail"`
 				}
 				decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
 				validReply := resp.StatusCode == http.StatusOK && decodeErr == nil
+				if !validReply && !screen && resp.StatusCode != http.StatusNotFound {
+					if decodeErr != nil {
+						return workerReplyDetails{readErr: fmt.Sprintf("decode node %s reply: %v", machine, decodeErr)}
+					}
+					detail := out.Detail
+					if detail == "" {
+						detail = out.Error
+					}
+					if detail != "" {
+						return workerReplyDetails{readErr: fmt.Sprintf("node %s: HTTP %d: %s", machine, resp.StatusCode, detail)}
+					}
+					return workerReplyDetails{readErr: fmt.Sprintf("node %s: HTTP %d", machine, resp.StatusCode)}
+				}
 				triggerConfirmed := false
 				if validReply && trigger != "" && out.Trigger != nil {
 					var confirmed string
@@ -121,18 +138,25 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 				if validReply && out.NoReply && triggerConfirmed {
 					return workerReplyDetails{hasTranscript: true, noReply: true}
 				}
+			} else if !screen {
+				return workerReplyDetails{readErr: fmt.Sprintf("node %s request: %v", machine, err)}
 			}
+		} else if !screen {
+			return workerReplyDetails{readErr: fmt.Sprintf("node %s client: %v", machine, err)}
 		}
 	} else if w.PaneID != "" {
 		var info struct {
 			Agent agentDetail `json:"agent"`
 		}
-		if sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.PaneID}, &info) == nil {
+		if err := sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": w.PaneID}, &info); err == nil {
 			if info.Agent.Session == nil && w.Session != "" {
 				info.Agent.Session = &agentSession{Kind: "id", Value: w.Session}
 			}
 			if tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts); tr != nil {
-				tr.update()
+				_, updateErr := tr.updateWithError()
+				if updateErr != nil && !screen {
+					return workerReplyDetails{readErr: updateErr.Error()}
+				}
 				msgs := tr.view()
 				details := workerReplyDetails{
 					hasTranscript:  true,
@@ -146,6 +170,8 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 				}
 				return details
 			}
+		} else if !screen {
+			return workerReplyDetails{readErr: fmt.Sprintf("agent lookup: %v", err)}
 		}
 		if !screen {
 			return workerReplyDetails{}

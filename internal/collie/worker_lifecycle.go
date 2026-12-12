@@ -247,6 +247,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
+			if reply.readErr != "" {
+				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Collie 查看会话")
+				sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败：%s），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, clip(reply.readErr, 200), w.Name))
+				return
+			}
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Collie 查看会话")
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return

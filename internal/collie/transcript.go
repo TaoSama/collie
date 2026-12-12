@@ -154,22 +154,27 @@ func (m *Message) setToolResult(output string, failed bool) {
 // update reads any complete lines appended since the last call. It reports
 // whether the conversation changed.
 func (t *transcript) update() (changed bool) {
+	changed, _ = t.updateWithError()
+	return changed
+}
+
+func (t *transcript) updateWithError() (changed bool, err error) {
 	defer func() { changed = t.syncAgyStepErrors() || changed }()
 	if compressedCodex(t.path, t.format) {
 		plain := strings.TrimSuffix(t.path, codexZstSuffix)
 		if !isFile(plain) {
-			return false
+			return false, nil
 		}
 		t.path = plain
 	}
 	f, err := os.Open(t.path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return false
+		return false, err
 	}
 	generation := transcriptGeneration(t.path, f, fi)
 	replaced := t.generation != "" && t.generation != generation || fi.Size() < t.offset
@@ -179,9 +184,9 @@ func (t *transcript) update() (changed bool) {
 	t.generation = generation
 	t.sourceUpdated = fi.ModTime()
 	if !replaced && fi.Size() == t.offset {
-		return false
+		return false, nil
 	}
-	return t.updateFile(f, fi.Size()) || replaced
+	return t.updateFile(f, fi.Size()) || replaced, nil
 }
 
 func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {

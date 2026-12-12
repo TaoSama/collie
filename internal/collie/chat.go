@@ -1638,6 +1638,12 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			loadErr := tr.load(r.Context(), nil, false)
 			if loadErr != nil {
 				log.Printf("collie: read latest message: %v", loadErr)
+				if !screen {
+					writeJSON(w, http.StatusBadGateway, map[string]any{
+						"error": "transcript_read_failed", "detail": loadErr.Error(),
+					})
+					return
+				}
 			}
 			text, noReply := "", false
 			if trigger != "" {
