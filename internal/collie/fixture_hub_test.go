@@ -38,12 +38,13 @@ func TestRecordFixtureHub(t *testing.T) {
 	sp.s.token = fixtureHubToken
 	sp.s.web = web.FS
 	sp.s.auths = newAuth(sp.db, fixtureHubToken)
+	now := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 	seed := func(text string) {
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		sp.appendEntryLocked(&Entry{
 			ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread,
-			Text: text, Options: []string{"Proceed", "Hold"}, At: time.Date(2026, 1, 15, 12, len(sp.st.Entries), 0, 0, time.UTC),
+			Text: text, Options: []string{"Proceed", "Hold"}, At: now.Add(time.Duration(len(sp.st.Entries)) * time.Second),
 		})
 	}
 	seed("Fixture: snapshot is ready")
