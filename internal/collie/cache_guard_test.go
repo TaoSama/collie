@@ -94,7 +94,7 @@ func TestCacheGuardWorkerAlertNamesSessionAndAdvice(t *testing.T) {
 		!strings.Contains(views[0].Summary, "10%") {
 		t.Fatalf("worker alert does not identify session and advice: %+v", views[0])
 	}
-	for _, want := range []string{"hub", "worker-1", "sess-wor", "10%", cacheGuardAdvice} {
+	for _, want := range []string{"hub", cacheGuardAdvice} {
 		if !strings.Contains(views[0].Reason, want) {
 			t.Errorf("resource reason %q does not include %q", views[0].Reason, want)
 		}
@@ -159,6 +159,178 @@ func TestCacheGuardFinishedWorkerIsRemovedOnPass(t *testing.T) {
 	sp.finishCacheGuardPass()
 	if views := sp.cacheAlertViews(now); len(views) != 0 {
 		t.Fatalf("alerts after worker end = %+v, want none", views)
+	}
+}
+
+func TestCacheGuardHealthyThenLowInOneBatchStartsNewStreak(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, true
+	}
+	call := func(seq int64, input, read int64) cacheCallEvent {
+		return cacheCallEvent{Seq: seq, Session: "sess-router", Input: input, CacheRead: read}
+	}
+	sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{call(1, 90, 10)})
+	sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{
+		call(2, 2, 198),
+		call(3, 90, 10),
+	})
+
+	sp.cacheGuard.mu.Lock()
+	defer sp.cacheGuard.mu.Unlock()
+	st := sp.cacheGuard.sessions[cacheSessionKey{Session: "sess-router"}]
+	if st == nil || st.lowStreak != 1 {
+		t.Fatalf("state after healthy-then-low batch = %+v, want one new low call", st)
+	}
+}
+
+func TestCacheGuardEndedWorkerDoesNotResumeWithOldStreak(t *testing.T) {
+	for _, mode := range []string{"ended", "removed", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+			sp := newActivityTestSuper(t, now)
+			first := &Worker{Name: "worker-1", Kind: "claude", Machine: "", Session: "sess-resume"}
+			sp.st.Workers[first.Name] = first
+			for i := 0; i < cacheGuardWindow-1; i++ {
+				sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+					Seq: int64(i + 1), Session: first.Session, Input: 90, CacheRead: 10,
+				}})
+			}
+
+			switch mode {
+			case "ended":
+				first.Ended = true
+			case "removed":
+				delete(sp.st.Workers, first.Name)
+			case "replaced":
+				delete(sp.st.Workers, first.Name)
+				sp.st.Workers[first.Name] = &Worker{
+					Name: first.Name, Kind: "claude", Machine: "", Session: first.Session,
+				}
+			}
+			sp.finishCacheGuardPass()
+			if mode != "replaced" {
+				sp.st.Workers["worker-2"] = &Worker{
+					Name: "worker-2", Kind: "claude", Machine: "", Session: first.Session,
+				}
+			}
+
+			sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+				Seq: cacheGuardWindow, Session: first.Session, Input: 90, CacheRead: 10,
+			}})
+			if views := sp.cacheAlertViews(now); len(views) != 0 {
+				t.Fatalf("resumed worker alerted from its old streak: %+v", views)
+			}
+		})
+	}
+}
+
+func TestCacheGuardWorkerReplacedBeforeAlertCommitDoesNotAlert(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	sp.st.Workers["worker-1"] = &Worker{
+		Name: "worker-1", Kind: "claude", Machine: "", Session: "sess-resume",
+	}
+	resolutions := 0
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		resolutions++
+		if resolutions == 1 {
+			sp.mu.Lock()
+			delete(sp.st.Workers, "worker-1")
+			sp.st.Workers["worker-2"] = &Worker{
+				Name: "worker-2", Kind: "claude", Machine: "", Session: "sess-resume",
+			}
+			sp.mu.Unlock()
+		}
+		return cacheOwner{Role: cacheRoleWorker, Name: "worker-1"}, true
+	}
+	for i := 0; i < cacheGuardWindow; i++ {
+		sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+			Seq: int64(i + 1), Session: "sess-resume", Input: 90, CacheRead: 10,
+		}})
+	}
+	if views := sp.cacheAlertViews(now); len(views) != 0 {
+		t.Fatalf("worker replacement during resolution committed an old-streak alert: %+v", views)
+	}
+}
+
+func TestCacheGuardHealthyUnmanagedSessionsAreNotRetained(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{}, false
+	}
+	seq := int64(0)
+	for round := 0; round < 5; round++ {
+		calls := make([]cacheCallEvent, 1000)
+		for i := range calls {
+			seq++
+			calls[i] = cacheCallEvent{
+				Seq: seq, Session: fmt.Sprintf("healthy-%d-%d", round, i),
+				Input: 2, CacheRead: 198,
+			}
+		}
+		sp.observeCacheCalls(t.Context(), "", "inst-1", calls)
+		sp.finishCacheGuardPass()
+	}
+	lowCalls := make([]cacheCallEvent, 1000)
+	for i := range lowCalls {
+		seq++
+		lowCalls[i] = cacheCallEvent{Seq: seq, Session: fmt.Sprintf("low-%d", i), Input: 90, CacheRead: 10}
+	}
+	sp.observeCacheCalls(t.Context(), "", "inst-1", lowCalls)
+	sp.finishCacheGuardPass()
+
+	sp.cacheGuard.mu.Lock()
+	defer sp.cacheGuard.mu.Unlock()
+	if got := len(sp.cacheGuard.sessions); got != 0 {
+		t.Fatalf("retained %d unmanaged sessions after collection and low-call floods, want 0", got)
+	}
+}
+
+func TestCacheGuardSingleAlertSummaryAppearsOnce(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	sp.st.Workers["worker-1"] = &Worker{
+		Name: "worker-1", Kind: "claude", Machine: "", Session: "sess-worker",
+	}
+	for i := 0; i < cacheGuardWindow; i++ {
+		sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+			Seq: int64(i + 1), Session: "sess-worker", Input: 90, CacheRead: 10,
+		}})
+	}
+
+	views := sp.resourceAlertViews(now)
+	if len(views) != 1 {
+		t.Fatalf("resource alerts = %+v, want one", views)
+	}
+	if got := strings.Count(views[0].Summary+views[0].Reason, views[0].Summary); got != 1 {
+		t.Fatalf("summary appears %d times in title and reason: summary=%q reason=%q", got, views[0].Summary, views[0].Reason)
+	}
+}
+
+func TestCacheGuardRouterEndForgetsAlert(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	sp.s = &Server{sup: sp}
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, true
+	}
+	for i := 0; i < cacheGuardWindow; i++ {
+		sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+			Seq: int64(i + 1), Session: "sess-router", Input: 90, CacheRead: 10,
+		}})
+	}
+	if views := sp.cacheAlertViews(now); len(views) != 1 {
+		t.Fatalf("alerts before router end = %+v, want one", views)
+	}
+
+	sp.s.recordStopped(&Ended{
+		Kind: "claude", Name: routerName, Session: "sess-router", Ended: now,
+	})
+	if views := sp.cacheAlertViews(now); len(views) != 0 {
+		t.Fatalf("alerts after router end = %+v, want none", views)
 	}
 }
 

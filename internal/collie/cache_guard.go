@@ -41,6 +41,7 @@ type cacheSessionState struct {
 	since        time.Time
 	lastHit      float64
 	owner        cacheOwner
+	worker       *Worker
 	label        string
 }
 
@@ -90,15 +91,43 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 	}
 	g := &sp.cacheGuard
 	now := sp.now()
-	var candidates []cacheSessionKey
-	recovered := false
+	_, workersBySession := sp.cacheWorkerSnapshot()
+	resolver := &cacheOwnerResolver{routers: map[string]cacheRouterList{}}
 
+	// Resolve ownership before retaining a low-call streak. Unmanaged sessions
+	// never enter the map; a temporarily unlisted Router is retried on later calls.
+	unknown := map[cacheSessionKey]struct{}{}
 	g.mu.Lock()
 	if g.sessions == nil {
 		g.sessions = map[cacheSessionKey]*cacheSessionState{}
 		g.instances = map[string]string{}
 		g.lastSeq = map[string]int64{}
 	}
+	for _, call := range calls {
+		if cacheCallHitRate(call.Input, call.CacheRead, call.CacheWrite) >= cacheGuardMinHit {
+			continue
+		}
+		key := cacheSessionKey{Machine: machine, Session: call.Session}
+		if _, ok := workersBySession[key]; ok {
+			continue
+		}
+		st := g.sessions[key]
+		if st == nil || st.owner.Role == "" {
+			unknown[key] = struct{}{}
+		}
+	}
+	g.mu.Unlock()
+	owners := map[cacheSessionKey]cacheOwner{}
+	for key := range unknown {
+		if owner, ok := sp.resolveCacheOwner(ctx, key.Machine, key.Session, resolver); ok {
+			owners[key] = owner
+		}
+	}
+
+	var candidates []cacheSessionKey
+	recovered := false
+	reset := map[cacheSessionKey]struct{}{}
+	g.mu.Lock()
 	if instance != "" && g.instances[machine] != instance {
 		g.instances[machine] = instance
 		g.lastSeq[machine] = 0
@@ -118,27 +147,67 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		}
 		hit := cacheCallHitRate(call.Input, call.CacheRead, call.CacheWrite)
 		key := cacheSessionKey{Machine: machine, Session: call.Session}
-		st := g.sessions[key]
-		if st == nil {
-			st = &cacheSessionState{}
-			g.sessions[key] = st
+		currentWorker, hasWorker := workersBySession[key]
+		owner, resolved := owners[key]
+		if hasWorker {
+			owner, resolved = currentWorker.owner, true
 		}
-		st.lastAt, st.lastHit = now, hit
-		if hit < cacheGuardMinHit {
-			st.lowStreak++
-			if st.lowStreak >= cacheGuardWindow && !st.alerted && !st.handling && !now.Before(st.ownerCheckAt) {
-				st.handling = true
-				st.ownerCheckAt = now.Add(cacheGuardOwnerRetry)
-				candidates = append(candidates, key)
+		st := g.sessions[key]
+		if hit >= cacheGuardMinHit {
+			if st == nil {
+				continue
 			}
+			if st.alerted {
+				recovered = true
+			}
+			st.lowStreak = 0
+			st.handling = false
+			st.ownerCheckAt = time.Time{}
+			st.alerted = false
+			reset[key] = struct{}{}
 			continue
 		}
-		st.lowStreak = 0
-		st.ownerCheckAt = time.Time{}
-		if st.alerted {
-			recovered = true
+
+		ownerChanged := st != nil && resolved && st.owner.Role != "" && st.owner != owner
+		workerReplaced := hasWorker && st != nil && st.worker != nil && st.worker != currentWorker.ptr
+		mutedUntil := time.Time{}
+		if ownerChanged || workerReplaced {
+			if st.alerted {
+				recovered = true
+			}
+			mutedUntil = st.mutedUntil
+			delete(g.sessions, key)
+			st = nil
 		}
-		st.alerted = false
+		if st == nil {
+			if !resolved {
+				continue
+			}
+			st = &cacheSessionState{owner: owner, mutedUntil: mutedUntil}
+			g.sessions[key] = st
+		} else if st.owner.Role == "" {
+			if !resolved {
+				delete(g.sessions, key)
+				continue
+			}
+			st.owner = owner
+		}
+		if hasWorker {
+			st.worker = currentWorker.ptr
+		}
+		st.lastAt, st.lastHit = now, hit
+		st.lowStreak++
+		if st.lowStreak >= cacheGuardWindow && !st.alerted && !st.handling && !now.Before(st.ownerCheckAt) {
+			st.handling = true
+			st.ownerCheckAt = now.Add(cacheGuardOwnerRetry)
+			candidates = append(candidates, key)
+		}
+	}
+	for key := range reset {
+		st := g.sessions[key]
+		if st != nil && !st.alerted && st.lowStreak == 0 && !now.Before(st.mutedUntil) {
+			delete(g.sessions, key)
+		}
 	}
 	g.lastSeq[machine] = lastSeq
 	g.mu.Unlock()
@@ -146,7 +215,6 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		sp.resourceAlertChanged()
 	}
 
-	resolver := &cacheOwnerResolver{routers: map[string]cacheRouterList{}}
 	for _, key := range candidates {
 		sp.handleCacheLow(ctx, key, resolver)
 	}
@@ -165,6 +233,7 @@ func (sp *Super) handleCacheLow(ctx context.Context, key cacheSessionKey, resolv
 	}
 	now := sp.now()
 	label := sp.cacheMachineLabel(key.Machine)
+	workers, _ := sp.cacheWorkerSnapshot()
 
 	g.mu.Lock()
 	st := g.sessions[key]
@@ -172,6 +241,11 @@ func (sp *Super) handleCacheLow(ctx context.Context, key cacheSessionKey, resolv
 		if st != nil {
 			st.handling = false
 		}
+		g.mu.Unlock()
+		return
+	}
+	if st.worker != nil && !cacheWorkerMatches(st, key, workers) {
+		st.handling = false
 		g.mu.Unlock()
 		return
 	}
@@ -194,36 +268,49 @@ func (sp *Super) finishCacheGuardPass() {
 	if sp == nil || sp.st == nil {
 		return
 	}
-	type workerIdentity struct {
-		machine string
-		session string
-		ended   bool
-	}
-	sp.mu.Lock()
-	workers := make(map[string]workerIdentity, len(sp.st.Workers))
-	for name, w := range sp.st.Workers {
-		if w != nil {
-			workers[name] = workerIdentity{machine: w.Machine, session: w.Session, ended: w.Ended}
-		}
-	}
-	sp.mu.Unlock()
+	workers, _ := sp.cacheWorkerSnapshot()
+	now := sp.now()
 
 	g := &sp.cacheGuard
 	changed := false
 	g.mu.Lock()
 	for key, st := range g.sessions {
-		if st == nil || st.owner.Role != cacheRoleWorker {
+		if st == nil || st.owner.Role == "" {
+			delete(g.sessions, key)
+			changed = true
 			continue
 		}
-		w, ok := workers[st.owner.Name]
-		if ok && !w.ended && w.machine == key.Machine && w.session == key.Session {
+		if !st.alerted && st.lowStreak == 0 && !now.Before(st.mutedUntil) {
+			delete(g.sessions, key)
 			continue
 		}
-		delete(g.sessions, key)
-		changed = true
+		if st.owner.Role == cacheRoleWorker && !cacheWorkerMatches(st, key, workers) {
+			delete(g.sessions, key)
+			changed = true
+		}
 	}
 	g.mu.Unlock()
 	if changed {
+		sp.resourceAlertChanged()
+	}
+}
+
+func (sp *Super) forgetCacheSession(machine, session string) {
+	if sp == nil || session == "" {
+		return
+	}
+	key := cacheSessionKey{Machine: machine, Session: session}
+	g := &sp.cacheGuard
+	g.mu.Lock()
+	st := g.sessions[key]
+	if st == nil {
+		g.mu.Unlock()
+		return
+	}
+	alerted := st.alerted
+	delete(g.sessions, key)
+	g.mu.Unlock()
+	if alerted {
 		sp.resourceAlertChanged()
 	}
 }

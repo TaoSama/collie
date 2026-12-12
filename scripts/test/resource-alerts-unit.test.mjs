@@ -135,10 +135,24 @@ const cacheAlert = (over = {}) => {
     reason: "建议手动检查网关或账号",
     ...over,
   });
-  // cacheAlertViews puts each session in reason because the bar joins reasons
-  // when its title is the aggregate machine count.
+  // When the title is an aggregate machine count, every reason must carry
+  // its own session details.
   return { ...view, reason: `${view.machine || view.machine_id} · ${view.summary}；${view.reason}` };
 };
+
+const cacheAlertWithoutRepeatedSummary = (over = {}) => {
+  const view = cacheAlert(over);
+  return { ...view, reason: `${view.machine || view.machine_id}；建议手动检查网关或账号` };
+};
+
+test("a single cache alert shows its summary once and keeps machine and advice", () => {
+  const view = cacheAlertWithoutRepeatedSummary();
+  const h = loadAlerts({ alerts: [view] });
+  h.exported.renderResourceAlerts();
+  const html = h.bar.innerHTML;
+  assert.equal(html.split(view.summary).length - 1, 1, html);
+  assert.match(html, /hub；建议手动检查网关或账号/);
+});
 
 test("cache alerts on multiple machines retain every session, machine and hit rate", () => {
   const h = loadAlerts({
@@ -161,7 +175,7 @@ test("cache alerts on multiple machines retain every session, machine and hit ra
 test("multiple cache sessions on one machine retain the non-first session details", () => {
   const h = loadAlerts({
     alerts: [
-      cacheAlert(),
+      cacheAlertWithoutRepeatedSummary(),
       cacheAlert({
         id: "cache-2",
         summary: "Worker worker-1 会话 sess-wor 提示词缓存命中率 45%，连续 20 次低于 80%",

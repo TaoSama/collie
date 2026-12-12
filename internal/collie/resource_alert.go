@@ -59,6 +59,14 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	items = append(items, sp.nodeAlertViews(now)...)
 	items = append(items, sp.cacheAlertViews(now)...)
 	sortResourceAlerts(items)
+	machines := map[string]struct{}{}
+	for _, item := range items {
+		machines[orStr(item.MachineID, item.Machine)] = struct{}{}
+	}
+	if len(items) > 0 && len(machines) == 1 && items[0].Kind == "cache_low" {
+		// The bar uses the first summary as its title on a single machine.
+		items[0].Reason = items[0].Machine + "；" + cacheGuardAdvice
+	}
 	return items
 }
 
