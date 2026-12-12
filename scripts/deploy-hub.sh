@@ -23,7 +23,7 @@ api() {
 }
 ready_router() {
   jq -e '.queued_router == 0 and .router.alive == true and
-    (.router.status == "idle") and (.router.handover != true) and (.router.dreaming != true)' >/dev/null
+    (.router.status == "idle" or .router.status == "done") and (.router.handover != true) and (.router.dreaming != true)' >/dev/null
 }
 wait_router() {
   local state deadline=$((SECONDS + 600))

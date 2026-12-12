@@ -23,7 +23,10 @@ args = sys.argv[1:]
 def save():
     statefile.write_text(json.dumps(state))
 
-if name == "uname":
+if name == "sleep":
+    state["waits"] += 1
+    save()
+elif name == "uname":
     print("x86_64")
 elif name == "readlink":
     print(Path("bin/collie").resolve())
@@ -44,6 +47,12 @@ elif name == "curl":
     if "-o" in args:
         Path(args[args.index("-o")+1]).write_text("asset " + url.path)
     elif url.path == "/api/version":
+        if state["reconnect"] > 0:
+            state["reconnect"] -= 1
+            if state["reconnect"] == 0:
+                worker = next(row for row in state["machines"] if row["id"] == "worker")
+                worker.update(online=True, version=state["target"])
+            save()
         print(json.dumps({"version": state["machines"][0]["version"],
                           "latest": state["target"], "machines": state["machines"]}))
     elif url.path == "/api/state":
@@ -51,18 +60,21 @@ elif name == "curl":
     elif url.path == "/api/super":
         # The compact response omits both the Router and its queue.
         assert parse_qs(url.query) == {"workers": ["summary"], "startup": ["1"]}
-        print(json.dumps({"queued_router": 0, "router": {"status": "idle", "alive": True,
+        print(json.dumps({"queued_router": 0, "router": {"status": state["router_status"], "alive": True,
                           "machine": "router", "pane_id": "fixture-router-pane"}}))
     elif url.path == "/api/update":
         query = parse_qs(url.query)
         assert query["tag"] == [state["target"]]
         machine = query["machine"][0]
         state["writes"].append(machine)
-        next(row for row in state["machines"] if row["id"] == machine)["version"] = state["target"]
-        save()
-        # The first node disconnects before its POST completes.
+        row = next(row for row in state["machines"] if row["id"] == machine)
         if machine == "worker":
+            row["online"] = False
+            state["reconnect"] = 3
+            save()
             sys.exit(52)
+        row["version"] = state["target"]
+        save()
     else:
         sys.exit("unexpected URL " + url.path)
 else:
@@ -78,7 +90,7 @@ class DeployTest(unittest.TestCase):
         for part in ("bin", "fake", "home"):
             (self.path / part).mkdir()
         (self.path / "home/token").write_text("fixture-token")
-        for name in ("uname", "readlink", "systemctl", "curl"):
+        for name in ("uname", "readlink", "systemctl", "curl", "sleep"):
             mock = self.path / "fake" / name
             mock.write_text(MOCK)
             mock.chmod(0o755)
@@ -94,6 +106,7 @@ class DeployTest(unittest.TestCase):
         self.statefile = self.path / "state.json"
         self.state = {
             "pid": 123, "target": NEW, "writes": [], "fail_restart": False,
+            "router_status": "idle", "reconnect": 0, "waits": 0,
             "machines": [
                 {"id": name, "local": name == "hub", "online": True, "version": OLD}
                 for name in ("hub", "router", "worker")
@@ -117,11 +130,18 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.state["writes"], [])
 
+    def test_done_router_is_ready(self):
+        self.state["router_status"] = "done"
+        result = self.deploy(dry_run=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state["waits"], 0)
+
     def test_restart_once_then_update_router_last_and_resume(self):
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.state["writes"], ["restart", "worker", "router"])
         self.assertIn("checking reconnect", result.stderr)
+        self.assertEqual(self.state["waits"], 2)
         self.assertIn("deployment verified", result.stdout)
         self.assertEqual(self.deploy().returncode, 0)
         self.assertEqual(self.state["writes"], ["restart", "worker", "router"])
