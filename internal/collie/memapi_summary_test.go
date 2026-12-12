@@ -17,6 +17,10 @@ type memSummaryResponse struct {
 	DoneSig     string    `json:"done_sig"`
 	Files       []memFile `json:"files"`
 	Dreams      []memFile `json:"dreams"`
+	ReadErrors  []struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	} `json:"read_errors"`
 }
 
 func newSummaryTestSuper(t *testing.T) *Super {
@@ -398,6 +402,62 @@ func TestSuperMemoryTraverseOnlyTasksDirectoryFailsRequest(t *testing.T) {
 	}
 
 	assertMemoryListReadFailures(t, sp, tasksDir)
+}
+
+func TestSuperMemoryUnreadableNotesReturnsPartialContent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list directories without permission bits")
+	}
+	sp := newSummaryTestSuper(t)
+	writeMemFixture(t, sp)
+	notesDir := filepath.Join(sp.memDir(), "notes")
+	doneDir := filepath.Join(sp.memDir(), "tasks", "done")
+	if err := os.Chmod(notesDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(notesDir, 0o700); err != nil {
+			t.Errorf("restore notes directory permissions: %v", err)
+		}
+	})
+	if entries, err := os.ReadDir(doneDir); err != nil || len(entries) != 2 {
+		t.Fatalf("done directory remains readable = %d entries, %v; want 2", len(entries), err)
+	}
+	if _, err := os.ReadDir(notesDir); err == nil {
+		t.Fatal("notes directory is unexpectedly listable")
+	}
+
+	for i, target := range memoryListEndpoints {
+		rec := memSummaryReq(t, sp, target, nil)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s with unreadable notes = %d %s, want partial 200", target, rec.Code, rec.Body.String())
+			continue
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, notesDir) || strings.Contains(body, "无法读取已完成任务") {
+			t.Errorf("%s response has a misattributed or absolute error: %s", target, body)
+		}
+		var out memSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.DoneCount != 2 || out.DoneSig == "" {
+			t.Errorf("%s done summary = %d, %q; want two readable tasks", target, out.DoneCount, out.DoneSig)
+		}
+		if findMemFile(out.Files, "instructions.md") == nil || findMemFile(out.Files, "tasks/active.md") == nil {
+			t.Errorf("%s lost readable memory files: %+v", target, out.Files)
+		}
+		if findMemFile(out.Files, "notes/meeting.md") != nil {
+			t.Errorf("%s returned an unreadable note: %+v", target, out.Files)
+		}
+		if i > 0 && findMemFile(out.Files, "tasks/done/archived-a.md") == nil {
+			t.Errorf("%s lost readable completed task bodies: %+v", target, out.Files)
+		}
+		if len(out.ReadErrors) != 1 || out.ReadErrors[0].Path != "notes" ||
+			!strings.Contains(out.ReadErrors[0].Error, "notes") || strings.Contains(out.ReadErrors[0].Error, "permission denied") {
+			t.Errorf("%s read_errors = %+v, want one redacted notes error", target, out.ReadErrors)
+		}
+	}
 }
 
 func TestSuperMemoryMissingDoneDirectoryIsEmpty(t *testing.T) {

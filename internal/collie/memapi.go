@@ -126,15 +126,16 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 	var files []*memFile
 	var doneCount int
 	var doneSig string
+	var readErrors []memReadError
 	var err error
 	if summaryMode {
-		files, doneCount, doneSig, err = sp.memSummaryFiles(metaMode, includeDone)
+		files, doneCount, doneSig, readErrors, err = sp.memSummaryFiles(metaMode, includeDone)
 	} else {
 		// Full responses carry the same digest summaries do, so clients can
 		// keep comparing one signature regardless of which mode populated it.
 		_, doneSig, err = doneMemDirDigest(sp.memDir())
 		if err == nil {
-			files, err = sp.memFiles()
+			files, readErrors, err = sp.memFiles()
 			if files == nil {
 				files = []*memFile{}
 			}
@@ -157,6 +158,9 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(h, "v1|s=%v|meta=%v|d=%v|u=%d|m=%d|dr=%v|ld=%d|nd=%d|dc=%d|ds=%s\n",
 		summaryMode, metaMode, includeDone, upFront, msgs, dreaming,
 		lastDream.UnixNano(), nextDream.UnixNano(), doneCount, doneSig)
+	for _, readErr := range readErrors {
+		fmt.Fprintf(h, "e|%s|%s\n", readErr.Path, readErr.Error)
+	}
 	for _, f := range files {
 		fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)
 	}
@@ -209,6 +213,9 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 		"last_dream": nil,
 		"done_count": doneCount,
 		"done_sig":   doneSig,
+	}
+	if len(readErrors) != 0 {
+		out["read_errors"] = readErrors
 	}
 	if summaryMode {
 		out["summary_mode"] = true

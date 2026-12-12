@@ -130,11 +130,11 @@ func isUpFrontMemPath(rel string) bool {
 // skipped by default and counted instead; metaOnly strips every body. The
 // done digest covers name+size+mtime so a same-count swap (one task archived
 // while another is removed) is visible to summary pollers.
-func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string, doneErr error) {
+func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, doneCount int, doneSig string, readErrors []memReadError, err error) {
 	root := sp.memDir()
-	doneCount, doneSig, doneErr = doneMemDirDigest(root)
-	if doneErr != nil {
-		return nil, 0, "", doneErr
+	doneCount, doneSig, err = doneMemDirDigest(root)
+	if err != nil {
+		return nil, 0, "", nil, err
 	}
 	if includeDone {
 		doneCount = 0
@@ -142,7 +142,12 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 	files = []*memFile{}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			failure, fatal := memWalkFailure(root, p, err)
+			if fatal != nil {
+				return fatal
+			}
+			readErrors = append(readErrors, failure)
+			return filepath.SkipDir
 		}
 		if d.IsDir() {
 			if !includeDone {
@@ -188,7 +193,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 		return nil
 	})
 	if walkErr != nil && !missingMemRoot(root, walkErr) {
-		return nil, 0, "", walkErr
+		return nil, 0, "", nil, walkErr
 	}
 	// Legacy single-file memory stays part of the working set: keep its body
 	// unless the caller asked for pure metadata.
@@ -211,7 +216,7 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 			files = append(files, f)
 		}
 	}
-	return files, doneCount, doneSig, doneErr
+	return files, doneCount, doneSig, readErrors, err
 }
 
 // doneMemDirDigest reports the completed-task count together with a stable

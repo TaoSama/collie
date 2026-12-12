@@ -2,7 +2,9 @@ package collie
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -109,13 +111,35 @@ func missingMemRoot(root string, err error) bool {
 	return errors.As(err, &pathErr) && pathErr.Path == root && errors.Is(err, fs.ErrNotExist)
 }
 
+type memReadError struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+func memWalkFailure(root, path string, walkErr error) (memReadError, error) {
+	relRaw, err := filepath.Rel(root, path)
+	if err != nil {
+		return memReadError{}, err
+	}
+	rel := filepath.ToSlash(relRaw)
+	if rel == "." || rel == "tasks" || isTaskMemRel(rel) {
+		return memReadError{}, walkErr
+	}
+	log.Printf("collie: read memory %s: %v", rel, walkErr)
+	return memReadError{Path: rel, Error: fmt.Sprintf("无法读取 %s 目录，请重试", rel)}, nil
+}
+
 // memFiles lists the memory directory for the web UI (relative paths).
-func (sp *Super) memFiles() ([]*memFile, error) {
-	var out []*memFile
+func (sp *Super) memFiles() (out []*memFile, readErrors []memReadError, err error) {
 	root := sp.memDir()
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			failure, fatal := memWalkFailure(root, p, err)
+			if fatal != nil {
+				return fatal
+			}
+			readErrors = append(readErrors, failure)
+			return filepath.SkipDir
 		}
 		if d.IsDir() || !strings.HasSuffix(p, ".md") {
 			return nil
@@ -133,7 +157,7 @@ func (sp *Super) memFiles() ([]*memFile, error) {
 		return nil
 	})
 	if walkErr != nil && !missingMemRoot(root, walkErr) {
-		return nil, walkErr
+		return nil, nil, walkErr
 	}
 	for _, name := range []string{"memory.md", "memory-archive.md"} {
 		if f := readMemFile(filepath.Join(sp.routerDir(), name)); f != nil {
@@ -141,7 +165,7 @@ func (sp *Super) memFiles() ([]*memFile, error) {
 			out = append(out, f)
 		}
 	}
-	return out, nil
+	return out, readErrors, nil
 }
 
 // memoryRules lets Collie (and its dream session, which nobody watches) keep

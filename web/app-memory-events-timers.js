@@ -676,7 +676,9 @@ collieApp.register(function* (shared) {
     const budget = r.budget || (10 << 10);
     const over = upFront > budget;
     if (memSearchActive()) return memSearchBodyHTML();
+    const readErrors = (r.read_errors || []).map((e) => `<p class="ext-warn bad">${(0, shared.esc)(e.error)}</p>`).join("");
     return `<p class="panel-intro">${globalThis.CollieI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Collie 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Collie 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
+      ${readErrors}
       <div class="card"><div class="mem-dream"><span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span>
         <button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.CollieI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.CollieI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button></div>
         <div class="mem-load">
