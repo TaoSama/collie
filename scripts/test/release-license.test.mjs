@@ -158,9 +158,10 @@ exit 9
     'checksums.txt',
     '--repo',
     'TaoSama/duomu',
-    '--verify-tag', '--title',
+    '--verify-tag',
+    '--title',
   ]);
-  assert.equal(ghArgs[12], 'Duomu v2026.1208.15');
-  assert.equal(ghArgs[13], '--notes');
-  assert.match(ghArgs[14], /https:\/\/collie\.taoai\.site\/install\.sh/);
+  assert.equal(ghArgs[13], 'Duomu v2026.1208.15');
+  assert.equal(ghArgs[14], '--notes');
+  assert.match(ghArgs[15], /https:\/\/collie\.taoai\.site\/install\.sh/);
 });
