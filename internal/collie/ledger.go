@@ -55,7 +55,11 @@ func saveLedger(dir string, ledger humanLedger) error {
 	if err != nil {
 		return err
 	}
-	return replaceArchiveFile(path, append(raw, '\n'), 0o600)
+	raw = append(raw, '\n')
+	if len(raw) > maxRouterFile {
+		return fmt.Errorf("ledger too large for Router sync: %d bytes (max %d)", len(raw), maxRouterFile)
+	}
+	return replaceArchiveFile(path, raw, 0o600)
 }
 
 func withLedgerLock(dir string, fn func() error) (err error) {

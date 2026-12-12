@@ -1,9 +1,11 @@
 package collie
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,6 +59,41 @@ func TestHumanLedgerLifecycle(t *testing.T) {
 	}
 	if len(temps) != 0 {
 		t.Fatalf("temporary ledger files left behind: %v", temps)
+	}
+}
+
+func TestLedgerRejectsGrowthBeyondRouterSyncLimit(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 12, 12, 30, 0, 0, time.Local)
+	initial := humanLedger{Entries: []ledgerEntry{{
+		ID: "l1", Kind: "decision", Status: "recorded", Re: "e1",
+		Text: strings.Repeat("x", maxRouterFile-2048), CreatedAt: at,
+	}}}
+	if err := saveLedger(dir, initial); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(ledgerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := readRouterFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files["memory/ledger.json"].Big {
+		t.Fatal("test setup already exceeds the Router sync limit")
+	}
+
+	_, err = addLedgerEntry(dir, "todo", "e2", "", strings.Repeat("y", 2048), at)
+	if err == nil || !strings.Contains(err.Error(), "Router sync") {
+		t.Fatalf("oversized ledger write error = %v", err)
+	}
+	after, readErr := os.ReadFile(ledgerPath(dir))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatal("rejected ledger write changed the mirrored file")
 	}
 }
 
