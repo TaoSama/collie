@@ -255,6 +255,32 @@ func TestCacheGuardWorkerReplacedBeforeAlertCommitDoesNotAlert(t *testing.T) {
 	}
 }
 
+func TestCacheGuardUnresolvedAttributionReplaysNextCollection(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	available := false
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, available
+	}
+	observe := func(calls []cacheCallEvent) {
+		sp.observeCacheCalls(t.Context(), "", "inst-1", calls)
+	}
+	observe([]cacheCallEvent{{Seq: 1, Session: "sess-router", Input: 90, CacheRead: 10}})
+	available = true
+	observe(nil) // retry during the next collection even without new samples
+
+	calls := make([]cacheCallEvent, cacheGuardWindow-1)
+	for i := range calls {
+		calls[i] = cacheCallEvent{
+			Seq: int64(i + 2), Session: "sess-router", Input: 90, CacheRead: 10,
+		}
+	}
+	observe(calls)
+	if views := sp.cacheAlertViews(now); len(views) != 1 {
+		t.Fatalf("alerts after replayed first call and %d more = %+v, want one", len(calls), views)
+	}
+}
+
 func TestCacheGuardHealthyUnmanagedSessionsAreNotRetained(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
 	sp := newActivityTestSuper(t, now)
@@ -281,11 +307,15 @@ func TestCacheGuardHealthyUnmanagedSessionsAreNotRetained(t *testing.T) {
 	}
 	sp.observeCacheCalls(t.Context(), "", "inst-1", lowCalls)
 	sp.finishCacheGuardPass()
+	sp.observeCacheCalls(t.Context(), "", "inst-1", nil) // failed retry drops the old generation
 
 	sp.cacheGuard.mu.Lock()
 	defer sp.cacheGuard.mu.Unlock()
 	if got := len(sp.cacheGuard.sessions); got != 0 {
 		t.Fatalf("retained %d unmanaged sessions after collection and low-call floods, want 0", got)
+	}
+	if got := len(sp.cacheGuard.pending[""]); got != 0 {
+		t.Fatalf("retained %d unresolved calls after their one retry, want 0", got)
 	}
 }
 
