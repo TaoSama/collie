@@ -127,6 +127,54 @@ test("multiple incidents on one machine do not inflate the machine count", () =>
   assert.match(h.bar.innerHTML, /内存不足；已离线 3m/);
 });
 
+const cacheAlert = (over = {}) => {
+  const view = alert({
+    kind: "cache_low",
+    severity: "warn",
+    summary: "Router 会话 sess-rou 提示词缓存命中率 10%，连续 20 次低于 80%",
+    reason: "建议手动检查网关或账号",
+    ...over,
+  });
+  // cacheAlertViews puts each session in reason because the bar joins reasons
+  // when its title is the aggregate machine count.
+  return { ...view, reason: `${view.machine || view.machine_id} · ${view.summary}；${view.reason}` };
+};
+
+test("cache alerts on multiple machines retain every session, machine and hit rate", () => {
+  const h = loadAlerts({
+    alerts: [
+      cacheAlert({ id: "cache-1", machine_id: "node-a", machine: "node-a" }),
+      cacheAlert({
+        id: "cache-2", machine_id: "node-b", machine: "node-b",
+        summary: "Worker worker-1 会话 sess-wor 提示词缓存命中率 45%，连续 20 次低于 80%",
+      }),
+    ],
+  });
+  h.exported.renderResourceAlerts();
+  const html = h.bar.innerHTML;
+  assert.match(html, /2 台电脑需要处理/);
+  for (const text of ["node-a", "node-b", "Router 会话 sess-rou", "10%", "Worker worker-1", "sess-wor", "45%"]) {
+    assert.ok(html.includes(text), `resource bar lost ${text}: ${html}`);
+  }
+});
+
+test("multiple cache sessions on one machine retain the non-first session details", () => {
+  const h = loadAlerts({
+    alerts: [
+      cacheAlert(),
+      cacheAlert({
+        id: "cache-2",
+        summary: "Worker worker-1 会话 sess-wor 提示词缓存命中率 45%，连续 20 次低于 80%",
+      }),
+    ],
+  });
+  h.exported.renderResourceAlerts();
+  const html = h.bar.innerHTML;
+  for (const text of ["Router 会话 sess-rou", "10%", "Worker worker-1", "sess-wor", "45%"]) {
+    assert.ok(html.includes(text), `resource bar lost ${text}: ${html}`);
+  }
+});
+
 test("all alerts with a future muted_until render the disabled muted state", () => {
   const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const h = loadAlerts({ alerts: [alert({ muted_until: future })] });

@@ -280,42 +280,6 @@ func (s *Server) localAliases(ctx context.Context, wait bool) []LauncherAlias {
 	return snap.rep.Aliases
 }
 
-// watchAliasClaudeRoots lets cache monitoring follow aliases that keep their
-// transcripts in a separate Claude config directory. Usage buckets stay on
-// the node's original root; these extra files are cache-only inputs.
-func (s *Server) watchAliasClaudeRoots() {
-	if s == nil || s.sysmon == nil || s.sysmon.meter == nil {
-		return
-	}
-	s.sysmon.meter.setClaudeRootsProvider(s.localAliasClaudeRoots)
-}
-
-func (s *Server) localAliasClaudeRoots() []string {
-	aliases, _ := s.localAliasesAt()
-	return claudeConfigRoots(s.home, aliases)
-}
-
-func claudeConfigRoots(home string, aliases []LauncherAlias) []string {
-	seen := map[string]bool{filepath.Clean(claudeRoot(home)): true}
-	var roots []string
-	for _, a := range aliases {
-		if a.Kind != "claude" {
-			continue
-		}
-		raw := strings.TrimSpace(a.rawEnv["CLAUDE_CONFIG_DIR"])
-		if raw == "" || shellOnly(raw) {
-			continue
-		}
-		dir := filepath.Clean(expandTilde(raw, home))
-		if !filepath.IsAbs(dir) || seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		roots = append(roots, dir)
-	}
-	return roots
-}
-
 // guessAlias: the alias e was started through, from aliases ("": none).
 func guessAlias(e *External, aliases []LauncherAlias, home string) (name string, choices []string) {
 	if a, choices := launchedBy(aliases, kinds[e.Kind], e.launch, e.Started, home); a != nil {

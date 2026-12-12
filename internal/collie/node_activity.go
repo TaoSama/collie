@@ -259,7 +259,7 @@ func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
 		g := &sp.cacheGuard
 		g.mu.Lock()
 		st := g.sessions[key]
-		live := st != nil && st.alertLive(now) && !now.Before(st.mutedUntil)
+		live := st != nil && st.alertLive() && !now.Before(st.mutedUntil)
 		g.mu.Unlock()
 		return live
 	default:

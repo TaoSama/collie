@@ -271,7 +271,7 @@ func (h *usageHub) fetchNodeBuckets(ctx context.Context, machineID string, cur u
 	} else {
 		q.Set("since", strconv.FormatInt(cur.seq, 10))
 		q.Set("cache_since", strconv.FormatInt(cur.cacheSeq, 10))
-		if cur.seq > 0 && cur.instanceID != "" {
+		if cur.instanceID != "" {
 			q.Set("instance", cur.instanceID)
 		}
 	}

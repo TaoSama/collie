@@ -134,7 +134,7 @@ type seenUsage struct {
 type lineParser func(sink usageSink, line []byte, f *meterFile, from time.Time)
 
 type usageSink interface {
-	addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time, cacheOnly bool)
+	addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time)
 }
 
 type meterFile struct {
@@ -145,11 +145,8 @@ type meterFile struct {
 	model   string // Codex/Agy: last observed model
 	convID  string // Antigravity: conversation id from transcript path
 	session string // Claude: transcript conversation id
-	// Alias-specific Claude config dirs feed cache monitoring without changing
-	// the usage totals, which historically cover only the node's own config.
-	cacheOnly bool
-	dir       string // starting cwd of the session
-	dirDone   bool
+	dir     string // starting cwd of the session
+	dirDone bool
 }
 
 // files and walked belong to the scan (one goroutine); mu guards the counts
@@ -180,7 +177,6 @@ type tokenMeter struct {
 	cacheStart  time.Time
 	cacheSeq    int64
 	cacheEvents []cacheCallEvent
-	claudeRoots func() []string
 }
 
 func newTokenMeterInstanceID() string {
@@ -208,42 +204,19 @@ func newTokenMeter(home string) *tokenMeter {
 	}
 }
 
-func (m *tokenMeter) setClaudeRootsProvider(provider func() []string) {
-	m.mu.Lock()
-	m.claudeRoots = provider
-	m.mu.Unlock()
-}
-
-func (m *tokenMeter) extraClaudeRoots() []string {
-	m.mu.Lock()
-	provider := m.claudeRoots
-	m.mu.Unlock()
-	if provider == nil {
-		return nil
-	}
-	return provider()
-}
-
 // scan reads what changed since the last scan. The first one reads the
 // transcripts written to within tokenKeep from their start (or tail-seeks large files).
 func (m *tokenMeter) scan(now time.Time) {
 	from := now.Add(-tokenKeep)
-	cacheFrom := from
-	if m.cacheStart.After(cacheFrom) {
-		cacheFrom = m.cacheStart
-	}
 	if now.Sub(m.walked) >= tokenWalk {
 		m.walked = now
-		m.walk(filepath.Join(claudeRoot(m.home), "projects"), from, claudeLine, false)
-		for _, root := range m.extraClaudeRoots() {
-			m.walk(filepath.Join(root, "projects"), cacheFrom, claudeLine, true)
-		}
+		m.walk(filepath.Join(claudeRoot(m.home), "projects"), from, claudeLine)
 		// Codex files by the day they started: a multi-day session may still be active.
 		codex := filepath.Join(codexRoot(m.home), "sessions")
 		lookback := from.AddDate(0, 0, -tokenCodexLookback)
 		y, mo, d := lookback.Date()
 		for day := time.Date(y, mo, d, 0, 0, 0, 0, now.Location()); !day.After(now); day = day.AddDate(0, 0, 1) {
-			m.walk(filepath.Join(codex, day.Format("2006/01/02")), from, codexLine, false)
+			m.walk(filepath.Join(codex, day.Format("2006/01/02")), from, codexLine)
 		}
 		m.walkAgy(from)
 	} else {
@@ -369,7 +342,7 @@ func (m *tokenMeter) walkAgy(from time.Time) {
 	}
 }
 
-func (m *tokenMeter) walk(root string, from time.Time, parse lineParser, cacheOnly bool) {
+func (m *tokenMeter) walk(root string, from time.Time, parse lineParser) {
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".jsonl") {
 			return nil
@@ -380,10 +353,9 @@ func (m *tokenMeter) walk(root string, from time.Time, parse lineParser, cacheOn
 		}
 		f := m.files[p]
 		if f == nil {
-			f = &meterFile{parse: parse, session: strings.TrimSuffix(filepath.Base(p), ".jsonl"), cacheOnly: cacheOnly}
+			f = &meterFile{parse: parse, session: strings.TrimSuffix(filepath.Base(p), ".jsonl")}
 			m.files[p] = f
 		}
-		f.cacheOnly = cacheOnly
 		m.update(p, f, fi, from)
 		return nil
 	})
@@ -583,7 +555,7 @@ func tokenProviderForModel(model, fallback string) string {
 	return fallback
 }
 
-func (m *tokenMeter) addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time, cacheOnly bool) {
+func (m *tokenMeter) addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time) {
 	tokens := inTok + outTok + cacheRead + cacheWrite
 	if tokens <= 0 || at.Before(from) {
 		return
@@ -644,12 +616,9 @@ func (m *tokenMeter) addEvent(key, agent, provider, model, dir, session string, 
 		}
 	}
 	if dReq == 1 && agent == "claude" {
-		m.recordCacheCallLocked(session, at, inTok, cacheRead)
+		m.recordCacheCallLocked(session, at, inTok, cacheRead, cacheWrite)
 	}
 	m.seenAt[key] = at.Unix()
-	if cacheOnly {
-		return
-	}
 
 	m.minutes[minKey] += dt
 	ms.tokens += dt
@@ -728,7 +697,7 @@ func claudeLine(sink usageSink, line []byte, f *meterFile, from time.Time) {
 	u := v.Message.Usage
 	cacheIn := u.Input + u.CacheWrite + u.CacheRead
 	prov := tokenProviderForModel(v.Message.Model, "claude")
-	sink.addEvent("c:"+v.Message.ID, "claude", prov, v.Message.Model, f.dir, f.session, v.Timestamp, u.Input, u.Output, u.CacheRead, u.CacheWrite, cacheIn, from, f.cacheOnly)
+	sink.addEvent("c:"+v.Message.ID, "claude", prov, v.Message.Model, f.dir, f.session, v.Timestamp, u.Input, u.Output, u.CacheRead, u.CacheWrite, cacheIn, from)
 }
 
 // codexLine: a token_count whose running total moved counts its last reply.
@@ -805,7 +774,7 @@ func codexLine(sink usageSink, line []byte, f *meterFile, from time.Time) {
 	}
 	prov := tokenProviderForModel(f.model, "codex")
 	key := "x:" + v.Timestamp.Format(time.RFC3339Nano) + ":" + strconv.FormatInt(total, 10)
-	sink.addEvent(key, "codex", prov, model, f.dir, f.session, v.Timestamp, uncachedIn, outTok, last.CacheRead, last.CacheWrite, cacheIn, from, false)
+	sink.addEvent(key, "codex", prov, model, f.dir, f.session, v.Timestamp, uncachedIn, outTok, last.CacheRead, last.CacheWrite, cacheIn, from)
 }
 
 // agyLine: an Antigravity PLANNER_RESPONSE or CHECKPOINT step's token counts.
@@ -840,7 +809,7 @@ func agyLine(sink usageSink, line []byte, f *meterFile, from time.Time) {
 	cacheIn := v.InputTokens + v.CacheReadTokens + v.CacheWriteTokens
 	prov := tokenProviderForModel(model, "antigravity")
 	key := "a:" + f.convID + ":" + strconv.Itoa(v.StepIndex) + ":" + v.Type
-	sink.addEvent(key, "antigravity", prov, model, f.dir, f.convID, v.CreatedAt, v.InputTokens, v.OutputTokens, v.CacheReadTokens, v.CacheWriteTokens, cacheIn, from, false)
+	sink.addEvent(key, "antigravity", prov, model, f.dir, f.convID, v.CreatedAt, v.InputTokens, v.OutputTokens, v.CacheReadTokens, v.CacheWriteTokens, cacheIn, from)
 }
 
 // forget drops minutes, buckets and replies older than from, and files not written to since.
@@ -998,7 +967,7 @@ type backfillSink struct {
 	seen    map[string]seenUsage
 }
 
-func (s *backfillSink) addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time, cacheOnly bool) {
+func (s *backfillSink) addEvent(key, agent, provider, model, dir, session string, at time.Time, inTok, outTok, cacheRead, cacheWrite, cacheInput int64, from time.Time) {
 	tokens := inTok + outTok + cacheRead + cacheWrite
 	if tokens <= 0 || at.Before(from) {
 		return

@@ -11,9 +11,8 @@ import (
 const (
 	// A managed session fires only after this many consecutive API replies
 	// below the hit-rate threshold. A healthy reply resets the streak.
-	cacheGuardWindow   = 20
-	cacheGuardMinHit   = 0.80
-	cacheGuardAlertTTL = 30 * time.Minute
+	cacheGuardWindow = 20
+	cacheGuardMinHit = 0.80
 	// Retry owner matching for an unmanaged or temporarily unlisted session.
 	cacheGuardOwnerRetry = 5 * time.Minute
 	cacheGuardAdvice     = "建议手动检查网关或账号"
@@ -45,12 +44,8 @@ type cacheSessionState struct {
 	label        string
 }
 
-func (st *cacheSessionState) expired(now time.Time) bool {
-	return !st.lastAt.IsZero() && now.Sub(st.lastAt) > cacheGuardAlertTTL
-}
-
-func (st *cacheSessionState) alertLive(now time.Time) bool {
-	return st.alerted && !st.expired(now)
+func (st *cacheSessionState) alertLive() bool {
+	return st.alerted
 }
 
 func cacheAlertTag(key cacheSessionKey) string {
@@ -121,7 +116,7 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		if call.Seq > lastSeq {
 			lastSeq = call.Seq
 		}
-		hit := cacheCallHitRate(call.Input, call.CacheRead)
+		hit := cacheCallHitRate(call.Input, call.CacheRead, call.CacheWrite)
 		key := cacheSessionKey{Machine: machine, Session: call.Session}
 		st := g.sessions[key]
 		if st == nil {
@@ -196,19 +191,36 @@ func (sp *Super) handleCacheLow(ctx context.Context, key cacheSessionKey, resolv
 }
 
 func (sp *Super) finishCacheGuardPass() {
-	if sp == nil {
+	if sp == nil || sp.st == nil {
 		return
 	}
-	g := &sp.cacheGuard
-	now := sp.now()
-	changed := false
+	type workerIdentity struct {
+		machine string
+		session string
+		ended   bool
+	}
+	sp.mu.Lock()
+	workers := make(map[string]workerIdentity, len(sp.st.Workers))
+	for name, w := range sp.st.Workers {
+		if w != nil {
+			workers[name] = workerIdentity{machine: w.Machine, session: w.Session, ended: w.Ended}
+		}
+	}
+	sp.mu.Unlock()
 
+	g := &sp.cacheGuard
+	changed := false
 	g.mu.Lock()
 	for key, st := range g.sessions {
-		if st.expired(now) {
-			delete(g.sessions, key)
-			changed = true
+		if st == nil || st.owner.Role != cacheRoleWorker {
+			continue
 		}
+		w, ok := workers[st.owner.Name]
+		if ok && !w.ended && w.machine == key.Machine && w.session == key.Session {
+			continue
+		}
+		delete(g.sessions, key)
+		changed = true
 	}
 	g.mu.Unlock()
 	if changed {
@@ -295,7 +307,7 @@ func (sp *Super) cacheAlertViews(now time.Time) []resourceAlertView {
 	defer g.mu.Unlock()
 	items := []resourceAlertView{}
 	for key, st := range g.sessions {
-		if st == nil || !st.alertLive(now) {
+		if st == nil || !st.alertLive() {
 			continue
 		}
 		machineID := key.Machine
@@ -307,10 +319,11 @@ func (sp *Super) cacheAlertViews(now time.Time) []resourceAlertView {
 		if since.IsZero() {
 			since = st.lastAt
 		}
+		summary := cacheAlertSummary(key, st.owner, st.lastHit)
 		item := resourceAlertView{
 			ID: "cache:" + key.Machine + ":" + key.Session, MachineID: machineID,
 			Machine: label, Kind: "cache_low", Severity: "warn",
-			Summary: cacheAlertSummary(key, st.owner, st.lastHit), Reason: cacheGuardAdvice, Since: since,
+			Summary: summary, Reason: label + " · " + summary + "；" + cacheGuardAdvice, Since: since,
 		}
 		if now.Before(st.mutedUntil) {
 			item.MutedUntil = st.mutedUntil

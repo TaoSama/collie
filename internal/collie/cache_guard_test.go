@@ -3,7 +3,6 @@ package collie
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,9 +91,103 @@ func TestCacheGuardWorkerAlertNamesSessionAndAdvice(t *testing.T) {
 	}
 	if !strings.Contains(views[0].Summary, "worker-1") ||
 		!strings.Contains(views[0].Summary, "sess-wor") ||
-		!strings.Contains(views[0].Summary, "10%") ||
-		views[0].Reason != cacheGuardAdvice {
+		!strings.Contains(views[0].Summary, "10%") {
 		t.Fatalf("worker alert does not identify session and advice: %+v", views[0])
+	}
+	for _, want := range []string{"hub", "worker-1", "sess-wor", "10%", cacheGuardAdvice} {
+		if !strings.Contains(views[0].Reason, want) {
+			t.Errorf("resource reason %q does not include %q", views[0].Reason, want)
+		}
+	}
+}
+
+func TestCacheGuardIdleDoesNotExpireStreakOrAlert(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, start)
+	current := start
+	sp.nowFn = func() time.Time { return current }
+	sp.cacheGuard.owner = func(_ context.Context, _, session string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, true
+	}
+	seq := int64(0)
+	observe := func(session string) {
+		seq++
+		sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+			Seq: seq, Session: session, Input: 90, CacheRead: 10,
+		}})
+	}
+
+	for i := 0; i < cacheGuardWindow-1; i++ {
+		observe("sess-streak")
+	}
+	for i := 0; i < cacheGuardWindow; i++ {
+		observe("sess-alert")
+	}
+	if got := len(sp.cacheAlertViews(current)); got != 1 {
+		t.Fatalf("alerts before idle = %d, want 1", got)
+	}
+
+	current = current.Add(31 * time.Minute)
+	sp.finishCacheGuardPass()
+	if !sp.alertTagStillLive(cacheAlertTag(cacheSessionKey{Session: "sess-alert"}), current) {
+		t.Fatal("idle period must not invalidate an active alert without a healthy call or session removal")
+	}
+	observe("sess-streak")
+
+	views := sp.cacheAlertViews(current)
+	if len(views) != 2 {
+		t.Fatalf("alerts after idle and next low call = %+v, want preserved streak alert plus existing alert", views)
+	}
+}
+
+func TestCacheGuardFinishedWorkerIsRemovedOnPass(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	sp := newActivityTestSuper(t, now)
+	sp.st.Workers["worker-1"] = &Worker{
+		Name: "worker-1", Kind: "claude", Machine: "", Session: "sess-worker",
+	}
+	for i := 0; i < cacheGuardWindow; i++ {
+		sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+			Seq: int64(i + 1), Session: "sess-worker", Input: 90, CacheRead: 10,
+		}})
+	}
+	if views := sp.cacheAlertViews(now); len(views) != 1 {
+		t.Fatalf("alerts before worker end = %+v, want one", views)
+	}
+
+	sp.st.Workers["worker-1"].Ended = true
+	sp.finishCacheGuardPass()
+	if views := sp.cacheAlertViews(now); len(views) != 0 {
+		t.Fatalf("alerts after worker end = %+v, want none", views)
+	}
+}
+
+func TestCacheGuardCacheWriteCountsAgainstHitRate(t *testing.T) {
+	m := newTokenMeter(t.TempDir())
+	m.cacheStart = time.Time{}
+	sp := newActivityTestSuper(t, time.Now())
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, true
+	}
+	at := time.Now()
+	add := func(key string, input, read, write int64) {
+		m.addEvent(key, "claude", "claude", "claude-opus-5", "/work", "sess-write",
+			at, input, 1, read, write, input+read+write, at.Add(-time.Minute))
+	}
+	for i := 0; i < cacheGuardWindow; i++ {
+		add(fmt.Sprintf("c:write-%d", i), 10, 90, 100)
+	}
+	resp := m.bucketsSinceCursor(0, 0, "", at)
+	sp.observeCacheCalls(t.Context(), "", resp.InstanceID, resp.CacheCalls)
+	if views := sp.cacheAlertViews(at); len(views) != 1 {
+		t.Errorf("20 calls at 45%% read/write hit rate produced %+v, want one alert", views)
+	}
+
+	add("c:write-healthy", 2, 198, 0)
+	resp = m.bucketsSinceCursor(0, 0, resp.InstanceID, at)
+	sp.observeCacheCalls(t.Context(), "", resp.InstanceID, resp.CacheCalls)
+	if views := sp.cacheAlertViews(at); len(views) != 0 {
+		t.Fatalf("healthy call without cache writes did not clear alert: %+v", views)
 	}
 }
 
@@ -125,8 +218,8 @@ func TestCacheEventsFollowCursorAndCollectorInstance(t *testing.T) {
 	m := newTokenMeter(t.TempDir())
 	m.cacheStart = time.Time{}
 	m.mu.Lock()
-	m.recordCacheCallLocked("sess-a", time.Now(), 90, 10)
-	m.recordCacheCallLocked("sess-a", time.Now(), 2, 198)
+	m.recordCacheCallLocked("sess-a", time.Now(), 90, 10, 0)
+	m.recordCacheCallLocked("sess-a", time.Now(), 2, 198, 0)
 	instance := m.instanceID
 	m.mu.Unlock()
 	now := time.Now()
@@ -142,47 +235,20 @@ func TestCacheEventsFollowCursorAndCollectorInstance(t *testing.T) {
 	}
 }
 
-func TestCacheCallHitRateExcludesCacheWritesAndHandlesEmptyInput(t *testing.T) {
-	if got := cacheCallHitRate(2, 198); got < 0.99 {
+func TestCacheCallHitRateMatchesUsageAndHandlesEmptyInput(t *testing.T) {
+	if got := cacheCallHitRate(2, 198, 0); got < 0.99 {
 		t.Fatalf("healthy hit rate = %v", got)
 	}
-	if got := cacheCallHitRate(90, 10); got != 0.1 {
+	if got := cacheCallHitRate(90, 10, 0); got != 0.1 {
 		t.Fatalf("broken hit rate = %v", got)
 	}
-	if got := cacheCallHitRate(0, 0); got != 0 {
-		t.Fatalf("write-only or input-less reply hit rate = %v, want 0", got)
+	if got := cacheCallHitRate(10, 90, 100); got != 0.45 {
+		t.Fatalf("hit rate including cache writes = %v, want 0.45", got)
 	}
-}
-
-func TestCacheOnlyEventSkipsUsageBuckets(t *testing.T) {
-	m := newTokenMeter(t.TempDir())
-	m.cacheStart = time.Time{}
-	at := time.Now()
-	m.addEvent("c:cache-only", "claude", "claude", "claude-opus-4", "", "sess-alt",
-		at, 90, 10, 0, 0, 100, at.Add(-time.Minute), true)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.cacheEvents) != 1 {
-		t.Fatalf("cache events = %+v, want one", m.cacheEvents)
+	if got := cacheCallHitRate(0, 0, 0); got != 0 {
+		t.Fatalf("empty usage hit rate = %v, want 0", got)
 	}
-	if len(m.buckets) != 0 || m.bucketSeq != 0 {
-		t.Fatalf("cache-only event changed usage: buckets=%d seq=%d", len(m.buckets), m.bucketSeq)
-	}
-}
-
-func TestClaudeConfigRootsFromAliases(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	aliases := []LauncherAlias{
-		{Kind: "claude", Name: "alt", rawEnv: map[string]string{"CLAUDE_CONFIG_DIR": "~/.claude-alt"}},
-		{Kind: "claude", Name: "same", rawEnv: map[string]string{"CLAUDE_CONFIG_DIR": "~/.claude-alt"}},
-		{Kind: "claude", Name: "default", rawEnv: map[string]string{"CLAUDE_CONFIG_DIR": "~/.claude"}},
-		{Kind: "claude", Name: "dynamic", rawEnv: map[string]string{"CLAUDE_CONFIG_DIR": "$CLAUDE_ALT"}},
-		{Kind: "codex", Name: "codex", rawEnv: map[string]string{"CLAUDE_CONFIG_DIR": "~/.claude-codex"}},
-	}
-	got := claudeConfigRoots(home, aliases)
-	want := filepath.Join(home, ".claude-alt")
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("extra Claude roots = %v, want [%s]", got, want)
+	if got := cacheCallHitRate(0, 0, 100); got != 0 {
+		t.Fatalf("write-only reply hit rate = %v, want 0", got)
 	}
 }

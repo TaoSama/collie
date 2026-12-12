@@ -137,7 +137,6 @@ func serve() {
 	go srv.watchEndings(ctx)
 	go srv.watchAutoArchive(ctx)
 	srv.sysmon = startSysmon(ctx, home)
-	srv.watchAliasClaudeRoots()
 	srv.sysmon.enableMemSnapshots(dir, "hub")
 	if mh, err := startMetricsHub(ctx, srv, dir); err != nil {
 		log.Printf("metrics: open %s: %v", filepath.Join(dir, metricsDBFilename), err)
