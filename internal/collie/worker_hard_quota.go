@@ -244,6 +244,16 @@ func formatWorkerHardQuotaTrigger(workerName, kind, msg string) string {
 		workerName, kind, clip(msg, 400), workerName)
 }
 
+const (
+	// workerHardQuotaCloseBudget bounds the whole abort: interrupt, tail
+	// capture and pane teardown.
+	workerHardQuotaCloseBudget = 5 * time.Second
+	// workerHardQuotaTailTimeout caps the diagnostic tail read on its own so a
+	// hung terminal cannot spend the whole abort budget on the tail and leave
+	// no time to close the pane.
+	workerHardQuotaTailTimeout = 2 * time.Second
+)
+
 // failWorkerHardQuota terminates a worker pane stuck retrying a hard
 // quota-exhausted 429 so it never spends minutes in a futile CLI retry loop
 // while looking "working". It marks a terminal, non-retryable error, interrupts
@@ -279,14 +289,22 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	if sp.s == nil || sp.s.herdr == nil || pane == "" {
 		return
 	}
-	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	closeCtx, cancel := context.WithTimeout(context.Background(), workerHardQuotaCloseBudget)
 	defer cancel()
 	if !sp.workerMatchesGeneration(name, w, createdAt) {
 		return
 	}
 	// The quota retry loop is the diagnostic worth keeping: capture it before
-	// the pane goes away. Best effort, the abort must still go through.
-	tailText, tailLines, tailErr := sp.s.captureTerminalTail(closeCtx, pane)
+	// the pane goes away. The read gets its own slice of the budget so a stalled
+	// herdr cannot consume the time the pane close needs. Best effort, the
+	// abort must still go through.
+	tailTimeout := workerHardQuotaTailTimeout
+	if sp.hardQuotaTailTimeout > 0 {
+		tailTimeout = sp.hardQuotaTailTimeout
+	}
+	tailCtx, tailCancel := context.WithTimeout(closeCtx, tailTimeout)
+	tailText, tailLines, tailErr := sp.s.captureTerminalTail(tailCtx, pane)
+	tailCancel()
 	if tailErr != nil {
 		log.Printf("worker %s: capture terminal tail after hard quota: %v", name, tailErr)
 		tailText, tailLines = "", 0

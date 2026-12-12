@@ -81,8 +81,8 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     private val refreshLock = Mutex()
     private val readSync = ReadSyncQueue(appScope) { runQueuedReadSync() }
     internal val foregroundRefresh = ForegroundDecisionRefresh(appScope)
-    internal val superRead = SharedSuperRead(appScope)
-    internal val authRecheck = SessionAuthRecheck(appScope)
+    internal val superRead = SharedSuperRead(appScope) { session -> paired.value === session }
+    internal val authRecheck = SessionAuthRecheck(appScope) { session -> paired.value === session }
     internal var unauthorizedRecheckDelayMillis: Long = SyncPolicy.UNAUTHORIZED_RECHECK_DELAY_MILLIS
     private val autoPickCursorStore = AutoPickCursorStore(context)
     internal val autoPickReceipts = AutoPickReceiptSyncer(api, autoPickCursorStore)

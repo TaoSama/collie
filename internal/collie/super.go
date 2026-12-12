@@ -130,6 +130,7 @@ type Super struct {
 	lastScreen           map[string]screenMark
 	authWallPending      map[string]authWallPendingHit // worker → terminal wall candidate awaiting re-scan confirmation
 	authWallConfirmDelay time.Duration                 // optional test override; zero uses the default
+	hardQuotaTailTimeout time.Duration                 // optional test override; zero uses workerHardQuotaTailTimeout
 	transcripts          map[string]*transcript
 	workerReportState    map[string]workerReportTrack // worker → latest report and subsequent activity
 	noAgent              map[string]time.Time         // worker → since when its pane has had no agent in it
