@@ -33,6 +33,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/pin", s.superPin)
 	api("POST /api/super/spawn", s.superSpawn)
 	api("POST /api/super/send", s.superSend)
+	api("GET /api/super/report", s.superReportCapabilities)
 	api("POST /api/super/report", s.superReport)
 	api("POST /api/super/subscribe", s.superSubscribe)
 	api("POST /api/super/stop", s.superStop)

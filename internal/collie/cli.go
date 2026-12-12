@@ -74,6 +74,13 @@ func cliPostResult(path string, body any) error {
 	return err
 }
 
+// cliTransportError means the request may have reached the hub, but its
+// response was not received. Callers with an idempotency key may retry it.
+type cliTransportError struct{ err error }
+
+func (e *cliTransportError) Error() string { return e.err.Error() }
+func (e *cliTransportError) Unwrap() error { return e.err }
+
 // cliDo makes one request to the hub; size is the body's length (-1 unknown).
 func cliDo(method, path string, rd io.Reader, size int64, contentType string, wait time.Duration) ([]byte, error) {
 	var base, tok string
@@ -110,12 +117,12 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	req.Header.Set("Content-Type", contentType)
 	resp, err := cliConnect(req, base, localNodeProxy(base))
 	if err != nil {
-		return nil, fmt.Errorf("collie server unreachable: %w", err)
+		return nil, &cliTransportError{fmt.Errorf("collie server unreachable: %w", err)}
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, &cliTransportError{err}
 	}
 	if resp.StatusCode >= 300 {
 		var e struct{ Error string }

@@ -703,11 +703,28 @@ func (sp *Super) Report(ctx context.Context, name, text string) error {
 }
 
 func (sp *Super) report(ctx context.Context, name, text, ref string) error {
+	_, _, err := sp.submitReport(ctx, reportRequest{Worker: name, Text: text, Re: ref})
+	return err
+}
+
+func (sp *Super) submitReport(ctx context.Context, req reportRequest) (*reportReceipt, bool, error) {
 	sp.mu.Lock()
+	if receipt, replayed, err := sp.replayReportLocked(req); err != nil || replayed {
+		sp.mu.Unlock()
+		return receipt, replayed, err
+	}
+	name := req.Worker
+	if name == "" && req.Pane != "" {
+		name = sp.workerByPaneLocked(req.Pane)
+	}
+	if name == "" {
+		sp.mu.Unlock()
+		return nil, false, errReportWorkerIdentity
+	}
 	w := sp.st.Workers[name]
 	if w == nil {
 		sp.mu.Unlock()
-		return fmt.Errorf("%w %s", errUnknownWorker, name)
+		return nil, false, fmt.Errorf("%w %s", errUnknownWorker, name)
 	}
 	var run *runInfo
 	if w.LarkRequestTrigger != "" {
@@ -715,36 +732,48 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		sp.mu.Unlock()
 		info := sp.workerRunInfo(ctx, &snapshot)
 		sp.mu.Lock()
+		// The lookup above may have let another request commit while the Lark
+		// conversation was loaded. A replay must win over a generation change.
+		if receipt, replayed, err := sp.replayReportLocked(req); err != nil || replayed {
+			sp.mu.Unlock()
+			return receipt, replayed, err
+		}
 		if sp.st.Workers[name] != w || w.LarkRequestTrigger != snapshot.LarkRequestTrigger {
 			sp.mu.Unlock()
-			return fmt.Errorf("worker %s changed while recording its report", name)
+			return nil, false, fmt.Errorf("worker %s changed while recording its report", name)
 		}
 		run = &info
 	}
 	defer sp.mu.Unlock()
 	updated := *w
-	updated.LastReport, updated.ReportAt = text, time.Now()
+	updated.LastReport, updated.ReportAt = req.Text, time.Now()
 	updated.clearResume()
-	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
+	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, req.Text), "", "", name)
 	t.LarkRequestTrigger, t.LarkReplyRun = w.LarkRequestTrigger, run
 	tone := "done"
-	if isBlockedReport(text) {
+	if isBlockedReport(req.Text) {
 		tone = "blocked"
 	}
-	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: tone}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(req.Text, 160), At: updated.ReportAt, Ref: name, Tone: tone}
 	t.Entry = e.ID
 	sp.markNotifyStashLocked(t, e)
-	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
-		return err
+	var receipt *reportReceipt
+	if req.keyed() {
+		receipt = &reportReceipt{Protocol: req.Protocol, Principal: req.Principal, RequestID: req.RequestID, Digest: req.digest(),
+			WorkerName: name, WorkerGeneration: workerGeneration(w), TriggerID: t.ID, EntryID: e.ID, AcceptedAt: updated.ReportAt}
+	}
+	if err := sp.commitWorkerReportLocked(t, th, e, &updated, receipt); err != nil {
+		return nil, false, err
 	}
 	*w = updated
 	sp.trackWorkerReportLocked(w, updated.ReportAt)
 	sp.touchWorkerActivityLocked(name, updated.ReportAt)
+	ref := req.Re
 	if ref == "" {
 		ref = w.LarkRequestTrigger
 	}
 	if w.PaneID != "" {
 		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
 	}
-	return nil
+	return receipt, false, nil
 }
