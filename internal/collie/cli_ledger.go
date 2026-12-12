@@ -17,23 +17,19 @@ func cliLedger(args []string) error {
 	if err := root.Parse(args); err != nil {
 		return cliFlagHelpNil(err)
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
-	}
 	switch root.Arg(0) {
 	case "add":
-		return cliLedgerAdd(dir, root.Args()[1:])
+		return cliLedgerAdd(root.Args()[1:])
 	case "list":
-		return cliLedgerList(dir, root.Args()[1:])
+		return cliLedgerList(root.Args()[1:])
 	case "done":
-		return cliLedgerDone(dir, root.Args()[1:])
+		return cliLedgerDone(root.Args()[1:])
 	default:
 		return errors.New(ledgerCLIUsage)
 	}
 }
 
-func cliLedgerAdd(dir string, args []string) error {
+func cliLedgerAdd(args []string) error {
 	fs := flag.NewFlagSet("ledger add", flag.ContinueOnError)
 	kind := fs.String("kind", "", "todo or decision")
 	re := fs.String("re", "", "human message ID this records (required)")
@@ -41,6 +37,10 @@ func cliLedgerAdd(dir string, args []string) error {
 	force := cliTextFlags(fs, "ledger add")
 	if err := parseArgs(fs, args); err != nil {
 		return cliFlagHelpNil(err)
+	}
+	dir, err := currentRouterDir()
+	if err != nil {
+		return err
 	}
 	text, err := textArg(fs.Args(), os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
@@ -53,7 +53,7 @@ func cliLedgerAdd(dir string, args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(entry)
 }
 
-func cliLedgerList(dir string, args []string) error {
+func cliLedgerList(args []string) error {
 	fs := flag.NewFlagSet("ledger list", flag.ContinueOnError)
 	kind := fs.String("kind", "", "filter by todo or decision")
 	re := fs.String("re", "", "filter by human message ID")
@@ -75,6 +75,10 @@ func cliLedgerList(dir string, args []string) error {
 	if reProvided && source == "" {
 		return errors.New("human message ID is required")
 	}
+	dir, err := currentRouterDir()
+	if err != nil {
+		return err
+	}
 	ledger, err := loadLedger(dir)
 	if err != nil {
 		return err
@@ -83,13 +87,17 @@ func cliLedgerList(dir string, args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(humanLedger{Entries: entries})
 }
 
-func cliLedgerDone(dir string, args []string) error {
+func cliLedgerDone(args []string) error {
 	fs := flag.NewFlagSet("ledger done", flag.ContinueOnError)
 	if err := parseArgs(fs, args); err != nil {
 		return cliFlagHelpNil(err)
 	}
 	if fs.NArg() != 1 {
 		return errors.New("usage: collie ledger done ID")
+	}
+	dir, err := currentRouterDir()
+	if err != nil {
+		return err
 	}
 	entry, err := resolveLedgerEntry(dir, fs.Arg(0), time.Now())
 	if err != nil {
