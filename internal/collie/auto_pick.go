@@ -14,6 +14,7 @@ const (
 	autoPickScheduled        = "scheduled"
 	autoPickFired            = "fired"
 	autoPickCancelled        = "cancelled"
+	autoPickFiredWhere       = `json_valid(data) AND data->>'$.auto_pick.state' = 'fired'`
 )
 
 var autoPickDurations = map[int]time.Duration{

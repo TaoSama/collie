@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -356,6 +358,57 @@ func TestAutoPickReceiptCursorFollowsFireOrder(t *testing.T) {
 	}
 	if len(initial.Receipts) != 0 || initial.Cursor != second.Cursor {
 		t.Fatalf("initialization = %+v, want empty page at cursor %d", initial, second.Cursor)
+	}
+}
+
+func TestAutoPickReceiptMigrationDeliversUnreadLegacyReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "herd.db")
+	legacy, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	entry := &Entry{ID: "e20", Role: "collie", Thread: mainThread, Text: "升级前已触发", At: at, Options: []string{"A"}, AutoPick: &AutoPick{Choice: "A", State: autoPickFired, SettledAt: at}}
+	if err := writeEntryForAutoPickTest(legacy, entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := &Super{db: db}
+	srv := &Server{sup: sp}
+	rec := httptest.NewRecorder()
+	srv.superAutoPickReceipts(rec, httptest.NewRequest(http.MethodGet, "/api/super/auto-picks?after=10", nil))
+	var page struct {
+		Receipts []AutoPickReceipt `json:"receipts"`
+		Cursor   int64             `json:"cursor"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil {
+		t.Fatalf("upgraded receipt page = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(page.Receipts) != 1 || page.Receipts[0].ID != entry.ID || page.Cursor != 20 {
+		t.Fatalf("saved cursor 10 missed legacy receipt after upgrade: %+v", page)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var receiptSeq int64
+	if err := reopened.QueryRow(`SELECT data->>'$.auto_pick.receipt_seq' FROM entries WHERE id='e20'`).Scan(&receiptSeq); err != nil {
+		t.Fatal(err)
+	}
+	if receiptSeq != 20 {
+		t.Fatalf("idempotent migration changed receipt_seq to %d", receiptSeq)
 	}
 }
 
