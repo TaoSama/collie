@@ -224,6 +224,15 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 			return nil, err
 		}
 	}
+	// Merged source lines can be indexed under the surviving primary's id;
+	// their route still identifies the source being forgotten.
+	if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (
+		SELECT id FROM search_docs WHERE kind=? AND json_extract(route_json, '$.source')=?)`, searchKindKB, source); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM search_docs WHERE kind=? AND json_extract(route_json, '$.source')=?`, searchKindKB, source); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(`DELETE FROM kb_receipts WHERE source=?`, source); err != nil {
 		return nil, err
 	}
@@ -232,6 +241,19 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	}
 	if _, err := tx.Exec(`DELETE FROM kb_outbox WHERE source=?`, source); err != nil {
 		return nil, err
+	}
+	// Rebuild surviving aggregates from the receipts left after source removal.
+	for _, primaryID := range primaries {
+		primary, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, primaryID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := sp.kb.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := bumpSearchDeleteGenTx(tx); err != nil {
 		return nil, err
