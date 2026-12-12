@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const ledgerCLIUsage = "usage: collie ledger add --kind todo|decision --re ENTRY [--task TASK] [text|-] | list [--kind KIND] [--open] [--limit N] | done ID"
+const ledgerCLIUsage = "usage: collie ledger add --kind todo|decision --re ENTRY [--task TASK] [text|-] | list [--kind KIND] [--re ENTRY] [--open] [--limit N] | done ID"
 
 func cliLedger(args []string) error {
 	root := flag.NewFlagSet("ledger", flag.ContinueOnError)
@@ -56,19 +56,24 @@ func cliLedgerAdd(dir string, args []string) error {
 func cliLedgerList(dir string, args []string) error {
 	fs := flag.NewFlagSet("ledger list", flag.ContinueOnError)
 	kind := fs.String("kind", "", "filter by todo or decision")
+	re := fs.String("re", "", "filter by human message ID")
 	open := fs.Bool("open", false, "only open todos")
 	limit := fs.Int("limit", 50, "maximum entries, newest first; 0 means all")
 	if err := parseArgs(fs, args); err != nil {
 		return cliFlagHelpNil(err)
 	}
 	if fs.NArg() != 0 || *limit < 0 || *kind != "" && *kind != "todo" && *kind != "decision" {
-		return errors.New("usage: collie ledger list [--kind todo|decision] [--open] [--limit N]")
+		return errors.New("usage: collie ledger list [--kind todo|decision] [--re ENTRY] [--open] [--limit N]")
+	}
+	source := normalizeLedgerMessageID(*re)
+	if *re != "" && source == "" {
+		return errors.New("human message ID is required")
 	}
 	ledger, err := loadLedger(dir)
 	if err != nil {
 		return err
 	}
-	entries := selectLedgerEntries(ledger, *kind, *open, *limit)
+	entries := selectLedgerEntries(ledger, *kind, source, *open, *limit)
 	return json.NewEncoder(os.Stdout).Encode(humanLedger{Entries: entries})
 }
 

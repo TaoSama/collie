@@ -2,6 +2,7 @@ package collie
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func TestHumanLedgerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	open := selectLedgerEntries(ledger, "", true, 50)
+	open := selectLedgerEntries(ledger, "", "", true, 50)
 	if len(open) != 1 || open[0].ID != "l2" {
 		t.Fatalf("open entries = %+v", open)
 	}
@@ -59,6 +60,104 @@ func TestHumanLedgerLifecycle(t *testing.T) {
 	}
 	if len(temps) != 0 {
 		t.Fatalf("temporary ledger files left behind: %v", temps)
+	}
+}
+
+func TestLedgerResolvesAtRouterSyncLimit(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 12, 12, 45, 0, 0, time.Local)
+	probe := humanLedger{Entries: []ledgerEntry{{
+		ID: "l1", Kind: "todo", Status: "open", Re: "e1", CreatedAt: at,
+	}}}
+	raw, err := marshalLedger(probe, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textLength := maxRouterFile - len(raw)
+	if textLength <= 0 {
+		t.Fatalf("invalid ledger overhead %d", len(raw))
+	}
+	if _, err := addLedgerEntry(dir, "todo", "e1", "", strings.Repeat("x", textLength), at); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(ledgerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != maxRouterFile {
+		t.Fatalf("ledger size = %d, want exactly %d", info.Size(), maxRouterFile)
+	}
+
+	resolved, err := resolveLedgerEntry(dir, "l1", at.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("resolve exact-limit todo: %v", err)
+	}
+	if resolved.Status != "done" || resolved.ResolvedAt == nil {
+		t.Fatalf("resolved entry = %+v", resolved)
+	}
+	files, err := readRouterFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrored := files["memory/ledger.json"]
+	if mirrored.Big {
+		t.Fatal("resolved ledger exceeded the Router sync limit")
+	}
+	var after humanLedger
+	if err := json.Unmarshal(mirrored.Data, &after); err != nil {
+		t.Fatal(err)
+	}
+	if open := selectLedgerEntries(after, "", "", true, 50); len(open) != 0 {
+		t.Fatalf("mirrored ledger still has open entries: %+v", open)
+	}
+}
+
+func TestLedgerResolvesCompactLimitWithoutTimestamp(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 12, 12, 47, 0, 0, time.Local)
+	ledger := humanLedger{Entries: []ledgerEntry{{
+		ID: "l1", Kind: "todo", Status: "open", Re: "e1", CreatedAt: at,
+	}}}
+	raw, err := marshalLedger(ledger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Entries[0].Text = strings.Repeat("x", maxRouterFile-len(raw))
+	raw, err = marshalLedger(ledger, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != maxRouterFile {
+		t.Fatalf("compact ledger size = %d, want %d", len(raw), maxRouterFile)
+	}
+	if err := os.MkdirAll(filepath.Dir(ledgerPath(dir)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledgerPath(dir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, err := resolveLedgerEntry(dir, "l1", at.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("resolve compact exact-limit todo: %v", err)
+	}
+	if resolved.Status != "done" || resolved.ResolvedAt != nil {
+		t.Fatalf("resolved entry = %+v, want done without optional timestamp", resolved)
+	}
+	files, err := readRouterFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrored := files["memory/ledger.json"]
+	if mirrored.Big || len(mirrored.Data) != maxRouterFile {
+		t.Fatalf("mirrored ledger size = %d, big = %v", len(mirrored.Data), mirrored.Big)
+	}
+	var after humanLedger
+	if err := json.Unmarshal(mirrored.Data, &after); err != nil {
+		t.Fatal(err)
+	}
+	if open := selectLedgerEntries(after, "", "", true, 50); len(open) != 0 {
+		t.Fatalf("mirrored compact ledger still has open entries: %+v", open)
 	}
 }
 
@@ -137,6 +236,43 @@ func TestLedgerConcurrentAdds(t *testing.T) {
 	}
 }
 
+func TestLedgerSelectsBoundedMessageHistory(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 12, 12, 50, 0, 0, time.Local)
+	for _, entry := range []struct{ kind, re, text string }{
+		{"todo", "e1", "first request"},
+		{"decision", "e1", "settled choice"},
+		{"todo", "e2", "unrelated request"},
+		{"todo", "e1", "second request"},
+	} {
+		if _, err := addLedgerEntry(dir, entry.kind, entry.re, "", entry.text, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := resolveLedgerEntry(dir, "l1", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := loadLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	related := selectLedgerEntries(ledger, "", "#e1", false, 50)
+	if len(related) != 3 || related[0].ID != "l4" || related[1].ID != "l2" || related[2].ID != "l1" {
+		t.Fatalf("related entries = %+v", related)
+	}
+	if related[1].Kind != "decision" || related[2].Status != "done" {
+		t.Fatalf("related history omitted decisions or done entries: %+v", related)
+	}
+	bounded := selectLedgerEntries(ledger, "", "e1", false, 2)
+	if len(bounded) != 2 || bounded[0].ID != "l4" || bounded[1].ID != "l2" {
+		t.Fatalf("bounded entries = %+v", bounded)
+	}
+	open := selectLedgerEntries(ledger, "todo", "e1", true, 50)
+	if len(open) != 1 || open[0].ID != "l4" {
+		t.Fatalf("open related entries = %+v", open)
+	}
+}
+
 func TestLedgerSubcommandHelp(t *testing.T) {
 	dir := t.TempDir()
 	for name, fn := range map[string]func(string, []string) error{
@@ -162,6 +298,11 @@ func TestLedgerSelectionAndValidation(t *testing.T) {
 			t.Fatalf("addLedgerEntry(%+v) succeeded", tc)
 		}
 	}
+	for _, re := range []string{"#", " "} {
+		if err := cliLedgerList(dir, []string{"--re", re}); err == nil {
+			t.Fatalf("ledger list accepted empty normalized source %q", re)
+		}
+	}
 	for _, kind := range []string{"todo", "decision", "todo"} {
 		if _, err := addLedgerEntry(dir, kind, "e1", "", kind, at); err != nil {
 			t.Fatal(err)
@@ -171,11 +312,11 @@ func TestLedgerSelectionAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	latest := selectLedgerEntries(ledger, "", false, 2)
+	latest := selectLedgerEntries(ledger, "", "", false, 2)
 	if len(latest) != 2 || latest[0].ID != "l3" || latest[1].ID != "l2" {
 		t.Fatalf("latest entries = %+v", latest)
 	}
-	decisions := selectLedgerEntries(ledger, "decision", false, 0)
+	decisions := selectLedgerEntries(ledger, "decision", "", false, 0)
 	if len(decisions) != 1 || decisions[0].ID != "l2" {
 		t.Fatalf("decisions = %+v", decisions)
 	}
