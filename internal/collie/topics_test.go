@@ -56,7 +56,7 @@ func topicsPromptOutputs(t *testing.T, sp *Super) map[string]string {
 			t.Fatal(err)
 		}
 		suffix := map[bool]string{false: "", true: "_wb"}[wb]
-		out["router"+suffix+".md"] = read("ROUTER.md")
+		out["router"+suffix+".md"] = readRouterManualAndHelp(t, sp.routerDir(), "topics", "okr", "workbench")
 		out["messages"+suffix+".md"] = read(filepath.Join("memory", "messages.md"))
 		out["dream"+suffix+".txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
 	}
@@ -222,11 +222,8 @@ func TestTopicsLegacyFalseSettingStaysOn(t *testing.T) {
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatal(err)
 	}
-	manual, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustInclude(t, string(manual), "spawn --topic", "memory/okr.md")
+	manual := readRouterManualAndHelp(t, sp.routerDir(), "topics", "okr")
+	mustInclude(t, manual, "spawn --topic", "memory/okr.md")
 	dream := sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
 	mustInclude(t, dream, "Goals. If memory/okr.md exists")
 }

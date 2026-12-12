@@ -252,8 +252,8 @@ type Settings struct {
 	// The old limit in words (a Chinese character counted as half a word); read once to migrate.
 	ReplyWords int  `json:"reply_words,omitempty"`
 	Paused     bool `json:"paused,omitempty"`
-	// Collie starts itself in a fresh session (memory.md carries over) once its
-	// context is this full: 0 means the default (60), -1 never.
+	// RotatePct is the legacy setting shape: only -1 still disables automatic
+	// handover; every other value uses routerHandoverTokens.
 	RotatePct int `json:"rotate_pct,omitempty"`
 	// WorkerCompactPct triggers `/compact` before delivering to a worker whose
 	// context usage reaches this percent: 0 means the default (80), -1 never.

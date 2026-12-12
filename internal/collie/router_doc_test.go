@@ -25,9 +25,7 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 			doc := string(data)
 			// The wording is reviewed in the template. Check what code
 			// fills in and the sections the events refer to.
-			mustInclude(t, doc, "is `"+tc.mode+"`.", "## Replies", "### Proactivity in chat:main", "### Rich text",
-				"## Memory", "## CLI", "## Task follow-up", "## Worker and webhook events",
-				"## External conversations", "## Authorization and recovery")
+			mustInclude(t, doc, "is `"+tc.mode+"`.", "## Replies", "## Memory", "## Task follow-up", "## Worker and webhook events", "## Authorization and recovery")
 			if strings.Contains(doc, "{{") {
 				t.Errorf("%s: placeholder left in generated prompt", name)
 			}

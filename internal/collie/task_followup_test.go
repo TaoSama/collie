@@ -390,6 +390,7 @@ func TestTaskFollowupRestartAndRouterDelivery(t *testing.T) {
 	if len(tail.TaskFollowups) != 1 || tail.TaskFollowups[start.Path].Review != first.Review {
 		t.Fatalf("review did not survive a tick and next restart: %+v", tail.TaskFollowups)
 	}
+	waitRouterLaunch(t, sp)
 }
 
 func TestTaskFollowupCloseHidesTaskBeforeArchive(t *testing.T) {

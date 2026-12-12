@@ -6,6 +6,8 @@ collieApp.register(function* (shared) {
     get syncCrewStripVisibility() { return syncCrewStripVisibility; },
   };
 
+  const ROUTER_CONTEXT_WARN_RATIO = 0.9;
+
   function replyOptsIn(allEntries, optWrite = null, optDraftOf = null, settledState = null) {
     const DELEGATE_LABEL = globalThis.CollieI18n?.t("chat.delegate") ?? "交给 Collie";
     const DELEGATE_OPT_DUP_RE = /(?:交给\s*collie|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
@@ -326,8 +328,8 @@ collieApp.register(function* (shared) {
     const cx = (0, shared.$)("#router-ctx");
     const cxHTML = r.handover ? (0, shared.esc)(globalThis.CollieI18n?.t("chat.handoverCtx") ?? "正在交接记忆…") : r.alive && r.used && r.window ? (0, shared.ctxHTML)(r.context || 0, r.used, r.window) : "";
     if (cx._html !== cxHTML) cx.innerHTML = cx._html = cxHTML;
-    cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
-    cx.title = r.rotate_at > 0 ? (globalThis.CollieI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.CollieI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
+    cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.used >= r.rotate_at * ROUTER_CONTEXT_WARN_RATIO));
+    cx.title = r.rotate_at > 0 ? (globalThis.CollieI18n?.t("chat.ctxTitleRotate", { tokens: r.rotate_at }) ?? `上下文达到 ${r.rotate_at} token 时，Collie 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.CollieI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
     (0, shared.renderRouterModel)(r);
     (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.CollieI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.CollieI18n?.t("collie.menuPause") ?? "暂停投递"));
 

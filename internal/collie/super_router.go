@@ -237,11 +237,22 @@ func (sp *Super) writeRouterFiles() error {
 	// The knowledge-base manual section is only rendered while the
 	// experiment is fully on; switching it off regenerates byte-identical
 	// manuals through the same path.
-	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode, "{{KB}}", routerKBSection(sp.kbRouterEnabled(), tbin)).Replace(strings.ReplaceAll(routerDoc, "{{WB}}", wbDoc))
+	manual, helpDocs, err := splitRouterHelp(routerDoc)
+	if err != nil {
+		return err
+	}
+	repl := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode, "{{KB}}", routerKBSection(sp.kbRouterEnabled(), tbin))
+	render := func(text string) string {
+		return repl.Replace(strings.ReplaceAll(text, "{{WB}}", wbDoc))
+	}
+	doc := render(manual)
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
 		}
+	}
+	if err := writeRouterHelpFiles(dir, helpDocs, render); err != nil {
+		return err
 	}
 	rs := &sp.rsync
 	rs.rereadMu.Lock()

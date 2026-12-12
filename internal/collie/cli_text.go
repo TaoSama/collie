@@ -19,6 +19,13 @@ func cliTextFlags(fs *flag.FlagSet, command string) *bool {
 	return fs.Bool("force", false, "send positional text even if it contains a shell diagnostic")
 }
 
+func cliFlagHelpNil(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
+}
+
 // Require a word character so punctuation alone is not a command name.
 const shellCommand = `[-./~@+:]*[\pL\pN_][-./~@+:\pL\pN_]*`
 const shellMissing = `(?:command not found|[Nn]o such file or directory)`
